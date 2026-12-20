@@ -151,6 +151,7 @@ impl Config {
                     .extend(value()?.split(',').map(str::to_owned)),
                 "--platforms" => cfg.modules.target = Some(value()?),
                 "--ignore_dev_dependency" => cfg.modules.nodev = true,
+                "--prepared-go" => cfg.modules.prepared_go = true,
                 "--offline" => cfg.modules.offline = true,
                 "--lockfile_mode" => {
                     cfg.modules.lock = value()?;
@@ -189,7 +190,7 @@ impl Config {
                 a if a.starts_with("-j") => cfg.jobs = a[2..].parse()?,
                 "-h" | "--help" => {
                     println!(
-                        "forge mod graph|resolve|show_repo [@name] --src DIR [--registry URL] [--lockfile_mode read|error|off] [--offline]\nforge toolchains --src DIR [--extra_toolchains LABELS] [--extra_execution_platforms LABELS] [--platforms LABEL]\nforge inspect //pkg:target --src DIR > targets.json\nforge [build] [//pkg:target] [-j N] [--src DIR] [--tools DIR] [--cache DIR] [--graph] [--fast-link] [--go-linker auto|system|lld] [--dump FILE] [--verify] [--worker | --stop-worker] [--plan FILE]\nTelemetry: [--trace FILE] [--log-json FILE] [--profile FILE] [--otel-endpoint URL]\n           [--build_event_json_file FILE] [--build_event_binary_file FILE] [--bes_backend URL] [--bes_project_id ID]"
+                        "forge mod graph|resolve|show_repo [@name] --src DIR [--registry URL] [--lockfile_mode read|error|off] [--offline]\nforge toolchains --src DIR [--extra_toolchains LABELS] [--extra_execution_platforms LABELS] [--platforms LABEL]\nforge inspect //pkg:target --src DIR > targets.json\nforge [build] [//pkg:target] [-j N] [--src DIR] [--tools DIR] [--prepared-go] [--cache DIR] [--graph] [--fast-link] [--go-linker auto|system|lld] [--dump FILE] [--verify] [--worker | --stop-worker] [--plan FILE]\nTelemetry: [--trace FILE] [--log-json FILE] [--profile FILE] [--otel-endpoint URL]\n           [--build_event_json_file FILE] [--build_event_binary_file FILE] [--bes_backend URL] [--bes_project_id ID]"
                     );
                     std::process::exit(0)
                 }
@@ -198,7 +199,8 @@ impl Config {
             }
         }
         ensure!(cfg.jobs > 0, "jobs must be positive");
-        if cfg.target.is_empty() {
+        let default_target = cfg.target.is_empty();
+        if default_target {
             cfg.target = if cfg.plan.is_some() {
                 "bazel"
             } else {
@@ -228,6 +230,20 @@ impl Config {
         cfg.cache = cfg.cache.canonicalize()?;
         if !cfg.stop {
             cfg.src = cfg.src.canonicalize()?;
+            cfg.modules.native_agent = cfg.plan.is_none()
+                && matches!(cfg.modules.command.as_deref(), None | Some("resolve"))
+                && !cfg.modules.prepared_go
+                && cfg.src.join("deps/go.MODULE.bazel").is_file()
+                && cfg.src.join("go.work").is_file();
+            if cfg.modules.native_agent {
+                if cfg.modules.command.as_deref() == Some("resolve") && default_target {
+                    cfg.target = "//cmd/agent:agent".into();
+                }
+                fs::create_dir_all(&cfg.tools)?;
+                if cfg.modules.lock.is_empty() {
+                    cfg.modules.lock = "error".into();
+                }
+            }
             cfg.tools = cfg.tools.canonicalize()?;
             if let Some(p) = cfg.plan.as_mut() {
                 *p = p.canonicalize()?
@@ -567,6 +583,18 @@ fn build(mut cfg: Config) -> Result<()> {
     if cfg.plan.is_none() && !cfg.stop {
         telemetry::phase("forge.bzlmod");
         cfg.resolved = bzlmod::resolve(&cfg)?;
+        if cfg.modules.native_agent && cfg.modules.command.as_deref() == Some("resolve") {
+            telemetry::phase("forge.toolchains");
+            let _guard = bzlmod::agent::prepare(&mut cfg)?;
+            let kit = cfg.tools.join("go-tools");
+            let mut l = loader::Loader::new(&cfg.src)?;
+            l.external_dir = Some(kit.join("external"));
+            l.resolution = cfg.resolved.clone();
+            bzlmod::agent::discover(&cfg, &kit, &mut l)?;
+            cfg.resolved.data["go_repositories"] = bzlmod::agent::selected(&l, &kit)?;
+            println!("{}", serde_json::to_string_pretty(&cfg.resolved.data)?);
+            return Ok(());
+        }
         if let Some(sub) = &cfg.modules.command {
             let data = &cfg.resolved.data;
             let out = if sub == "toolchains" {
@@ -618,6 +646,14 @@ fn build(mut cfg: Config) -> Result<()> {
     if cfg.stop {
         return java::stop(&cfg.cache);
     }
+    let _tool_lock = if cfg.modules.native_agent {
+        telemetry::phase("forge.toolchains");
+        let lock = bzlmod::agent::prepare(&mut cfg)?;
+        telemetry::phase("forge.analysis");
+        Some(lock)
+    } else {
+        None
+    };
     let go = if cfg.plan.is_none() && cfg.src.join("go.work").is_file() {
         cfg.go_linker = cfg.go_linker.resolve(&cfg.root)?;
         telemetry::info(

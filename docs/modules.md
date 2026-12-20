@@ -21,7 +21,7 @@ The [Rust evaluator](../host/src/bzlmod/mod.rs) runs each included file through 
 | --- | --- |
 | `--registry URL` | Repeat for ordered registries. Accepts directories, file URLs and HTTP(S). Defaults to the Bazel Central Registry. |
 | `--offline` | Prevent registry, archive and Git network fetches from the resolver. Actions are unsandboxed. |
-| `--lockfile_mode read` | Default. Verify available `registryFileHashes` in `MODULE.bazel.lock`. |
+| `--lockfile_mode read` | Default outside native Agent builds and resolution. Verify available `registryFileHashes` in `MODULE.bazel.lock`. |
 | `--lockfile_mode error` | Require pins for all registry metadata fetched. Missing or changed content fails resolution. |
 | `--lockfile_mode off` | Ignore lock metadata. Archive integrity checks still apply. |
 | `--ignore_dev_dependency` | Exclude root development dependencies and registrations. Non-root development dependencies are always excluded. |
@@ -64,16 +64,28 @@ Pass `--extra_toolchains=//kit:local`. The supported names are `builder`, `pack`
 
 ## Pinned upstream builds
 
-Two profiles use prepared repositories. A normal build evaluates the root directives and includes. Pass `--lockfile_mode=error` or an explicit registry to run transitive selection during the build. `mod graph` always does transitive selection. The JSON fields `mode` and `discovery` distinguish these paths. The selected graph and prepared artifacts have different validation boundaries.
+The JSON fields `mode` and `discovery` distinguish profile-specific behavior from general Starlark evaluation. `mod graph` always runs transitive selection. The Bazel bootstrap keeps the pinned Java classpath and native inputs. Pass `--lockfile_mode=error` or an explicit registry to run transitive selection during that build. The built-in `bazel_tools` metadata follows the bootstrap versions in `.bazelversion`.
 
-- The Bazel bootstrap keeps the pinned Java classpath and native inputs. Dependency metadata for the built-in `bazel_tools` module follows the bootstrap versions in `.bazelversion`.
-- The Agent profile checks `go_sdk.from_file`, its registration and the prepared workspace manifest. It resolves the upstream LLVM BPF registration and verifies the selected Clang executable against the SHA-256 declared by the extension. `forge toolchains` reports the BPF choice. The action dump also records the Go SDK and executable map. The remaining platform-specific registrations stay visible in the module graph. The kit supplies external Go packages and host compilers. Native execution of every upstream extension, including Gazelle and rules_go, remains incomplete.
+### Native Agent resolution
+
+For the supported [Agent checkout](datadog.md), `build` and `mod resolve //cmd/agent:agent` use `native-agent` mode. Forge checks transitive registry metadata against `MODULE.bazel.lock` by default. These commands bypass the Bazel distribution cache even when it exists. The [Agent adapter](../host/src/bzlmod/agent.rs) implements the extension tags needed by this profile.
+
+1. Match `go_sdk.from_file` and `go_deps.from_file` to the same `go.work` and check the `@go_toolchains//:all` registration. Select Go 1.27.5 from the workspace and verify its Linux amd64 archive against a pinned SHA-256. Resolve rules_go, Gazelle and protobuf from the selected registry sources and apply their patches.
+2. Build the rules_go builder using its BUILD source list, then build pack, Gazelle, protoc-gen-go and the netcgo standard library. The [workspace reader](../host/src/bzlmod/gowork.go) uses the selected Gazelle distribution's vendored x/mod parser. It records local module paths, selects the highest explicit requirements from workspace modules, applies replacements, and collects checksums from go.sum and go.work.sum. This assumes the workspace already records the necessary indirect requirements.
+3. Read the upstream BPF configuration, verify Clang against the extension checksum and select protoc from the protobuf release integrity table. Use the Agent archive declarations to obtain systemd headers, build libseccomp from the overlay BUILD file and compile the CPython shared library. `forge toolchains` reports the BPF registration. The action dump records the resolved Go and BPF tools.
+4. Traverse BUILD edges from the requested target. For each missing group of repositories, use the selected SDK's `go mod download -json` in private module caches. Check path, version and h1 checksum before running Gazelle with static import mappings for both local and external modules. Apply the requested patches, publish the repository and resume traversal. The pinned target reaches 448 external Go modules. The Go command builds bootstrap tools only. Forge drives Agent package compilation and linking.
+
+The resolution report includes `agent_toolchain_id`, `agent_tools`, `toolchain_inputs` and `go_repositories`. In a build dump the first three are under `bzlmod`. The repository table lists the original import, effective path, version, checksum and generation options. Tool preparation is serialized per workspace fingerprint. The tools and generated sources are trusted local state after publication.
+
+This profile supports one target configuration. It does not evaluate arbitrary rules_go or Gazelle extensions, implement general Go module version selection from transitive module files or support arbitrary module overrides. Other registrations remain visible in the graph. Use `--prepared-go` only for historical tool snapshots.
+
+### Checking pinned versions
 
 To check both lockfiles offline, the corresponding pinned metadata and archive overrides must be available in the repository cache. A standalone tool kit may lack these files.
 
 ```bash
 python3 tests/pinned-modules.py ../scratch/bazel ../datadog-agent
-./forge build //cmd/agent:agent --src ../datadog-agent --tools ../scratch \
+./forge build //cmd/agent:agent --src ../datadog-agent --tools ../agent-tools \
     --offline --lockfile_mode=error --cache ../agent-cache -j4
 ```
 

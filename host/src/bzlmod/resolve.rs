@@ -85,7 +85,8 @@ pub fn select(
             base: String::new(),
         },
     )]);
-    let discover = !r.prepared
+    let discover = cfg.modules.native_agent
+        || !r.prepared
         || !cfg.modules.registry.is_empty()
         || cfg.modules.command.as_deref() == Some("graph")
         || cfg.modules.lock == "error";

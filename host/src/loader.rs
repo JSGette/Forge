@@ -93,6 +93,7 @@ impl Rule {
 }
 #[derive(ProvidesStaticType, Default)]
 struct ContextData {
+    declarations_only: bool,
     src: PathBuf,
     pkg: String,
     path: String,
@@ -130,6 +131,9 @@ fn bindings(builder: &mut GlobalsBuilder) {
         eval: &mut Evaluator,
     ) -> anyhow::Result<NoneType> {
         let cx = context(eval);
+        if cx.declarations_only && !matches!(kind, "filegroup" | "cc_library") {
+            return Ok(NoneType);
+        }
         let schema: IndexMap<String, String> = schema
             .to_json_value()?
             .as_object()
@@ -289,8 +293,11 @@ fn external(sym: &str) -> String {
     }
 }
 pub struct Loader {
+    pub declarations_only: bool,
     pub resolution: bzlmod::Resolution,
     pub external_dir: Option<PathBuf>,
+    pub go_repositories: HashSet<String>,
+    pub deferred: BTreeSet<String>,
     src: PathBuf,
     globals: Globals,
     base: FrozenModule,
@@ -342,6 +349,9 @@ impl Loader {
         Ok(Self {
             resolution: Default::default(),
             external_dir: None,
+            go_repositories: Default::default(),
+            deferred: Default::default(),
+            declarations_only: false,
             src: src.into(),
             globals,
             base,
@@ -375,13 +385,16 @@ impl Loader {
         };
         let repo = format!("gazelle++go_deps+{repo}");
         ensure!(!repo.contains('/'), "invalid repository {repo}");
-        self.go_inputs.path(&dir.join(&repo))?;
-        if !dir.join(&repo).is_dir() {
-            return Ok(key.into());
-        }
         let local = label("", &format!("//{target}"));
         let path = Path::new(&repo).join(pkg(&local));
-        Ok(format!("//{}:{}", path.display(), name(&local)))
+        let mapped = format!("//{}:{}", path.display(), name(&local));
+        let exists = dir.join(&repo).is_dir();
+        if !exists && self.go_repositories.contains(&repo) {
+            self.deferred.insert(mapped.clone());
+            return Ok(mapped);
+        }
+        self.go_inputs.path(&dir.join(&repo))?;
+        Ok(if exists { mapped } else { key.into() })
     }
     fn load(&mut self, path: &str, p: &str) -> Result<FrozenModule> {
         self.watches.insert(path.into());
@@ -395,7 +408,8 @@ impl Loader {
         for l in ast.loads() {
             let spec = l.module_id;
             let k = self.resolution.remap(p, &label(p, spec))?;
-            if k.starts_with('@')
+            if self.declarations_only
+                || k.starts_with('@')
                 || OPAQUE
                     .split_whitespace()
                     .any(|f| name(&k).rsplit('/').next() == Some(f))
@@ -416,6 +430,7 @@ impl Loader {
             imports.insert(spec.into(), self.modules[&k].clone());
         }
         let cx = ContextData {
+            declarations_only: self.declarations_only,
             src: self.path(p),
             pkg: p.into(),
             path: path.into(),
@@ -505,6 +520,9 @@ impl Loader {
     pub fn visit(&mut self, key: &str) -> Result<String> {
         let resolved = self.resolve_module(key)?;
         let key = resolved.as_str();
+        if self.deferred.contains(key) {
+            return Ok(resolved);
+        }
         let p = pkg(key);
         self.package(key)?;
         let k = self

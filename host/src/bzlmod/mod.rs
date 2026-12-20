@@ -6,6 +6,7 @@ use starlark::{
     syntax::{AstModule, Dialect},
 };
 use std::collections::{BTreeMap, VecDeque};
+pub mod agent;
 mod extension;
 mod registry;
 mod resolve;
@@ -17,6 +18,8 @@ pub struct Options {
     pub repos: BTreeMap<String, PathBuf>,
     pub nodev: bool,
     pub offline: bool,
+    pub native_agent: bool,
+    pub prepared_go: bool,
     pub lock: String,
     pub command: Option<String>,
     pub extra: Vec<String>,
@@ -253,7 +256,7 @@ pub fn resolve(cfg: &Config) -> Result<Resolution> {
         vec![]
     };
     let mut result = Resolution::default();
-    let prepared = opts.command.as_deref() != Some("resolve")
+    let prepared = (opts.native_agent || opts.command.as_deref() != Some("resolve"))
         && (cfg.src.join("deps/go.MODULE.bazel").is_file() && cfg.src.join("go.work").is_file()
             || events.iter().any(|e| {
                 e["op"] == "module"
@@ -298,7 +301,7 @@ pub fn resolve(cfg: &Config) -> Result<Resolution> {
         &result.platforms,
         &opts.target,
     ))?);
-    result.data = json!({"mode":if prepared{"prepared"}else{"native"},"discovery":if prepared && opts.registry.is_empty() && opts.command.as_deref()!=Some("graph") && opts.lock!="error" {"root"}else{"transitive"},"modules":graph,
+    result.data = json!({"mode":if opts.native_agent{"native-agent"}else if prepared{"prepared"}else{"native"},"discovery":if prepared && !opts.native_agent && opts.registry.is_empty() && opts.command.as_deref()!=Some("graph") && opts.lock!="error" {"root"}else{"transitive"},"modules":graph,
         "repositories":result.roots,"mappings":result.maps,"toolchains":result.registrations,
         "execution_platforms":result.platforms,"directives":events,"digest":result.key,
         "lock_file_version":locked["lockFileVersion"],"inputs":inputs});

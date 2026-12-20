@@ -121,7 +121,7 @@ impl Registry<'_> {
         })
     }
 
-    fn read(&self, url: &str, hash: Option<&str>) -> Result<PathBuf> {
+    pub(super) fn read(&self, url: &str, hash: Option<&str>) -> Result<PathBuf> {
         ensure!(!url.starts_with('-'), "invalid URL");
         let local = url.strip_prefix("file://").unwrap_or(url);
         let remote = url.starts_with("https://") || url.starts_with("http://");
@@ -141,7 +141,7 @@ impl Registry<'_> {
             ));
             let dir = self.cfg.cache.join("bzlmod/downloads");
             let path = dir.join(sha(format!("{url}\0{key}")));
-            if !key.is_empty() && shared.is_file() {
+            if !self.cfg.modules.native_agent && !key.is_empty() && shared.is_file() {
                 shared
             } else if path.is_file() && (!key.is_empty() || self.cfg.modules.offline) {
                 path
@@ -150,7 +150,16 @@ impl Registry<'_> {
                 fs::create_dir_all(&dir)?;
                 let f = tempfile::NamedTempFile::new_in(&dir)?;
                 run(Command::new("curl")
-                    .args(["--proto", "=https,http", "-fsSL", "--max-time", "120", "-o"])
+                    .args([
+                        "--proto",
+                        "=https,http",
+                        "-fsSL",
+                        "--retry",
+                        "3",
+                        "--max-time",
+                        "120",
+                        "-o",
+                    ])
                     .arg(f.path())
                     .arg(url))?;
                 if let Some(h) = hash {
@@ -271,12 +280,14 @@ impl Registry<'_> {
                 "invalid strip_prefix"
             );
             for patch in patches {
-                run(Command::new("patch")
+                // Some upstream archives contain CRLF files but publish LF patches.
+                run(Command::new("git")
                     .current_dir(&repo)
-                    .args(["--batch", "--silent"])
+                    .env("GIT_CEILING_DIRECTORIES", repo.parent().unwrap())
+                    .args(["apply", "--whitespace=nowarn", "--ignore-space-change"])
                     .arg(Self::strip(spec)?)
-                    .arg("-i")
-                    .arg(patch.canonicalize()?))?;
+                    .arg(patch.canonicalize()?))
+                .with_context(|| patch.display().to_string())?;
             }
             if let Some(content) = spec["build_file_content"].as_str() {
                 let file = repo.join("BUILD.bazel");

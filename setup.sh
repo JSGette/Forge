@@ -23,6 +23,29 @@ checkout() {
     fi
     [[ $(git -C "$dest" rev-parse HEAD) == "$sha" ]] || { echo "Expected $dest at $sha" >&2; exit 1; }
 }
+case "${1:-}" in
+    ""|--agent) ;;
+    *) echo "Usage: ./setup.sh [--agent]" >&2; exit 2 ;;
+esac
+checkout rtc 5617600602efc855e43d0bbc60d62620fadb9f15 dvelkow/rattle-prebuilt
+(cd "$t/rtc" && bash setup.sh)
+"$t/rtc/bin/rattlec" src/main.rt -o engine
+if [[ ! -x $t/rust/bin/cargo ]]; then
+    while read -r sha name; do
+        file=$name-1.100.1-x86_64-unknown-linux-gnu
+        fetch "$file.tar.xz" "$sha" "https://static.rust-lang.org/dist/2026-11-27/$file.tar.xz"
+        tar -C "$t" -xf "$t/$file.tar.xz"
+        "$t/$file/install.sh" --prefix="$t/rust" --disable-ldconfig
+    done <<'RUST'
+e8e8f0a79da23a7526aea34f2da59e96ea8f51e4ef5e5a3831f71f41e63a495e rustc
+27c6ff8ce7d6a968dc98c74e0c214a92a1e7b61d7c2b027189040bc649a4bdc1 rust-std
+f0a81f7ea2e3238e85fadb3b9f5bc03111ed368697a04dd350567f6ed836d638 cargo
+RUST
+fi
+export PATH="$t/rust/bin:$PATH" CARGO_HOME="$t/cargo"
+if [[ ${1:-} == --agent ]]; then
+    exec ./build-host.sh
+fi
 # Native JNI dependency and the Bash runfiles library.
 fetch blake.tar.gz 6b51aefe515969785da02e87befafc7fdc7a065cd3458cf1141f29267749e81f \
     https://github.com/BLAKE3-team/BLAKE3/archive/refs/tags/1.8.2.tar.gz
@@ -30,9 +53,6 @@ tar -C "$t" -xf "$t/blake.tar.gz"
 fetch runfiles.bash c66029f99768bc24eb0e65a9120d321a6982221e554f5720a2268885dc4edf76 \
     https://raw.githubusercontent.com/bazelbuild/rules_shell/v0.6.1/shell/runfiles/runfiles.bash
 checkout bazel "$(cat revision)" bazelbuild/bazel
-checkout rtc 5617600602efc855e43d0bbc60d62620fadb9f15 dvelkow/rattle-prebuilt
-(cd "$t/rtc" && bash setup.sh)
-"$t/rtc/bin/rattlec" src/main.rt -o engine
 fetch jdk.tgz 8d2be3f035dbdb7f7475e2f7009b7dc20683bfc351ad41064218c8de596c9644 \
     https://corretto.aws/downloads/resources/25.0.5.1.2/amazon-corretto-25.0.5.1.2-linux-x64.tar.gz
 mkdir -p "$t/jdk"
@@ -60,18 +80,5 @@ while read -r sha name; do
     fetch "deb/${name##*/}" "$sha" "https://deb.debian.org/debian/$name"
     dpkg-deb -x "$t/deb/${name##*/}" "$t/sysroot"
 done <debian.lock
-if [[ ! -x $t/rust/bin/cargo ]]; then
-    while read -r sha name; do
-        file=$name-1.100.1-x86_64-unknown-linux-gnu
-        fetch "$file.tar.xz" "$sha" "https://static.rust-lang.org/dist/2026-11-27/$file.tar.xz"
-        tar -C "$t" -xf "$t/$file.tar.xz"
-        "$t/$file/install.sh" --prefix="$t/rust" --disable-ldconfig
-    done <<'RUST'
-e8e8f0a79da23a7526aea34f2da59e96ea8f51e4ef5e5a3831f71f41e63a495e rustc
-27c6ff8ce7d6a968dc98c74e0c214a92a1e7b61d7c2b027189040bc649a4bdc1 rust-std
-f0a81f7ea2e3238e85fadb3b9f5bc03111ed368697a04dd350567f6ed836d638 cargo
-RUST
-fi
-export PATH="$t/rust/bin:$PATH" CARGO_HOME="$t/cargo"
 cargo vendor --locked --manifest-path ffi/Cargo.toml "$t/vendor" >/dev/null
 ./build-host.sh

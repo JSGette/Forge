@@ -167,3 +167,13 @@ grep -q '^changed-builder' "$tmp/log"
 if build --extra_toolchains=//kit:wrong 2>/dev/null; then exit 1; fi
 grep -q 'no compatible toolchains' "$tmp/log"
 echo 'Go toolchain registration tests passed'
+# Keep large compile actions below the execve argument size limit.
+printf -v prefix '%0150d' 0
+for i in {1..900}; do
+    printf 'package lib\n' > "$tmp/lib/generated_${prefix}_$i.go"
+done
+sed -i 's/echo changed-builder/echo changed-builder "$@"/' "$tmp/kit/wrapper"
+large=$(build --extra_toolchains=//kit:custom)
+grep -q '^changed-builder compilepkg -param=compile.params' "$tmp/log"
+[[ $("$large/demo") == 'updated p2 third' ]]
+echo 'Go compile parameter file test passed'

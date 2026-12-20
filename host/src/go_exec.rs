@@ -52,7 +52,7 @@ impl GoAction<'_> {
             self.src.join(p)
         }
     }
-    fn builder(&self, verb: &str) -> Command {
+    fn builder_command(&self, verb: &str) -> Command {
         let mut c = Command::new(self.tool("builder"));
         c.env("GOOS", "linux")
             .env("GOARCH", "amd64")
@@ -63,8 +63,12 @@ impl GoAction<'_> {
             .env("CXX", self.tool("cxx"))
             .env("GOMAXPROCS", "2")
             .env("GOMEMLIMIT", "8GiB")
-            .arg(verb)
-            .arg("-sdk")
+            .arg(verb);
+        c
+    }
+    fn builder(&self, verb: &str) -> Command {
+        let mut c = self.builder_command(verb);
+        c.arg("-sdk")
             .arg(self.tools.join("sdk"))
             .arg("-goroot")
             .arg(self.tools.join("stdlib"))
@@ -158,6 +162,25 @@ impl GoAction<'_> {
             for f in flags {
                 cmd.arg("-gcflags").arg(s(f));
             }
+        }
+        // A generated API package can have thousands of files. Long absolute
+        // repository paths can push argv over Linux's execve limit. rules_go
+        // accepts one shell-quoted argument per line after the verb.
+        if cmd
+            .get_args()
+            .map(|arg| arg.len() + 1 + size_of::<usize>())
+            .sum::<usize>()
+            > 128 * 1024
+        {
+            let mut params = std::io::BufWriter::new(fs::File::create("compile.params")?);
+            for arg in cmd.get_args().skip(1) {
+                let value = arg.to_str().context("non-UTF8 compile argument")?;
+                writeln!(params, "'{}'", value.replace('\'', "'\\''"))?;
+            }
+            params.flush()?;
+            return run(self
+                .builder_command("compilepkg")
+                .arg("-param=compile.params"));
         }
         run(&mut cmd)
     }

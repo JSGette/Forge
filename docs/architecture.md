@@ -11,6 +11,8 @@ Bazel records design decisions in [design documents](https://github.com/bazelbui
 3. [Rust analysis](../host/src/analysis.rs) passes a `ctx` object to supported local rule implementations and records `ctx.actions` commands. For instance, [bazel_binary.bzl](https://github.com/bazelbuild/bazel/blob/1d29529090d6bd00f701a6b752df43e5868f3a63/src/bazel_binary.bzl) defines both `ConcatClientAndZip` and `AdjustSfx`. A `genrule` uses its BUILD command with expanded paths. Forge adapters implement language-specific rules.
 4. The [scheduler](../src/main.rt) maintains a count of unresolved results and a list of consumers. Cache hits and completed processes both unblock dependents. Each adapter constructs a working tree with symlinks to declared inputs and dependency outputs.
 
+For [Agent](modules.md#native-agent-resolution), the BUILD loader defers references to known Go repositories that are absent locally. The resolver fetches those repositories in parallel, generates BUILD files and resumes traversal at the deferred labels. This repeats until all reachable packages are available. Bootstrap tools and generated repositories live outside the Rattle action cache. The action graph only contains work for the requested target.
+
 Analysis snapshots are keyed by workspace and target. Changes to loader inputs invalidate analysis. Recursive traversal and linear scans were adequate for the original small action graph. Changes to BUILD or .bzl files during execution can go unnoticed. Keep the checkout stable during builds.
 
 ## ADR 2. Separate action identity from result contents

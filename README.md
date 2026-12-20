@@ -7,7 +7,7 @@ Forge is an experimental local build system for Linux x86-64. It reads the origi
 | Target or feature | Verified behavior |
 | --- | --- |
 | [Bazel upstream at 1d29529090d6](https://github.com/bazelbuild/bazel/tree/1d29529090d6bd00f701a6b752df43e5868f3a63) | Builds `//src:bazel` from BUILD files without an installed Bazel, Bazelisk, `aquery` export or `compile.sh`. The resulting Bazel passed batch and server smoke tests. |
-| [Datadog Agent at c5aebd27aec2](https://github.com/DataDog/datadog-agent/tree/c5aebd27aec2f3175bfa467ec20d1110291465c5) | Builds `//cmd/agent:agent` and its runtime libraries from 3,766 actions after tool preparation. Verified `agent version`, `--help`, ELF dependencies and an edit that changes the running program. |
+| [Datadog Agent at c5aebd27aec2](https://github.com/DataDog/datadog-agent/tree/c5aebd27aec2f3175bfa467ec20d1110291465c5) | Builds `//cmd/agent:agent` and its runtime libraries from the checkout without Bazel, Bazelisk or a preinstalled Go SDK. Forge resolves the modules, prepares the tools and schedules 3,766 actions. |
 | Local builds | Target-driven package loading, dependency ordering, cycle detection, parallel execution, content-based reuse, corruption checks and atomic publication. |
 | Incremental builds | Reuses unchanged Go packages and skips unchanged builds. Small Java edits can reuse class files and compressed ZIP blocks. Tests cover implementation edits and changes to exposed constants. |
 | [Modules](docs/modules.md) | Resolves versions from registries and overrides. Offline checks matched all registry version pins in the two upstream lockfiles, 88 for Bazel and 70 for Agent. |
@@ -16,11 +16,11 @@ Forge is an experimental local build system for Linux x86-64. It reads the origi
 
 ## What works with limitations
 
-- **Bzlmod and toolchains.** Native projects support repository mappings, a subset of Starlark extensions and toolchain providers, and platform constraints. The two large profiles use prepared repositories. Pass `--lockfile_mode=error` to require transitive registry checks during their builds. The Agent profile checks the Go SDK registration and resolves the eBPF toolchain. [Scope and examples](docs/modules.md).
+- **Bzlmod and toolchains.** Native projects support repository mappings, a subset of Starlark extensions and toolchain providers, and platform constraints. The Agent profile implements the extension tags needed for this target and checks registry pins by default. The Bazel bootstrap uses prepared dependencies and supports opt-in transitive checks with `--lockfile_mode=error`. [Scope and examples](docs/modules.md).
 - **Telemetry.** Export happens when the command ends. The profile measures elapsed spans. BES sends the build tool stream with a subset of Bazel events.
 - **Starlark and rules.** Forge implements the subset of macros, attributes, `select` branches, providers and `ctx.actions` signatures exercised by the two profiles. Some unrelated rules only register names. External labels can be leaves in `inspect`. An unsupported configuration can produce an incorrect graph.
 - **Bazel bootstrap.** The Java adapter groups libraries into a shared compilation and uses pinned dependencies. This reduces compiler launches and weakens strict dependency checks. ABI changes and unsupported edits fall back to full Java compilation. Incremental packaging requires a compatible ZIP32 layout.
-- **Go bootstrap.** The source-only path uses Bazelisk once to prepare external repositories and tools. Keep its output base. Forge can then build Agent offline. The profile covers one local Linux configuration. The binary needs its adjacent `lib/` directory. The daemon and integrations have not been tested.
+- **Go bootstrap.** The first build needs network access and system development tools. Forge supports the pinned Linux amd64 configuration with Go 1.27.5. Keep both the tools directory and the cache to rebuild offline. The binary needs its adjacent `lib/` directory. The daemon and integrations have not been tested.
 - **Linking.** GCC uses the system linker by default when the optional LLD kit is absent. `./install-lld.sh` enables local LLD detection. `--fast-link` drops Go DWARF data and limits debugging.
 - **Reproducibility.** The measurements apply to the pinned commits and the tested toolchains. Separate environments have produced different native library bytes. Other upstream revisions need validation.
 
@@ -57,11 +57,12 @@ The [upstream rule](https://github.com/bazelbuild/bazel/blob/1d29529090d6bd00f70
 
 ## Build Datadog Agent
 
-Follow the [Agent guide](docs/datadog.md) for checkout, tool preparation and linker options. Once prepared, run these commands from the Forge checkout.
+Follow the [Agent guide](docs/datadog.md) for host packages and the pinned checkout. Run these commands from the Forge checkout. The Agent setup only builds Forge. The first build fetches its own dependencies and tools.
 
 ```bash
+./setup.sh --agent
 result=$(./forge build //cmd/agent:agent --src ../datadog-agent \
-    --tools ../scratch --cache ../agent-cache -j4)
+    --tools ../agent-tools --cache ../agent-cache -j4)
 "$result/agent" version
 "$result/agent" --help
 ```
@@ -71,7 +72,7 @@ result=$(./forge build //cmd/agent:agent --src ../datadog-agent \
 ```bash
 ./forge mod graph --src ../datadog-agent > modules.json
 ./forge toolchains --src ../datadog-agent
-./forge build //cmd/agent:agent --src ../datadog-agent --cache ../agent-cache \
+./forge build //cmd/agent:agent --src ../datadog-agent --tools ../agent-tools --cache ../agent-cache \
     --trace trace.json --profile profile.json --log-json logs.jsonl \
     --build_event_json_file events.jsonl
 ```
@@ -91,6 +92,7 @@ See [module resolution and toolchain selection](docs/modules.md) for registry ca
 ./tests/rust-host.sh
 python3 tests/bzlmod.py
 python3 tests/extensions.py
+python3 tests/agent-resolution.py
 python3 tests/telemetry.py
 ./tests/master.sh
 ```

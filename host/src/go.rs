@@ -56,7 +56,7 @@ pub fn analyze(cfg: &Config, index: &mut Index, cache: &go_cache::Cache) -> Resu
     let tools = cfg.tools.join("go-tools");
     ensure!(
         tools.join("builder").is_file(),
-        "prepare Go tools with prepare-go.sh first"
+        "missing Go tools, run prepare-go.sh on the Agent checkout and use its printed directory"
     );
     // External BUILD files are resolved at preparation time. Reject a stale
     // dependency snapshot instead of silently linking the previous versions.
@@ -64,7 +64,7 @@ pub fn analyze(cfg: &Config, index: &mut Index, cache: &go_cache::Cache) -> Resu
         for line in fs::read_to_string(tools.join("workspace.sha256"))?.lines() {
             let (expected, path) = line.split_once("  ").context("invalid workspace.sha256")?;
             ensure!(
-                Path::new(path)
+                Path::new(path.strip_prefix("./").unwrap_or(path))
                     .components()
                     .all(|c| matches!(c, std::path::Component::Normal(_))),
                 "invalid dependency manifest path"
@@ -87,7 +87,11 @@ pub fn analyze(cfg: &Config, index: &mut Index, cache: &go_cache::Cache) -> Resu
     let mut l = Loader::new(&cfg.src)?;
     l.resolution = cfg.resolved.clone();
     l.external_dir = Some(tools.join("external"));
-    let root = l.visit(&cfg.target)?;
+    let root = if cfg.modules.native_agent {
+        bzlmod::agent::discover(cfg, &tools, &mut l)?
+    } else {
+        l.visit(&cfg.target)?
+    };
     let binary = &l.nodes[&root];
     ensure!(
         binary.kind == "go_binary"
@@ -253,7 +257,10 @@ pub fn analyze(cfg: &Config, index: &mut Index, cache: &go_cache::Cache) -> Resu
             actions.as_object().unwrap().len()
         ),
     );
-    let graph = json!({"root":root,"actions":actions});
+    let mut graph = json!({"root":root,"actions":actions});
+    if cfg.modules.native_agent {
+        graph["go_repositories"] = bzlmod::agent::selected(&l, &tools)?;
+    }
     ensure!(watches.valid(), "Go analysis inputs changed during loading");
     cache.save_graph(index, &toolchain, watches, &graph)?;
     Ok(graph)

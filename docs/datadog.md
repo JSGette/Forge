@@ -2,49 +2,42 @@
 
 The supported profile targets [DataDog/datadog-agent c5aebd27aec2](https://github.com/DataDog/datadog-agent/tree/c5aebd27aec2f3175bfa467ec20d1110291465c5) on Linux amd64. Rust loads local Starlark rules and external Gazelle BUILD files. Rattle checks cycles, groups inputs and schedules work. Forge runs package compilers and generators. The build needs no existing Agent, compiled project libraries, exported aquery data or handwritten action graph.
 
-## Prepare a source checkout
+## Build from a source checkout
 
-Start in the Forge checkout after [setup](../README.md#build-bazel-from-source). The tested environment used Debian 13, 4 CPUs and 16 GiB RAM. Install gcc, g++, binutils, glibc development headers and static libraries, `/usr/bin/python3` with the system python3-yaml package, zstd, tar and Git. Use paths without spaces. Allow another 8 GiB for sources, tools, cache and temporary files when using a prepared kit. Provisioning from scratch through Bazelisk also needs space for its output base and downloads.
+Use a trusted checkout and private build directories on Linux x86-64. The tested host used Debian 13 with AVX2, 4 CPUs and 16 GiB RAM. Allow 10 GiB of working space for tools, downloads, actions and temporary files in addition to the source trees and Forge setup. Choose paths without spaces or commas. Install Bash, Git, curl, GNU coreutils, findutils, make, GCC, G++, binutils, glibc development headers and static libraries, Linux headers, zlib and libffi development files, pkg-config, /usr/bin/python3 with python3-yaml, zstd, tar, gzip, xz, unzip, zip and patch.
+
+Start in the Forge checkout. The Agent setup builds the Rattle engine and Rust host in isolation from the Bazel bootstrap. The first build needs network access to the module registry, upstream archives and the Go module proxy. It requires no Bazel installation, Bazelisk, Bazel output base, system Go SDK, Gazelle or protoc.
 
 ```bash
+./setup.sh --agent
 git init ../datadog-agent
 git -C ../datadog-agent fetch --depth=1 https://github.com/DataDog/datadog-agent.git c5aebd27aec2f3175bfa467ec20d1110291465c5
 git -C ../datadog-agent checkout --detach FETCH_HEAD
-./prepare-go.sh ../datadog-agent ../scratch
-./install-lld.sh
-```
-
-[prepare-go.sh](../prepare-go.sh) needs network access and Bazelisk using the version in the project's .bazelversion. It runs Bazel with `--nobuild` to fetch external repositories and separately builds four tool and library targets. It never imports Bazel's action graph. Keep the Bazel output base since `go-tools` includes links into `external`. To reuse an already provisioned output base, supply its path as the third argument. The destination must have no existing `go-tools` directory.
-
-The kit includes Go SDK 1.27.5, the standard library, rules_go builder and pack, Protobuf and LLVM BPF tools, libpython, libseccomp, headers, source files and Gazelle BUILD files for the required modules. It excludes compiled Agent and third-party Go packages. Resolve modules again when versions or dependencies change. Recheck flags, platform and macros before changing the source revision.
-
-### Using previously exported archives
-
-If you already have the experimental binary and tool archives, the Linux x86-64 bundle includes the LLD kit. These large archives are distributed separately from the Git source tree. Run the following in a fresh parent directory, using the same pinned Agent checkout as above. Skip the provisioning scripts in this case.
-
-```bash
-tar --zstd -xf forge-datadog-lld-linux-amd64.tar.zst
-mkdir -p scratch
-tar --zstd -xf forge-datadog-tools-linux-amd64.tar.zst -C scratch
-cd forge
-```
-
-## Build and validate
-
-Run from the Forge checkout. After provisioning, the build itself runs locally without Bazel or network access.
-
-```bash
 result=$(./forge build //cmd/agent:agent --src ../datadog-agent \
-    --tools ../scratch --cache ../agent-cache -j4 --dump agent-actions.json)
+    --tools ../agent-tools --cache ../agent-cache -j4 --go-linker=system --dump agent-actions.json)
 "$result/agent" version
 "$result/agent" --help
 ```
 
 Keep the adjacent `lib/` directory with `agent`. ELF RUNPATH resolves these libraries at `$ORIGIN/lib`. The target does not install configuration, services, a complete Python runtime or Datadog integration packages. CLI validation covers neither daemon operation nor integrations.
 
+## Resolve first and build offline
+
+The regular build runs [Bzlmod resolution](modules.md#pinned-upstream-builds) automatically. To separate provisioning from compilation, use the same source, tools and cache paths for both commands.
+
+```bash
+opts=(//cmd/agent:agent --src ../datadog-agent --tools ../agent-tools --cache ../agent-cache -j4)
+./forge mod resolve "${opts[@]}" > agent-modules.json
+./forge build "${opts[@]}" --offline --go-linker=system
+```
+
+Registry data and downloaded archives live under `--cache`. The SDK, compiled tools, generated BUILD files and external Go sources live in `forge-agent/<id>/go-tools` under the tools directory. Both locations are needed for offline use. The Go proxy defaults to `https://proxy.golang.org` and respects `GOPROXY`. An offline miss fails the command. Rerun online when adding dependencies. An incomplete or modified tool directory can be replaced by choosing a new `--tools` directory.
+
+[prepare-go.sh](../prepare-go.sh) is an optional wrapper around `build --graph`. It prints the directory containing `go-tools` for standalone adapter tests. For an older exported tool directory, pass `--prepared-go --tools /path/to/parent` to opt into the legacy layout. That mode assumes all tools and repositories are already present.
+
 ## Repeated builds
 
-Use the same cache directory between builds. Forge saves the graph, observations of inputs and outputs, and action timings. An unchanged build checks files, directories, symlinks, digest markers and previously absent paths. A `Go: snapshot hit` skips Starlark loading and Rattle traversal. Changes to BUILD files, modules, glob membership or tools may trigger analysis. After an ordinary source edit `Go: analysis hit` indicates reuse of the saved graph.
+Use the same cache directory between builds. Forge saves the graph, observations of inputs and outputs, and action timings. An unchanged build checks files, directories, symlinks, digest markers and previously absent paths. A `Go: snapshot hit` skips BUILD evaluation and Rattle traversal. Forge still checks the module graph and workspace fingerprint. Changes to BUILD files, modules, glob membership or tools may trigger analysis. After an ordinary source edit `Go: analysis hit` indicates reuse of the saved graph.
 
 This assumes trusted local storage with reliable inode numbers and ctime. `--verify` repeats analysis and content hashing while retaining valid action results. `--graph` and `--dump` request fresh analysis.
 
@@ -62,7 +55,7 @@ Go produces an object file and GCC invokes the native linker. This preserves cgo
 | `--fast-link` | Independently pass `-w` to Go to drop DWARF. Keep the symbol table. Debuggers such as Delve lose information. |
 
 ```bash
-build=(./forge build //cmd/agent:agent --src ../datadog-agent --tools ../scratch --cache ../agent-cache -j4)
+build=(./forge build //cmd/agent:agent --src ../datadog-agent --tools ../agent-tools --cache ../agent-cache -j4)
 "${build[@]}" --go-linker lld
 "${build[@]}" --fast-link
 "${build[@]}" --go-linker system
@@ -79,7 +72,7 @@ Link concurrency is capped at the smaller of `-j` and four. Only the final actio
 Rattle indexes names and prioritizes ready actions by the estimated cost of the longest remaining path to the target. Ties use arrival order, which also applies without history. The Rust host records successful Go action durations in milliseconds. The first estimate is the measured time. Subsequent estimates weight the latest observation by one quarter. Priorities do not enter action keys. CPU contention and cache hits affect prediction quality.
 
 ```bash
-./forge build //cmd/agent:agent --src ../datadog-agent --tools ../scratch \
+./forge build //cmd/agent:agent --src ../datadog-agent --tools ../agent-tools \
     --cache ../new-agent-cache -j4 --dump actions.json 2>cold.log
 python3 benchmarks/go-schedule.py actions.json cold.log -j4
 ```
@@ -90,20 +83,28 @@ Use an empty cache to capture the trace. The replay exercises the actual Rattle 
 
 ```bash
 ./forge inspect //cmd/agent:agent --src ../datadog-agent > local-targets.json
-./forge build //cmd/agent:agent --src ../datadog-agent --tools ../scratch --graph > actions.txt
+./forge build //cmd/agent:agent --src ../datadog-agent --tools ../agent-tools --cache ../agent-cache --graph > actions.txt
 python3 tests/datadog.py ../datadog-agent
-./tests/go-adapters.sh "$(realpath ../scratch)"
-python3 tests/datadog-build.py ../datadog-agent ../scratch ../agent-cache
+kit=$(FORGE_CACHE=../agent-cache ./prepare-go.sh ../datadog-agent ../agent-tools)
+./tests/go-adapters.sh "$kit"
+python3 tests/datadog-build.py ../datadog-agent ../agent-tools ../agent-cache --offline --go-linker=system
+python3 tests/agent-bootstrap.py ../datadog-agent ../empty-agent-test
 ```
 
-The build test checks every action against the trace, profile, logs and build events. It repeats these checks on snapshot reuse. To require [registry verification](modules.md) during the same test, append `--offline --lockfile_mode=error` to the last command after populating the registry cache.
+The build test checks every action against the trace, profile, logs and build events. It repeats these checks on snapshot reuse. The separate bootstrap test needs an empty directory and network access. It isolates `HOME`, puts failing wrappers for Bazel, Bazelisk, Go, protoc and Gazelle on `PATH`, checks tool and dependency provenance, runs the CLI, then checks every action for an offline cache hit with `GOPROXY` disabled. It leaves the outputs and traces for inspection.
 
 `inspect` emits the local graph before external package resolution. `build --graph` emits the resolved action order and `--dump` exports diagnostic parameters. The 3,766 actions cover 3,750 Go package compilations, six Python tool runs, two zstd compressions, one Protobuf generation, one CO-RE build, one C binary, two file copies, two shared libraries and one final link. An action can spawn multiple processes.
 
-The rules_go builder selects sources by platform and gotags. Each package produces `pkg.x` for consumers, `pkg.a` for linking and an import list. Macros and release.json supply `x_defs`. The local profile uses `/opt/datadog-agent`, the version from AgentVersion and `Commit=dev`. Forge validates inputs before publishing outputs.
+The rules_go builder selects sources by platform and gotags. Forge writes large compilation argument lists to a rules_go parameter file so packages with thousands of generated sources can build under long absolute paths. Each package produces `pkg.x` for consumers, `pkg.a` for linking and an import list. Macros and release.json supply `x_defs`. The local profile uses `/opt/datadog-agent`, the version from AgentVersion and `Commit=dev`. Forge validates inputs before publishing outputs.
+
+## Verified cold build
+
+On Debian 13, the pinned checkout produced `Agent 7.88.0-localbuild` with Go 1.27.5 using the system linker. The bootstrap test started with an empty HOME, tools directory and cache. No blocked command ran. It found 198 local workspace modules and 448 reachable external modules. The graph had 32,376 nodes. All 3,766 actions ran on the first invocation. Four temporary archive extractions were evicted during compilation to free space on the test host's RAM-backed filesystem. The verified downloads were retained.
+
+Both the offline repeat and a separate `--offline --verify` build reused all 3,766 results. Offline `mod resolve` reproduced the repository map. The executable passed `version` and `--help` after extracting the binary and the adjacent libraries into a new directory. The [build test](../tests/datadog-build.py) checked the correlated telemetry for all actions.
 
 ## Scope
 
-This is a single-target profile. Forge can perform [transitive Bzlmod selection](modules.md) and bind the LLVM BPF toolchain. It still uses prepared Gazelle repositories and a prepared Go SDK. Full configuration transitions, providers, packaging and rules_go test rules remain unsupported. Some eBPF and packaging macros are recognized by signature. The compilation and generation adapters implement the attribute forms used at the pinned revision. Host headers and libraries assume GNU/Linux. Use trusted inputs and a private cache.
+This is a single-target profile. Forge implements the [extension tags and registrations](modules.md) consumed by this Linux configuration. Go SDK checksums currently cover Go 1.27.5 only. Full configuration transitions, providers, packaging and rules_go test rules remain unsupported. Some eBPF and packaging macros are recognized by signature. The compilation and generation adapters implement the attribute forms used at the pinned revision. Host headers and libraries assume GNU/Linux. Use trusted inputs and a private cache.
 
 See [paired benchmark instructions](../benchmarks/README.md#comparing-go-linkers) and [Agent measurements](agent-benchmarks.md).
