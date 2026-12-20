@@ -2,7 +2,35 @@
 
 The supported profile targets [DataDog/datadog-agent c5aebd27aec2](https://github.com/DataDog/datadog-agent/tree/c5aebd27aec2f3175bfa467ec20d1110291465c5) on Linux amd64. Rust loads local Starlark rules and external Gazelle BUILD files. Rattle checks cycles, groups inputs and schedules work. Forge runs package compilers and generators. The build needs no existing Agent, compiled project libraries, exported aquery data or handwritten action graph.
 
-## Build from a source checkout
+## Standalone Forge
+
+The Linux x86-64 distribution is one statically linked executable with the Rattle engine embedded. Copy `dist/forge` to an empty working directory on an executable filesystem. It fetches the pinned Agent sources when `--src` is absent. The command prints the host path of the result directory to stdout. Keep `lib/` beside `agent` when copying the output.
+
+```bash
+result=$(./forge build //cmd/agent:agent -j4 --dump graph.json --trace trace.json)
+"$result/agent" version
+"$result/agent" --help
+./forge build //cmd/agent:agent -j4 --offline
+```
+
+The first invocation needs HTTPS and DNS. A direct connection uses embedded TLS trust roots for bootstrap and the pinned CA package inside the build. Managed networks can provide HTTP(S) proxy variables, `NO_PROXY`, a PEM bundle in `SSL_CERT_FILE` and a custom `GOPROXY`. Forge does not require a host shell, C library, package manager or preinstalled compiler. The resulting Agent is dynamically linked and needs a compatible runtime to execute.
+
+Use a Linux kernel with unprivileged user, mount and PID namespaces, procfs, tmpfs and bind mounts enabled. Offline mode also creates an isolated network namespace. A container security profile can deny these operations. Forge reports the error and stops. It never silently switches to the host toolchain. Allow 16 GiB RAM and at least 12 GiB free disk space. Prefer local disk for the cache because RAM-backed files count against memory limits.
+
+The private directories default to `.forge/cache` and `.forge/tools`. To separate provisioning from compilation, run `./forge mod resolve //cmd/agent:agent > modules.json` before the offline build. For source edits, pass the same `--src /absolute/path/to/datadog-agent` to both commands. Generated sources and tools stay outside the source tree. The [bootstrap module](modules.md#standalone-linux-toolchain) and the project module graph both contribute to build identity. Use fresh private directories if the extracted files have been modified.
+
+### Producing and testing the distribution
+
+Run these commands in the Forge repository on a development host with the build prerequisites below, including static libc and zlib. The packaging script checks for a static executable. The integration test additionally requires Python and Bubblewrap to start Forge in an empty filesystem with no host programs or libraries.
+
+```bash
+./setup.sh --standalone
+python3 tests/standalone.py dist/forge ../empty-test
+```
+
+The standalone distribution targets the pinned Agent configuration. The Bazel bootstrap, local LLD, prepared Go kits and development plans use the repository launcher.
+
+## Development build with a source checkout
 
 Use a trusted checkout and private build directories on Linux x86-64. The tested host used Debian 13 with AVX2, 4 CPUs and 16 GiB RAM. Allow 10 GiB of working space for tools, downloads, actions and temporary files in addition to the source trees and Forge setup. Choose paths without spaces or commas. Install Bash, Git, curl, GNU coreutils, findutils, make, GCC, G++, binutils, glibc development headers and static libraries, Linux headers, zlib and libffi development files, pkg-config, /usr/bin/python3 with python3-yaml, zstd, tar, gzip, xz, unzip, zip and patch.
 
@@ -97,7 +125,13 @@ The build test checks every action against the trace, profile, logs and build ev
 
 The rules_go builder selects sources by platform and gotags. Forge writes large compilation argument lists to a rules_go parameter file so packages with thousands of generated sources can build under long absolute paths. Each package produces `pkg.x` for consumers, `pkg.a` for linking and an import list. Macros and release.json supply `x_defs`. The local profile uses `/opt/datadog-agent`, the version from AgentVersion and `Commit=dev`. Forge validates inputs before publishing outputs.
 
-## Verified cold build
+## Standalone verification
+
+The static executable built Agent 7.88.0-localbuild with Go 1.27.5 in a fresh Bubblewrap filesystem. The outer filesystem contained Forge, kernel devices, procfs, empty writable stores and the network configuration for the managed HTTPS proxy. No host executables, libraries, development headers, source checkout or prebuilt Go repositories were mounted. All 136 bootstrap package archives and the source archive matched their pins. Source inspection matched all 6,748 local nodes in a separate Git checkout of the same revision.
+
+All 3,766 actions executed with zero hits. The OTel trace covered bootstrap and the build. The logs, profile and BEP stream shared the invocation trace. An offline repeat and an offline verification pass each reused 3,766 results. An offline build with `--fast-link` ran the final link again and reused 3,765 actions. The verification and relink also ran without host DNS or proxy settings. The unmodified executable and adjacent libraries passed `version` and `--help` after extraction into a different directory.
+
+## Earlier development build verification
 
 On Debian 13, the pinned checkout produced `Agent 7.88.0-localbuild` with Go 1.27.5 using the system linker. The bootstrap test started with an empty HOME, tools directory and cache. No blocked command ran. It found 198 local workspace modules and 448 reachable external modules. The graph had 32,376 nodes. All 3,766 actions ran on the first invocation. Four temporary archive extractions were evicted during compilation to free space on the test host's RAM-backed filesystem. The verified downloads were retained.
 

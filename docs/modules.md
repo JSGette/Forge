@@ -66,6 +66,14 @@ Pass `--extra_toolchains=//kit:local`. The supported names are `builder`, `pack`
 
 The JSON fields `mode` and `discovery` distinguish profile-specific behavior from general Starlark evaluation. `mod graph` always runs transitive selection. The Bazel bootstrap keeps the pinned Java classpath and native inputs. Pass `--lockfile_mode=error` or an explicit registry to run transitive selection during that build. The built-in `bazel_tools` metadata follows the bootstrap versions in `.bazelversion`.
 
+### Standalone Linux toolchain
+
+The standalone distribution first evaluates an embedded [bootstrap MODULE.bazel](../host/src/bzlmod/linux/MODULE.bazel) with the Forge Starlark evaluator. A [native extension](../host/src/bzlmod/linux/mod.rs) selects a registered `linux.sysroot` matching the OS and CPU. The extension requires the matching `use_repo` and `register_toolchains` declarations. The SHA-256 of [debian.lock](../host/src/bzlmod/linux/debian.lock) pins 136 Debian 13 package paths and hashes. The bootstrap module also declares the optional Agent source archive and its hash. The upstream checkout stays unchanged.
+
+Rust downloads the packages over HTTPS, verifies SHA-256, extracts the XZ tar members and publishes a complete sysroot by rename. Package maintainer scripts never run. Extraction and selection use neither apt nor a host package database. The Linux namespace exposes the pinned toolchain as read-only `/usr`, its lock as `/var/lib/dpkg/status`, a read-only `/src`, and the two private writable stores at `/tools` and `/cache`. Paths in the action dump are inside this filesystem. The registration, package pins, source and engine digest appear under `bzlmod.bootstrap` and in `mod resolve`. The package lock replaces host package state in action keys.
+
+The bootstrap implements this specific extension and archive format. Upstream mirrors can retire files. Updating Debian packages requires refreshing the package paths and hashes, updating the module's lock hash and rebuilding the binary. The read-only mounts isolate build inputs from ambient host software. Use trusted sources and storage. This is not a security boundary for hostile projects or a guarantee of byte-identical output across kernels.
+
 ### Native Agent resolution
 
 For the supported [Agent checkout](datadog.md), `build` and `mod resolve //cmd/agent:agent` use `native-agent` mode. Forge checks transitive registry metadata against `MODULE.bazel.lock` by default. These commands bypass the Bazel distribution cache even when it exists. The [Agent adapter](../host/src/bzlmod/agent.rs) implements the extension tags needed by this profile.

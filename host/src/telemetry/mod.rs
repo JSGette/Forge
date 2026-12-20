@@ -161,6 +161,10 @@ fn post(base: &str, kind: &str, bytes: &[u8]) -> Result<()> {
     write?;
     Ok(())
 }
+#[cfg(feature = "standalone")]
+pub fn relocate(o: &Options) {
+    with(|session| session.opt = o.clone());
+}
 pub fn start(cfg: &Config) -> Result<()> {
     let opt = cfg.telemetry.clone();
     if opt.trace.is_none()

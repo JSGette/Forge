@@ -8,6 +8,8 @@ use starlark::{
 use std::collections::{BTreeMap, VecDeque};
 pub mod agent;
 mod extension;
+#[cfg(feature = "standalone")]
+pub mod linux;
 mod registry;
 mod resolve;
 

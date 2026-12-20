@@ -1,0 +1,22 @@
+module(name = "forge_linux", version = "1")
+
+# Native bootstrap extension evaluated before the application's MODULE.bazel.
+linux = use_extension("@forge//bootstrap:linux.bzl", "linux")
+linux.sysroot(
+    name = "linux_amd64",
+    os = "linux",
+    cpu = "x86_64",
+    mirror = "https://deb.debian.org/debian",
+    lock = "//:debian.lock",
+    sha256 = "0feffe1b91790a144d77f57cb5f86f16bcb78b6ad7bfee9501ee7a9a6a742a5a",
+)
+use_repo(linux, "linux_amd64")
+register_toolchains("@linux_amd64//:all")
+
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+http_archive(
+    name = "datadog_agent",
+    url = "https://codeload.github.com/DataDog/datadog-agent/tar.gz/c5aebd27aec2f3175bfa467ec20d1110291465c5",
+    sha256 = "47943667b807e8138c42c5f4c692cecd0d7332214c11b25cfa57f9d397e55934",
+    strip_prefix = "datadog-agent-c5aebd27aec2f3175bfa467ec20d1110291465c5",
+)

@@ -7,7 +7,7 @@ Forge is an experimental local build system for Linux x86-64. It reads the origi
 | Target or feature | Verified behavior |
 | --- | --- |
 | [Bazel upstream at 1d29529090d6](https://github.com/bazelbuild/bazel/tree/1d29529090d6bd00f701a6b752df43e5868f3a63) | Builds `//src:bazel` from BUILD files without an installed Bazel, Bazelisk, `aquery` export or `compile.sh`. The resulting Bazel passed batch and server smoke tests. |
-| [Datadog Agent at c5aebd27aec2](https://github.com/DataDog/datadog-agent/tree/c5aebd27aec2f3175bfa467ec20d1110291465c5) | Builds `//cmd/agent:agent` and its runtime libraries from the checkout without Bazel, Bazelisk or a preinstalled Go SDK. Forge resolves the modules, prepares the tools and schedules 3,766 actions. |
+| [Datadog Agent at c5aebd27aec2](https://github.com/DataDog/datadog-agent/tree/c5aebd27aec2f3175bfa467ec20d1110291465c5) | The [standalone binary](docs/datadog.md#standalone-forge) can fetch the checkout, provision the Linux toolchain through Bzlmod and run 3,766 actions without host programs, Bazel or Bazelisk. |
 | Local builds | Target-driven package loading, dependency ordering, cycle detection, parallel execution, content-based reuse, corruption checks and atomic publication. |
 | Incremental builds | Reuses unchanged Go packages and skips unchanged builds. Small Java edits can reuse class files and compressed ZIP blocks. Tests cover implementation edits and changes to exposed constants. |
 | [Modules](docs/modules.md) | Resolves versions from registries and overrides. Offline checks matched all registry version pins in the two upstream lockfiles, 88 for Bazel and 70 for Agent. |
@@ -20,7 +20,7 @@ Forge is an experimental local build system for Linux x86-64. It reads the origi
 - **Telemetry.** Export happens when the command ends. The profile measures elapsed spans. BES sends the build tool stream with a subset of Bazel events.
 - **Starlark and rules.** Forge implements the subset of macros, attributes, `select` branches, providers and `ctx.actions` signatures exercised by the two profiles. Some unrelated rules only register names. External labels can be leaves in `inspect`. An unsupported configuration can produce an incorrect graph.
 - **Bazel bootstrap.** The Java adapter groups libraries into a shared compilation and uses pinned dependencies. This reduces compiler launches and weakens strict dependency checks. ABI changes and unsupported edits fall back to full Java compilation. Incremental packaging requires a compatible ZIP32 layout.
-- **Go bootstrap.** The first build needs network access and system development tools. Forge supports the pinned Linux amd64 configuration with Go 1.27.5. Keep both the tools directory and the cache to rebuild offline. The binary needs its adjacent `lib/` directory. The daemon and integrations have not been tested.
+- **Go bootstrap.** The standalone Agent binary needs network access on the first build and Linux user, PID and mount namespaces. The development launcher uses host tools. Forge supports the pinned Linux amd64 configuration with Go 1.27.5. Keep both the tools directory and the cache to rebuild offline. The binary needs its adjacent `lib/` directory. The daemon and integrations have not been tested.
 - **Linking.** GCC uses the system linker by default when the optional LLD kit is absent. `./install-lld.sh` enables local LLD detection. `--fast-link` drops Go DWARF data and limits debugging.
 - **Reproducibility.** The measurements apply to the pinned commits and the tested toolchains. Separate environments have produced different native library bytes. Other upstream revisions need validation.
 
@@ -30,7 +30,7 @@ Forge is an experimental local build system for Linux x86-64. It reads the origi
 - A general `bazel test` or `bazel query` replacement, building Bazel's entire test suite, or producing Datadog release packages and installing a service.
 - macOS, Windows, cross-compilation, remote execution, shared remote caches, automatic cache eviction and sandboxing.
 
-**Use a trusted checkout and a private cache.** Build actions run with your permissions and can read the filesystem and access the network. The pinned [community Rattle compiler](https://github.com/dvelkow/rattle-prebuilt/tree/5617600602efc855e43d0bbc60d62620fadb9f15) uses `--unproved`. Formal proofs are disabled.
+**Use a trusted checkout and a private cache.** The standalone Agent build isolates its toolchain and source tree. It can write to the specified cache, tools and report locations and access the network in online mode. Development builds use the host filesystem. The pinned [community Rattle compiler](https://github.com/dvelkow/rattle-prebuilt/tree/5617600602efc855e43d0bbc60d62620fadb9f15) uses `--unproved`. Formal proofs are disabled.
 
 ## Build Bazel from source
 
@@ -57,7 +57,15 @@ The [upstream rule](https://github.com/bazelbuild/bazel/blob/1d29529090d6bd00f70
 
 ## Build Datadog Agent
 
-Follow the [Agent guide](docs/datadog.md) for host packages and the pinned checkout. Run these commands from the Forge checkout. The Agent setup only builds Forge. The first build fetches its own dependencies and tools.
+Copy the single Linux x86-64 executable from `dist/forge` to an empty working directory. The first invocation downloads the pinned source tree, compilers, sysroot, Python, utilities and dependencies. Keep the resulting `.forge` directory for offline builds.
+
+```bash
+result=$(./forge build //cmd/agent:agent -j4)
+"$result/agent" version
+./forge build //cmd/agent:agent --offline -j4
+```
+
+See the [Agent guide](docs/datadog.md#standalone-forge) for kernel requirements and cache layout. To produce the standalone distribution from Forge source, run `./setup.sh --standalone` on a development machine. The repository's `./forge` shell script remains the development launcher. To use it with a local Agent checkout and host development packages, run the following from the Forge repository.
 
 ```bash
 ./setup.sh --agent

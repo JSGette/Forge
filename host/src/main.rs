@@ -76,6 +76,9 @@ struct Config {
     root: PathBuf,
     src: PathBuf,
     cache: PathBuf,
+    output_cache: Option<PathBuf>,
+    #[cfg(feature = "standalone")]
+    bootstrap: J,
     tools: PathBuf,
     plan: Option<PathBuf>,
     dump: Option<PathBuf>,
@@ -90,6 +93,12 @@ struct Config {
     jobs: usize,
 }
 impl Config {
+    fn output(&self, path: &Path) -> PathBuf {
+        match (&self.output_cache, path.strip_prefix(&self.cache)) {
+            (Some(base), Ok(sub)) => base.join(sub),
+            _ => path.to_owned(),
+        }
+    }
     fn parse() -> Result<Self> {
         let host = env::current_exe()?;
         let root = host.parent().unwrap().to_owned();
@@ -103,6 +112,8 @@ impl Config {
             jobs: 3,
             ..Default::default()
         };
+        #[cfg(feature = "standalone")]
+        bzlmod::linux::defaults(&mut cfg);
         let mut args = env::args().skip(1).flat_map(|x| {
             if x.starts_with("--") && x.contains('=') {
                 x.splitn(2, '=').map(str::to_owned).collect()
@@ -189,6 +200,12 @@ impl Config {
                 "-j" | "--jobs" => cfg.jobs = value()?.parse()?,
                 a if a.starts_with("-j") => cfg.jobs = a[2..].parse()?,
                 "-h" | "--help" => {
+                    if cfg!(feature = "standalone") {
+                        println!(
+                            "Forge standalone for Linux x86-64\nforge build //cmd/agent:agent [-j N] [--src DIR] [--tools DIR] [--cache DIR]\nforge mod resolve //cmd/agent:agent [--offline]\nOmit --src to fetch the pinned checkout. Defaults to .forge/tools and .forge/cache.\nUse --dump FILE, --trace FILE, --profile FILE, --graph, --verify or --offline."
+                        );
+                        std::process::exit(0)
+                    }
                     println!(
                         "forge mod graph|resolve|show_repo [@name] --src DIR [--registry URL] [--lockfile_mode read|error|off] [--offline]\nforge toolchains --src DIR [--extra_toolchains LABELS] [--extra_execution_platforms LABELS] [--platforms LABEL]\nforge inspect //pkg:target --src DIR > targets.json\nforge [build] [//pkg:target] [-j N] [--src DIR] [--tools DIR] [--prepared-go] [--cache DIR] [--graph] [--fast-link] [--go-linker auto|system|lld] [--dump FILE] [--verify] [--worker | --stop-worker] [--plan FILE]\nTelemetry: [--trace FILE] [--log-json FILE] [--profile FILE] [--otel-endpoint URL]\n           [--build_event_json_file FILE] [--build_event_binary_file FILE] [--bes_backend URL] [--bes_project_id ID]"
                     );
@@ -201,7 +218,9 @@ impl Config {
         ensure!(cfg.jobs > 0, "jobs must be positive");
         let default_target = cfg.target.is_empty();
         if default_target {
-            cfg.target = if cfg.plan.is_some() {
+            cfg.target = if cfg!(feature = "standalone") {
+                "//cmd/agent:agent".into()
+            } else if cfg.plan.is_some() {
                 "bazel"
             } else {
                 "//src:bazel"
@@ -213,43 +232,51 @@ impl Config {
                 && !(cfg.plan.is_some() && cfg.dump.is_some()),
             "expected a BUILD label or separate --plan"
         );
-        if cfg.inspect {
-            ensure!(
-                !(cfg.stop
-                    || cfg.graph
-                    || cfg.worker
-                    || cfg.verify
-                    || cfg.plan.is_some()
-                    || cfg.dump.is_some()),
-                "inspect only accepts a BUILD target and --src"
-            );
-            cfg.src = cfg.src.canonicalize()?;
+        #[cfg(feature = "standalone")]
+        {
+            bzlmod::linux::paths(&mut cfg)?;
             return Ok(cfg);
         }
-        fs::create_dir_all(&cfg.cache)?;
-        cfg.cache = cfg.cache.canonicalize()?;
-        if !cfg.stop {
-            cfg.src = cfg.src.canonicalize()?;
-            cfg.modules.native_agent = cfg.plan.is_none()
-                && matches!(cfg.modules.command.as_deref(), None | Some("resolve"))
-                && !cfg.modules.prepared_go
-                && cfg.src.join("deps/go.MODULE.bazel").is_file()
-                && cfg.src.join("go.work").is_file();
-            if cfg.modules.native_agent {
-                if cfg.modules.command.as_deref() == Some("resolve") && default_target {
-                    cfg.target = "//cmd/agent:agent".into();
+        #[cfg(not(feature = "standalone"))]
+        {
+            if cfg.inspect {
+                ensure!(
+                    !(cfg.stop
+                        || cfg.graph
+                        || cfg.worker
+                        || cfg.verify
+                        || cfg.plan.is_some()
+                        || cfg.dump.is_some()),
+                    "inspect only accepts a BUILD target and --src"
+                );
+                cfg.src = cfg.src.canonicalize()?;
+                return Ok(cfg);
+            }
+            fs::create_dir_all(&cfg.cache)?;
+            cfg.cache = cfg.cache.canonicalize()?;
+            if !cfg.stop {
+                cfg.src = cfg.src.canonicalize()?;
+                cfg.modules.native_agent = cfg.plan.is_none()
+                    && matches!(cfg.modules.command.as_deref(), None | Some("resolve"))
+                    && !cfg.modules.prepared_go
+                    && cfg.src.join("deps/go.MODULE.bazel").is_file()
+                    && cfg.src.join("go.work").is_file();
+                if cfg.modules.native_agent {
+                    if cfg.modules.command.as_deref() == Some("resolve") && default_target {
+                        cfg.target = "//cmd/agent:agent".into();
+                    }
+                    fs::create_dir_all(&cfg.tools)?;
+                    if cfg.modules.lock.is_empty() {
+                        cfg.modules.lock = "error".into();
+                    }
                 }
-                fs::create_dir_all(&cfg.tools)?;
-                if cfg.modules.lock.is_empty() {
-                    cfg.modules.lock = "error".into();
+                cfg.tools = cfg.tools.canonicalize()?;
+                if let Some(p) = cfg.plan.as_mut() {
+                    *p = p.canonicalize()?
                 }
             }
-            cfg.tools = cfg.tools.canonicalize()?;
-            if let Some(p) = cfg.plan.as_mut() {
-                *p = p.canonicalize()?
-            }
+            Ok(cfg)
         }
-        Ok(cfg)
     }
 }
 struct Job {
@@ -572,6 +599,8 @@ impl Store<'_> {
     }
 }
 fn build(mut cfg: Config) -> Result<()> {
+    #[cfg(feature = "standalone")]
+    bzlmod::linux::enter(&mut cfg)?;
     ensure!(
         (!cfg.fast_link && cfg.go_linker == go_link::Linker::Auto)
             || (!cfg.inspect
@@ -583,6 +612,12 @@ fn build(mut cfg: Config) -> Result<()> {
     if cfg.plan.is_none() && !cfg.stop {
         telemetry::phase("forge.bzlmod");
         cfg.resolved = bzlmod::resolve(&cfg)?;
+        #[cfg(feature = "standalone")]
+        {
+            cfg.resolved.data["bootstrap"] = cfg.bootstrap.clone();
+            cfg.resolved.key = sha(serde_json::to_vec(&(&cfg.resolved.key, &cfg.bootstrap))?);
+            cfg.resolved.data["digest"] = json!(cfg.resolved.key);
+        }
         if cfg.modules.native_agent && cfg.modules.command.as_deref() == Some("resolve") {
             telemetry::phase("forge.toolchains");
             let _guard = bzlmod::agent::prepare(&mut cfg)?;
@@ -674,7 +709,7 @@ fn build(mut cfg: Config) -> Result<()> {
         && cfg.dump.is_none()
         && let Some(out) = cache.hit()
     {
-        println!("{}", out.display());
+        println!("{}", cfg.output(&out).display());
         return Ok(());
     }
     let mut index = Index::new(&cfg.cache, cfg.verify);
@@ -831,7 +866,7 @@ fn build(mut cfg: Config) -> Result<()> {
                             cache.remember(watches, &store.results, data, &store.actions)?;
                         }
                     }
-                    println!("{}", store.results[data].display());
+                    println!("{}", cfg.output(&store.results[data]).display());
                     return Ok(());
                 }
                 _ => bail!("unknown planner command {line}"),
@@ -855,6 +890,8 @@ fn dispatch() -> Result<()> {
         }
         _ => {
             let cfg = Config::parse()?;
+            #[cfg(feature = "standalone")]
+            bzlmod::linux::sandbox::start(cfg.modules.offline)?;
             telemetry::start(&cfg)?;
             let result = build(cfg);
             if let Err(e) = telemetry::finish(&result) {

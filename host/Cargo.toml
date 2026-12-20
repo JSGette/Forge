@@ -31,3 +31,37 @@ debug = 0
 [profile.release]
 opt-level = 2
 debug = 0
+
+[features]
+standalone = ["dep:libc", "dep:ureq", "dep:tar", "dep:lzma-rust2", "dep:rustls-pemfile", "dep:rustls"]
+
+[dependencies.libc]
+version = "0.2"
+optional = true
+
+[dependencies.ureq]
+default-features = false
+features = ["rustls-no-provider", "rustls-webpki-roots"]
+version = "3"
+optional = true
+
+[dependencies.tar]
+version = "0.4"
+optional = true
+default-features = false
+
+[dependencies.lzma-rust2]
+version = "0.16"
+optional = true
+default-features = false
+features = ["std", "xz"]
+
+[dependencies.rustls-pemfile]
+version = "2"
+optional = true
+
+[dependencies.rustls]
+version = "0.23"
+optional = true
+default-features = false
+features = ["ring", "std", "tls12"]
