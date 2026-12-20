@@ -33,7 +33,7 @@ opt-level = 2
 debug = 0
 
 [features]
-standalone = ["dep:libc", "dep:ureq", "dep:tar", "dep:lzma-rust2", "dep:rustls-pemfile", "dep:rustls"]
+standalone = ["dep:libc", "dep:ureq", "dep:tar", "dep:lzma-rust2", "dep:rustls-pemfile", "dep:rustls", "dep:toml"]
 
 [dependencies.libc]
 version = "0.2"
@@ -65,3 +65,9 @@ version = "0.23"
 optional = true
 default-features = false
 features = ["ring", "std", "tls12"]
+
+[dependencies.toml]
+version = "1"
+optional = true
+default-features = false
+features = ["std", "parse", "serde"]

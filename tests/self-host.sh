@@ -18,12 +18,12 @@ exec "$METADATA_CARGO" "$@"
 SH
 chmod +x "$tmp/tools/rust/bin/cargo"
 export METADATA_CARGO="$tools/rust/bin/cargo"
-args=(build //:forge --src "$PWD" --tools "$tmp/tools" --cache "$tmp/cache" --offline -j4)
+args=(build //:forge-dev --src "$PWD" --tools "$tmp/tools" --cache "$tmp/cache" --offline -j4)
 first=$(./forge-host "${args[@]}" --dump "$tmp/graph.json")
 python3 - "$tmp/graph.json" <<'PY'
 import json, sys
 g = json.load(open(sys.argv[1]))
-assert g["root"] == "//:forge"
+assert g["root"] == "//:forge-dev"
 assert g["bzlmod"]["mode"] == "rules_rs"
 actions = g["actions"]
 assert all(a["adapter"] == "rules_rs" for a in actions.values())
@@ -33,13 +33,13 @@ print(len(actions), "Rust actions")
 PY
 # Preserve the dependency cache but force a real root compilation with stage one.
 mv "$(dirname "$first")" "$tmp/stage1"
-stage1="$tmp/stage1/out/forge"
+stage1="$tmp/stage1/out/forge-dev"
 second=$("$stage1" "${args[@]}" 2>"$tmp/rebuild") || { tail -30 "$tmp/rebuild"; exit 1; }
-grep -q '^run //:forge ' "$tmp/rebuild"
+grep -q '^run //:forge-dev ' "$tmp/rebuild"
 test "$(grep -c '^run ' "$tmp/rebuild")" = 1
-cmp "$stage1" "$second/forge"
-third=$("$second/forge" "${args[@]}" 2>"$tmp/hit")
+cmp "$stage1" "$second/forge-dev"
+third=$("$second/forge-dev" "${args[@]}" 2>"$tmp/hit")
 test "$third" = "$second"
 if grep -q '^run ' "$tmp/hit"; then exit 1; fi
-sha256sum "$second/forge"
+sha256sum "$second/forge-dev"
 echo 'Self-host and repeat checks passed'

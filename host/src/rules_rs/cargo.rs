@@ -46,7 +46,15 @@ pub fn resolve(cfg: &Config, attrs: &J, hub: &str, events: &[J]) -> Result<(J, J
             "--manifest-path",
         ])
         .arg(&manifest);
-    if cfg.modules.offline {
+    #[cfg(feature = "standalone")]
+    let registry = if attrs["cargo_config"].is_null() {
+        bzlmod::linux::rust::registry(cfg, &lock, &mut cmd)?
+    } else {
+        json!({"mode":"cargo"})
+    };
+    #[cfg(not(feature = "standalone"))]
+    let registry = json!({"mode":"cargo"});
+    if cfg.modules.offline && registry["mode"] == "cargo" {
         cmd.arg("--offline");
     }
     if let Some(config) = attrs["cargo_config"].as_str() {
@@ -65,7 +73,7 @@ pub fn resolve(cfg: &Config, attrs: &J, hub: &str, events: &[J]) -> Result<(J, J
         "expected workspace-level Cargo.lock"
     );
     let mut meta = json!({"name":attrs["name"].as_str().unwrap_or("crates"),"packages":{},"nodes":{},"labels":{},"members":{}});
-    let mut info = json!({"members":{},"packages":{},"root_data":attrs["incompatible_no_root_crate_data"]!=true,
+    let mut info = json!({"registry":registry,"members":{},"packages":{},"root_data":attrs["incompatible_no_root_crate_data"]!=true,
         "manifest_sha256":sha(fs::read(&manifest)?),"lock_sha256":sha(fs::read(&lock)?),"manifests":{}});
     let mut counts = HashMap::new();
     for p in list(&raw["packages"]) {

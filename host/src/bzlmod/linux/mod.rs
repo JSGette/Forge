@@ -1,6 +1,7 @@
 //! Native Bzlmod bootstrap for the self-contained Linux Agent distribution.
 use super::*;
 mod fetch;
+pub mod rust;
 pub mod sandbox;
 const MODULE: &str = include_str!("MODULE.bazel");
 const LOCK: &str = include_str!("debian.lock");
@@ -11,9 +12,17 @@ pub fn defaults(cfg: &mut Config) {
     cfg.src = PathBuf::new();
 }
 pub fn paths(cfg: &mut Config) -> Result<()> {
+    let agent = cfg.target == "//cmd/agent:agent"
+        || (!cfg.src.as_os_str().is_empty() && cfg.src.join("go.work").is_file());
     ensure!(
-        cfg.target == "//cmd/agent:agent" || cfg.modules.command.is_some(),
-        "standalone Forge supports //cmd/agent:agent"
+        agent
+            || cfg.modules.command.is_some()
+            || !cfg.src.as_os_str().is_empty()
+            || matches!(
+                cfg.target.as_str(),
+                "//:forge" | "//:forge-standalone" | "//:forge-tests" | "//:forge-dev"
+            ),
+        "standalone Forge requires --src for other Rust workspaces"
     );
     ensure!(
         !cfg.modules.prepared_go
@@ -21,7 +30,7 @@ pub fn paths(cfg: &mut Config) -> Result<()> {
             && !cfg.stop
             && cfg.modules.overrides.is_empty()
             && cfg.modules.repos.is_empty(),
-        "standalone mode requires native Agent resolution"
+        "standalone mode requires native module resolution"
     );
     ensure!(
         cfg.modules
@@ -42,7 +51,7 @@ pub fn paths(cfg: &mut Config) -> Result<()> {
         );
     }
     cfg.modules.native_agent =
-        !cfg.inspect && matches!(cfg.modules.command.as_deref(), None | Some("resolve"));
+        agent && !cfg.inspect && matches!(cfg.modules.command.as_deref(), None | Some("resolve"));
     if cfg.modules.native_agent && cfg.modules.lock.is_empty() {
         cfg.modules.lock = "error".into();
     }
@@ -148,7 +157,11 @@ pub fn enter(cfg: &mut Config) -> Result<()> {
         "corrupted sysroot lock"
     );
     let mut origin = json!({"local":true});
-    if cfg.src.as_os_str().is_empty() {
+    let rust = cfg.target != "//cmd/agent:agent"
+        && (cfg.src.as_os_str().is_empty() || !cfg.src.join("go.work").is_file());
+    if rust && cfg.src.as_os_str().is_empty() {
+        (cfg.src, origin) = rust::sources(&root)?;
+    } else if cfg.src.as_os_str().is_empty() {
         let archive = &events
             .iter()
             .find(|e| {
@@ -173,10 +186,17 @@ pub fn enter(cfg: &mut Config) -> Result<()> {
         cfg.src = dest.join(relative(s(&archive["strip_prefix"]))?);
         origin = archive.clone();
     }
-    ensure!(
-        cfg.src.join("deps/go.MODULE.bazel").is_file() && cfg.src.join("go.work").is_file(),
-        "expected a Datadog Agent checkout"
-    );
+    if rust {
+        ensure!(
+            cfg.src.join("MODULE.bazel").is_file(),
+            "expected a Rust workspace"
+        );
+    } else {
+        ensure!(
+            cfg.src.join("deps/go.MODULE.bazel").is_file() && cfg.src.join("go.work").is_file(),
+            "expected a Datadog Agent checkout"
+        );
+    }
     cfg.bootstrap = json!({
         "registration": format!("@{}//:all",s(&tag["name"])),
         "extension": tag,
@@ -185,5 +205,9 @@ pub fn enter(cfg: &mut Config) -> Result<()> {
     });
     drop(downloads);
     drop(guard);
-    sandbox::enter(cfg, &root, &sys, pem)
+    sandbox::enter(cfg, &root, &sys, pem)?;
+    if rust {
+        rust::provision(cfg)?;
+    }
+    Ok(())
 }

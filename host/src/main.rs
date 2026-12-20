@@ -120,7 +120,7 @@ impl Config {
             };
             match arg.as_str() {
                 "build" if cfg.target.is_empty() => {}
-                "test" if cfg.target.is_empty() && !cfg!(feature = "standalone") => cfg.test = true,
+                "test" if cfg.target.is_empty() => cfg.test = true,
                 "inspect" if cfg.target.is_empty() => cfg.inspect = true,
                 "mod" => {
                     let sub = value()?;
@@ -201,7 +201,7 @@ impl Config {
                 "-h" | "--help" => {
                     if cfg!(feature = "standalone") {
                         println!(
-                            "Forge standalone for Linux x86-64\nforge build //cmd/agent:agent [-j N] [--src DIR] [--tools DIR] [--cache DIR]\nforge mod resolve //cmd/agent:agent [--offline]\nOmit --src to fetch the pinned checkout. Defaults to .forge/tools and .forge/cache.\nUse --dump FILE, --trace FILE, --profile FILE, --graph, --verify or --offline."
+                            "Forge standalone for Linux x86-64\nforge build //:forge [-j N] [--src DIR] [--offline]\nforge test //:forge-tests [--offline]\nforge build //cmd/agent:agent [-j N] [--src DIR] [--tools DIR] [--cache DIR]\nforge mod resolve //cmd/agent:agent [--offline]\nWithout --src, use embedded Forge sources or fetch the pinned Agent checkout. Defaults to .forge/tools and .forge/cache.\nUse --dump FILE, --trace FILE, --profile FILE, --graph, --verify or --offline."
                         );
                         std::process::exit(0)
                     }
@@ -225,7 +225,7 @@ impl Config {
             && !explicit_cache
             && matches!(
                 cfg.target.as_str(),
-                "//:forge" | "//:forge-standalone" | "//:forge-tests"
+                "//:forge" | "//:forge-dev" | "//:forge-standalone" | "//:forge-tests"
             )
             && cfg.src.join("host/Cargo.toml").is_file()
         {
@@ -244,7 +244,12 @@ impl Config {
         let default_target = cfg.target.is_empty();
         if default_target {
             cfg.target = if cfg!(feature = "standalone") {
-                "//cmd/agent:agent".into()
+                if explicit_src && !cfg.src.join("go.work").is_file() {
+                    "//:forge"
+                } else {
+                    "//cmd/agent:agent"
+                }
+                .into()
             } else if cfg.plan.is_some() {
                 "bazel"
             } else {

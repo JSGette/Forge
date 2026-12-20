@@ -1,10 +1,34 @@
 load("@crates//forge-host:data.bzl", "all_crate_deps")
+load("@rules_rs//rs:cargo_build_script.bzl", "cargo_build_script")
 load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
 load("@rules_rs//rs:rust_test.bzl", "rust_test")
 
 SOURCES = glob(["host/src/**/*.rs"])
 DATA = glob(["host/src/**"], exclude = ["host/src/**/*.rs"])
 DEPS = all_crate_deps(normal = True)
+BUNDLE = SOURCES + DATA + [
+    "BUILD.bazel",
+    "MODULE.bazel",
+    "host/Cargo.lock",
+    "host/Cargo.toml",
+    "tests/archives.py",
+]
+
+cargo_build_script(
+    name = "bundle",
+    srcs = ["host/build.rs"],
+    data = BUNDLE,
+    build_script_env = {"FORGE_SOURCES": "\n".join(sorted(BUNDLE + ["host/build.rs"]))},
+)
+
+rust_binary(
+    name = "forge-dev",
+    crate_name = "forge_host",
+    crate_root = "host/src/main.rs",
+    srcs = SOURCES,
+    compile_data = DATA,
+    deps = DEPS,
+)
 
 rust_binary(
     name = "forge",
@@ -12,21 +36,14 @@ rust_binary(
     crate_root = "host/src/main.rs",
     srcs = SOURCES,
     compile_data = DATA,
-    deps = DEPS,
-)
-
-rust_binary(
-    name = "forge-standalone",
-    crate_name = "forge_host",
-    crate_root = "host/src/main.rs",
-    srcs = SOURCES,
-    compile_data = DATA,
     crate_features = ["standalone"],
     rustc_flags = ["-Ctarget-feature=+crt-static", "-Cstrip=symbols"],
-    deps = DEPS,
+    deps = DEPS + [":bundle"],
 )
+
+alias(name = "forge-standalone", actual = ":forge")
 
 rust_test(
     name = "forge-tests",
-    crate = ":forge",
+    crate = ":forge-dev",
 )

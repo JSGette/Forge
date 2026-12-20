@@ -27,17 +27,15 @@ case "${1:-}" in
     ""|--forge|--agent|--standalone) ;;
     *) echo "Usage: ./setup.sh [--forge|--agent|--standalone]" >&2; exit 2 ;;
 esac
-if [[ ! -x $t/rust/bin/cargo ]]; then
-    while read -r sha name; do
-        file=$name-1.100.1-x86_64-unknown-linux-gnu
-        fetch "$file.tar.xz" "$sha" "https://static.rust-lang.org/dist/2026-11-27/$file.tar.xz"
+if [[ ! -x $t/rust/bin/cargo || ! -x $t/rust/bin/rustc ]]; then
+    # Share the release pins with the single-binary Linux bootstrap.
+    while read -r version date name sha; do
+        [[ $version == 1.100.1 ]] || continue
+        file=$name-$version-x86_64-unknown-linux-gnu
+        fetch "$file.tar.xz" "$sha" "https://static.rust-lang.org/dist/$date/$file.tar.xz"
         tar -C "$t" -xf "$t/$file.tar.xz"
         "$t/$file/install.sh" --prefix="$t/rust" --disable-ldconfig
-    done <<'RUST'
-e8e8f0a79da23a7526aea34f2da59e96ea8f51e4ef5e5a3831f71f41e63a495e rustc
-27c6ff8ce7d6a968dc98c74e0c214a92a1e7b61d7c2b027189040bc649a4bdc1 rust-std
-f0a81f7ea2e3238e85fadb3b9f5bc03111ed368697a04dd350567f6ed836d638 cargo
-RUST
+    done < host/src/bzlmod/linux/rust.lock
 fi
 export PATH="$t/rust/bin:$PATH" CARGO_HOME="$t/cargo"
 if [[ ${1:-} == --standalone ]]; then

@@ -6,7 +6,7 @@ mod rustc;
 pub use graph::graph;
 pub use rustc::execute;
 
-const TRIPLE: &str = "x86_64-unknown-linux-gnu";
+pub(crate) const TRIPLE: &str = "x86_64-unknown-linux-gnu";
 const CRATES: &str = "@rules_rs//rs:extensions.bzl%crate";
 const TOOLCHAIN: &str = "@rules_rs//rs/toolchains:module_extension.bzl%toolchains";
 
@@ -38,7 +38,7 @@ fn imported(events: &[J], ext: &str, name: &str) -> Result<String> {
     bail!("missing use_repo for {name}")
 }
 
-pub fn resolve(cfg: &Config, events: &[J]) -> Result<bzlmod::Resolution> {
+pub(crate) fn select(cfg: &Config, events: &[J]) -> Result<(String, J)> {
     ensure!(
         events.iter().any(|e| e["op"] == "bazel_dep"
             && e["attrs"]["name"] == "rules_rs"
@@ -81,6 +81,11 @@ pub fn resolve(cfg: &Config, events: &[J]) -> Result<bzlmod::Resolution> {
         .iter()
         .find_map(|r| configs.get(r).map(|tc| (r, tc)))
         .with_context(|| format!("missing toolchain registration for {:?}", configs.keys()))?;
+    Ok((registration.clone(), tc.clone()))
+}
+
+pub fn resolve(cfg: &Config, events: &[J]) -> Result<bzlmod::Resolution> {
+    let (registration, tc) = select(cfg, events)?;
     let compiler = Command::new(cfg.tools.join("rust/bin/rustc"))
         .arg("-Vv")
         .output()
