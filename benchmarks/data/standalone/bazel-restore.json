@@ -1,0 +1,19 @@
+{
+  "tool": "bazel",
+  "phase": "restore",
+  "code": 0,
+  "wall_s": 15.2408,
+  "cpu_s": 22.7143,
+  "observer_s": 6.0491,
+  "cgroup_s": 28.8201,
+  "server_pid": 1148064,
+  "rss_MiB": 5681.6,
+  "pss_MiB": 5675.07,
+  "manager_MiB": 2066.59,
+  "compiler_MiB": 53.77,
+  "interval_s": 0.15,
+  "samples": 99,
+  "denied": 0,
+  "version": "Agent 7.88.0-localbuild - Commit: dev - Serialization version: v5.0.218 - Go version: go1.27.5",
+  "executable_bytes": 181473024
+}

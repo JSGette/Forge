@@ -1,0 +1,21 @@
+{
+  "tool": "forge",
+  "phase": "sample1",
+  "code": 0,
+  "wall_s": 0.5345,
+  "cpu_s": 0.5138,
+  "observer_s": 0.0194,
+  "cgroup_s": 0.534,
+  "server_pid": null,
+  "rss_MiB": 49.51,
+  "pss_MiB": 45.36,
+  "manager_MiB": 45.36,
+  "compiler_MiB": 0.0,
+  "interval_s": 0.05,
+  "samples": 11,
+  "denied": 0,
+  "version": "Agent 7.88.0-localbuild - Commit: dev - Serialization version: v5.0.218 - Go version: go1.27.5",
+  "executable_bytes": 176926968,
+  "actions": 0,
+  "hits": 3766
+}

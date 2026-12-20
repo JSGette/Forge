@@ -1,0 +1,17 @@
+{
+  "tool": "bazel",
+  "phase": "build",
+  "code": 1,
+  "wall_s": 432.0117,
+  "cpu_s": 1407.9584,
+  "observer_s": 81.1023,
+  "cgroup_s": 1712.9669,
+  "server_pid": 1057950,
+  "rss_MiB": 11170.9,
+  "pss_MiB": 11088.02,
+  "manager_MiB": 2378.04,
+  "compiler_MiB": 8236.64,
+  "interval_s": 0.3,
+  "samples": 1404,
+  "denied": 0
+}

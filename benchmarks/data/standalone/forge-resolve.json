@@ -1,0 +1,18 @@
+{
+  "tool": "forge",
+  "phase": "resolve",
+  "code": 0,
+  "wall_s": 294.9559,
+  "cpu_s": 271.9075,
+  "observer_s": 5.335,
+  "cgroup_s": 281.0121,
+  "server_pid": null,
+  "rss_MiB": 582.07,
+  "pss_MiB": 499.87,
+  "manager_MiB": 105.07,
+  "compiler_MiB": 273.16,
+  "interval_s": 0.3,
+  "samples": 981,
+  "denied": 0,
+  "disk_MiB": 4063.74
+}

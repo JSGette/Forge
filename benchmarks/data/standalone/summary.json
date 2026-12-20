@@ -1,0 +1,124 @@
+{
+  "forge": {
+    "first": {
+      "wall_s": 576.1852,
+      "cpu_s": 1293.994,
+      "pss_MiB": 10082.61,
+      "rss_MiB": 10179.19,
+      "manager_MiB": 262.96,
+      "compiler_MiB": 8302.39
+    },
+    "resolve": {
+      "wall_s": 294.9559,
+      "cpu_s": 271.9075,
+      "pss_MiB": 499.87,
+      "rss_MiB": 582.07,
+      "manager_MiB": 105.07,
+      "compiler_MiB": 273.16
+    },
+    "build": {
+      "wall_s": 281.2293,
+      "cpu_s": 1022.0865,
+      "pss_MiB": 10082.61,
+      "rss_MiB": 10179.19,
+      "manager_MiB": 262.96,
+      "compiler_MiB": 8302.39
+    },
+    "noop": {
+      "wall_s": 0.4968,
+      "wall_s_range": [
+        0.45,
+        0.8627
+      ],
+      "cpu_s": 0.4964,
+      "cpu_s_range": [
+        0.4494,
+        0.8613
+      ],
+      "pss_MiB": 46.75,
+      "rss_MiB": 51.02,
+      "manager_MiB": 46.75,
+      "compiler_MiB": 0.0
+    },
+    "edit": {
+      "wall_s": 13.9376,
+      "wall_s_range": [
+        13.6749,
+        14.0519
+      ],
+      "cpu_s": 16.6392,
+      "cpu_s_range": [
+        15.9338,
+        17.0705
+      ],
+      "pss_MiB": 4013.73,
+      "rss_MiB": 4026.48,
+      "manager_MiB": 201.8,
+      "compiler_MiB": 20.68
+    },
+    "idle_MiB": 0.0,
+    "disk_MiB": 8113.07,
+    "exe_bytes": 176926968
+  },
+  "bazel": {
+    "first": {
+      "wall_s": 1109.1893,
+      "cpu_s": 2006.4206,
+      "pss_MiB": 11886.17,
+      "rss_MiB": 11966.19,
+      "manager_MiB": 4110.91,
+      "compiler_MiB": 8211.78
+    },
+    "resolve": {
+      "wall_s": 636.2923,
+      "cpu_s": 330.0471,
+      "pss_MiB": 2577.51,
+      "rss_MiB": 2636.52,
+      "manager_MiB": 2318.24,
+      "compiler_MiB": 262.56
+    },
+    "build": {
+      "wall_s": 472.897,
+      "cpu_s": 1676.3735,
+      "pss_MiB": 11886.17,
+      "rss_MiB": 11966.19,
+      "manager_MiB": 4110.91,
+      "compiler_MiB": 8211.78
+    },
+    "noop": {
+      "wall_s": 1.4853,
+      "wall_s_range": [
+        1.0257,
+        1.9594
+      ],
+      "cpu_s": 4.2913,
+      "cpu_s_range": [
+        2.6051,
+        5.5218
+      ],
+      "pss_MiB": 2024.62,
+      "rss_MiB": 2027.31,
+      "manager_MiB": 2015.21,
+      "compiler_MiB": 0.0
+    },
+    "edit": {
+      "wall_s": 14.2636,
+      "wall_s_range": [
+        13.846,
+        16.3569
+      ],
+      "cpu_s": 21.5038,
+      "cpu_s_range": [
+        20.0104,
+        22.9357
+      ],
+      "pss_MiB": 5686.99,
+      "rss_MiB": 5693.49,
+      "manager_MiB": 2062.14,
+      "compiler_MiB": 0.0
+    },
+    "idle_MiB": 2061.40625,
+    "disk_MiB": 15146.59,
+    "exe_bytes": 181473024
+  }
+}

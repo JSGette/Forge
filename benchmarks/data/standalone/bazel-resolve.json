@@ -1,0 +1,18 @@
+{
+  "tool": "bazel",
+  "phase": "resolve",
+  "code": 0,
+  "wall_s": 636.2923,
+  "cpu_s": 330.0471,
+  "observer_s": 41.8136,
+  "cgroup_s": 376.5833,
+  "server_pid": 1057950,
+  "rss_MiB": 2636.52,
+  "pss_MiB": 2577.51,
+  "manager_MiB": 2318.24,
+  "compiler_MiB": 262.56,
+  "interval_s": 0.3,
+  "samples": 2119,
+  "denied": 0,
+  "disk_MiB": 10005.32
+}

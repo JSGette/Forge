@@ -1,0 +1,19 @@
+{
+  "tool": "bazel",
+  "phase": "edit3",
+  "code": 0,
+  "wall_s": 13.846,
+  "cpu_s": 20.0104,
+  "observer_s": 5.2586,
+  "cgroup_s": 25.3934,
+  "server_pid": 1148064,
+  "rss_MiB": 5690.51,
+  "pss_MiB": 5684.0,
+  "manager_MiB": 2062.14,
+  "compiler_MiB": 0.0,
+  "interval_s": 0.15,
+  "samples": 92,
+  "denied": 0,
+  "version": "AgentPair3 7.88.0-localbuild - Commit: dev - Serialization version: v5.0.218 - Go version: go1.27.5",
+  "executable_bytes": 181473024
+}

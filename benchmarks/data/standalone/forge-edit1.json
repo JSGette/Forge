@@ -1,0 +1,21 @@
+{
+  "tool": "forge",
+  "phase": "edit1",
+  "code": 0,
+  "wall_s": 13.9376,
+  "cpu_s": 15.9338,
+  "observer_s": 3.4678,
+  "cgroup_s": 19.4609,
+  "server_pid": null,
+  "rss_MiB": 3900.95,
+  "pss_MiB": 3887.92,
+  "manager_MiB": 201.87,
+  "compiler_MiB": 0.0,
+  "interval_s": 0.15,
+  "samples": 93,
+  "denied": 0,
+  "version": "AgentPair1 7.88.0-localbuild - Commit: dev - Serialization version: v5.0.218 - Go version: go1.27.5",
+  "executable_bytes": 176926968,
+  "actions": 3,
+  "hits": 3763
+}

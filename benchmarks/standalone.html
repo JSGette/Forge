@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Datadog Agent · Forge and Bazel</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:1070px;padding:4vw 4vw 64px;background:#f7f7f2;color:#192933;font:16px/1.53 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+header{border-top:5px solid #142d3b}h1{font-size:clamp(34px,5vw,62px);letter-spacing:-.05em;line-height:1.04;margin:16px 0}
+h2{font-size:22px;letter-spacing:-.035em;margin:28px 0 10px}p{max-width:88ch}header p,.note{font-size:14px;color:#51616b}
+small,th{font:600 12px/1.45 system-ui;text-transform:uppercase;letter-spacing:.07em;color:#51616b}small{display:block;margin-top:24px}
+.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:24px;margin-top:32px}
+.card{border-top:1px solid #aeb9b8;padding-top:12px}
+.value{font-size:clamp(21px,3vw,34px);line-height:1.3;font-weight:650;letter-spacing:-.035em}
+.f{color:#006c69}.b{color:#a34816}
+table{width:100%;border-collapse:collapse;white-space:nowrap}td,th{text-align:right;border-bottom:1px solid #d5dad6;padding:10px 6px}
+td:first-child,th:first-child{text-align:left;padding-left:0}td:nth-child(even){color:#006c69}td:nth-child(odd):not(:first-child){color:#a34816}
+.controls{display:flex;flex-wrap:wrap;gap:12px}select{font:inherit;padding:5px 8px;border:1px solid #bcc6c2;background:white;color:inherit;border-radius:4px}
+.panel{padding:16px;background:#fff;border:1px solid #d5dad6;margin-top:12px}canvas{width:100%;height:280px;display:block}
+.key{display:flex;gap:22px;align-items:center;font-size:14px;font-weight:600;flex-wrap:wrap}
+.key span:before{content:'●';margin-right:6px}.scroll{overflow-x:auto}code{font-size:.92em}footer{margin-top:24px;border-top:1px solid #bcc6c2;font-size:14px}
+@media(max-width:620px){.cards{grid-template-columns:1fr;gap:14px}.card{display:flex;align-items:center;justify-content:space-between}.panel{padding:8px}td{font-size:14px}}
+</style>
+<header><small>Build measurements &nbsp; / &nbsp; Linux x86-64 &nbsp; / &nbsp; 4 CPUs · 16 GiB</small>
+<h1>Building Datadog Agent</h1>
+<p>Standalone Forge 972d788 and Bazel 9.4.0 · <code>//cmd/agent:agent</code> at <code>c5aebd27</code> · Go 1.27.5</p>
+<div class="key"><span class="f">Forge</span><span class="b">Bazel</span></div></header>
+<div class="cards" id="cards"></div>
+<h2>Time and resource use</h2>
+<div class="scroll"><table><thead><tr><th>Phase</th><th colspan="2">Elapsed · s</th><th colspan="2">CPU · s</th><th colspan="2">Peak PSS · GiB</th></tr>
+<tr><th></th><th class="f">Forge</th><th class="b">Bazel</th><th class="f">Forge</th><th class="b">Bazel</th><th class="f">Forge</th><th class="b">Bazel</th></tr></thead><tbody id="metrics"></tbody></table></div>
+<p class="note">The first result adds phase times. Bazel’s initial build ran out of disk. Its total combines the original cold preparation with a fresh build after cleaning and re-analysis. Recovery time is excluded. Forge compiles some tools during resolution. Bazel defers compilation until the build. Compare the total when assessing startup cost. The source checkout is already present. Both start with private empty caches and use four jobs.</p>
+<h2>Memory over time</h2>
+<div class="controls"><select id="trial" aria-label="Trial"><option value="build">First build</option><option value="resolve">Preparation</option><option value="edit1">Edit 1</option><option value="edit2">Edit 2</option><option value="edit3">Edit 3</option><option value="sample1">No change 1</option><option value="sample2">No change 2</option><option value="sample3">No change 3</option></select>
+<select id="kind" aria-label="Memory component"><option value="1">All processes</option><option value="2">Build managers</option><option value="3">Largest Go compiler</option></select></div>
+<div class="panel"><div class="key"><span class="f" id="f"></span><span class="b" id="b"></span></div><canvas id="chart" aria-label="PSS in GiB against elapsed seconds"></canvas></div>
+<p id="rest"></p>
+<footer><p>Storage includes dependencies, toolchains and cached outputs. Bazel’s download and Go caches used tmpfs for space reasons. The reported storage includes 2.09 GiB of extracted Go modules at their original size, temporarily archived during compilation. Their unmapped data uses RAM outside process PSS. Forge used disk. This run covers the pinned Agent profile only.</p>
+<p>One successful observation per cold phase. Medians of seven unsampled no-change commands and three version-string edits. No-change memory comes from three separate instrumented commands. Each edit was verified by running the resulting executable. The same Bazel server handled the successful compilation, repeats and edits.</p>
+<p>Proportional set size (PSS) shares the cost of shared memory between processes. Samples every 300 ms during preparation and first builds, 150 ms for edits and 50 ms for no-change runs can miss short spikes. CPU time excludes the monitor. Elapsed time includes its effects. Network and filesystem state can affect results.</p></footer>
+<script>
+const data=__RESULTS__, samples=__SAMPLES__, names=['forge','bazel'], $=id=>document.getElementById(id);
+const fmt=x=>x.toFixed(2),pair=(key,k,scale=1)=>names.map(t=>fmt(data[t][key][k]/scale));
+$('cards').innerHTML=[['First result','first','wall_s','s'],['No change','noop','wall_s','s'],['Version edit','edit','wall_s','s']].map(([label,key,k,u])=>{let [a,b]=pair(key,k);return `<div class="card">${label}<div class="value"><span class="f">${a}</span> / <span class="b">${b}</span> ${u}</div></div>`}).join('');
+for(let [key,label] of [['resolve','Preparation'],['build','First build'],['first','First result'],['noop','No change'],['edit','Version edit']]){
+let values=[...pair(key,'wall_s'),...pair(key,'cpu_s'),...pair(key,'pss_MiB',1024)];
+$('metrics').innerHTML+='<tr><td>'+label+'</td>'+values.map(v=>'<td>'+v+'</td>').join('')+'</tr>'}
+$('rest').innerHTML=names.map(t=>{let r=data[t];return '<strong class="'+t[0]+'">'+(t==='forge'?'Forge':'Bazel')+'</strong> used '+fmt(r.disk_MiB/1024)+' GiB of build storage and retained '+fmt(r.idle_MiB/1024)+' GiB PSS ten seconds after the last build.'}).join(' ');
+let cursor=null;
+function draw(){
+ const canvas=$('chart'),ctx=canvas.getContext('2d'),dpr=devicePixelRatio||1,w=canvas.clientWidth,h=canvas.clientHeight,idx=+$('kind').value;
+ canvas.width=w*dpr;canvas.height=h*dpr;ctx.scale(dpr,dpr);ctx.font='12px system-ui';
+ const series=names.map(n=>samples[n][$('trial').value]);
+ const end=Math.max(...series.map(s=>s.at(-1)[0]),0.01), max=Math.max(.01,...series.flat().map(p=>p[idx]))*1.1;
+ const X=t=>48+(w-68)*t/end,Y=y=>h-32-(h-58)*y/max;
+ ctx.fillStyle='#526874';ctx.fillText('GiB',4,15);ctx.textAlign='right';
+ for(let i=0;i<5;i++){let y=max*i/4;ctx.fillText(fmt(y),41,Y(y)+4);ctx.strokeStyle='#e2e8e6';ctx.beginPath();ctx.moveTo(48,Y(y));ctx.lineTo(w-20,Y(y));ctx.stroke()}
+ ctx.textAlign='center';for(let i=0;i<=4;i++){let t=end*i/4;ctx.fillText(t.toFixed(end<5?2:0)+'s',X(t),h-8)}
+ if(cursor!==null){ctx.strokeStyle='#7d8f8c';ctx.beginPath();ctx.moveTo(cursor,18);ctx.lineTo(cursor,Y(0));ctx.stroke()}
+ series.forEach((s,i)=>{let color=['#006c69','#b5531c'][i];ctx.strokeStyle=color;ctx.lineWidth=1.65;ctx.beginPath();for(let p of s)ctx.lineTo(X(p[0]),Y(p[idx]));ctx.stroke();
+ let t=cursor==null?null:(cursor-48)*end/(w-68),v;
+ if(t==null)v='peak '+fmt(Math.max(...s.map(p=>p[idx])))+' GiB';
+ else if(t>s.at(-1)[0])v='finished';
+ else {let p=s.reduce((a,b)=>Math.abs(a[0]-t)<Math.abs(b[0]-t)?a:b);v=fmt(p[idx])+' GiB at '+fmt(p[0])+' s';ctx.fillStyle=color;ctx.beginPath();ctx.arc(X(p[0]),Y(p[idx]),3,0,Math.PI*2);ctx.fill()}
+ $(i?'b':'f').textContent=(i?'Bazel · ':'Forge · ')+v})
+}
+$('chart').onpointermove=e=>{cursor=Math.max(48,Math.min(e.offsetX,e.target.clientWidth-20));draw()};
+$('chart').onpointerleave=()=>{cursor=null;draw()};$('trial').onchange=$('kind').onchange=window.onresize=draw;draw();
+</script></html>

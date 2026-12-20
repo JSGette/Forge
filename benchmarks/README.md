@@ -6,6 +6,7 @@ Start in a checkout named `forge` after [setup](../README.md#build-bazel-from-so
 
 | Experiment | Read the report | Measurement files |
 |---|---|---|
+| Standalone Forge vs Bazel 9.4.0, Datadog Agent from empty caches | [Method and results](../docs/standalone-benchmarks.md) · [Interactive report](../docs/standalone.html) | [JSON and CSV](data/standalone) |
 | Original Forge vs Bazel 9.3.3, Bazel and C++ targets | [Interactive report](../docs/benchmark.html) | [JSON and CSV](data/bazel) |
 | Java recompilation | [Eligibility and results](../docs/incremental.md) | [Java runs](data/java) |
 | Java packaging | [Entry checks](../docs/packaging.md) · [Interactive report](../docs/packaging.html) | [Package runs](data/packaging) |
@@ -20,6 +21,7 @@ Open HTML files locally after cloning. Charts work offline. Read the [Agent resu
 ## Rebuild interactive reports
 
 ```bash
+python3 benchmarks/standalone_report.py benchmarks/data/standalone standalone.html
 python3 benchmarks/report.py benchmarks/data/bazel > baseline.html
 python3 benchmarks/report.py benchmarks/data/packaging > packaging.html
 mkdir -p ../scratch/report
@@ -54,6 +56,10 @@ In the full comparison [body](body) changes `Bazel.main` three times per builder
 Run `./benchmarks/loader.sh /path/to/old/forge`. This historical comparison requires the old host's Python modules and Starlark interpreter in the shared tool directory. The script verifies identical Rattle binaries, runs each host three times with `--graph --verify --dump` and compares JSON with sorted object keys. Timing includes process startup and JSON writing, excluding compiler execution.
 
 ## Datadog Agent and Bazel
+
+For standalone Forge starting with empty caches, use the [current measurement procedure](../docs/standalone-benchmarks.md#reproduce).
+
+### Earlier experiments with prepared tools
 
 First follow the [Agent guide](../docs/datadog.md). Use a new benchmark directory directly beneath `../scratch` so the scripts can find the tools and the sibling Forge checkout. Install Bazelisk on PATH. The comparison needs ample additional space for Bazel repositories, outputs and both caches. The scripts use Linux cgroup v2 and the Debian CA trust store.
 

@@ -1,0 +1,85 @@
+bazel-build
+INFO: Analyzed target //cmd/agent:agent (0 packages loaded, 0 targets configured).
+INFO: Elapsed time: 472.798s, Critical Path: 300.57s
+INFO: 4829 processes: 566 internal, 4263 linux-sandbox.
+INFO: Build completed successfully, 4829 total actions
+bazel-edit1
+INFO: Analyzed target //cmd/agent:agent (0 packages loaded, 0 targets configured).
+INFO: Elapsed time: 16.331s, Critical Path: 14.98s
+INFO: 5 processes: 1 action cache hit, 2 internal, 3 linux-sandbox.
+INFO: Build completed successfully, 5 total actions
+bazel-edit2
+INFO: Analyzed target //cmd/agent:agent (0 packages loaded, 0 targets configured).
+INFO: Elapsed time: 14.235s, Critical Path: 12.38s
+INFO: 5 processes: 1 action cache hit, 2 internal, 3 linux-sandbox.
+INFO: Build completed successfully, 5 total actions
+bazel-edit3
+INFO: Analyzed target //cmd/agent:agent (0 packages loaded, 0 targets configured).
+INFO: Elapsed time: 13.820s, Critical Path: 11.84s
+INFO: 5 processes: 1 action cache hit, 2 internal, 3 linux-sandbox.
+INFO: Build completed successfully, 5 total actions
+bazel-repeat1
+INFO: Analyzed target //cmd/agent:agent (0 packages loaded, 0 targets configured).
+INFO: Elapsed time: 1.592s, Critical Path: 0.00s
+INFO: 1 process: 1 internal.
+INFO: Build completed successfully, 1 total action
+bazel-repeat2
+INFO: Analyzed target //cmd/agent:agent (0 packages loaded, 0 targets configured).
+INFO: Elapsed time: 1.462s, Critical Path: 0.00s
+INFO: 1 process: 1 internal.
+INFO: Build completed successfully, 1 total action
+bazel-repeat3
+INFO: Analyzed target //cmd/agent:agent (0 packages loaded, 0 targets configured).
+INFO: Elapsed time: 1.002s, Critical Path: 0.00s
+INFO: 1 process: 1 internal.
+INFO: Build completed successfully, 1 total action
+bazel-repeat4
+INFO: Analyzed target //cmd/agent:agent (0 packages loaded, 0 targets configured).
+INFO: Elapsed time: 1.926s, Critical Path: 0.00s
+INFO: 1 process: 1 internal.
+INFO: Build completed successfully, 1 total action
+bazel-repeat5
+INFO: Analyzed target //cmd/agent:agent (0 packages loaded, 0 targets configured).
+INFO: Elapsed time: 1.391s, Critical Path: 0.00s
+INFO: 1 process: 1 internal.
+INFO: Build completed successfully, 1 total action
+bazel-repeat6
+INFO: Analyzed target //cmd/agent:agent (0 packages loaded, 0 targets configured).
+INFO: Elapsed time: 1.047s, Critical Path: 0.00s
+INFO: 1 process: 1 internal.
+INFO: Build completed successfully, 1 total action
+bazel-repeat7
+INFO: Analyzed target //cmd/agent:agent (0 packages loaded, 0 targets configured).
+INFO: Elapsed time: 1.929s, Critical Path: 0.01s
+INFO: 1 process: 1 internal.
+INFO: Build completed successfully, 1 total action
+bazel-resolve
+INFO: Analyzed target //cmd/agent:agent (4483 packages loaded, 207752 targets configured, 87 aspect applications).
+INFO: Elapsed time: 636.119s, Critical Path: 0.00s
+INFO: 0 processes.
+INFO: Build completed successfully, 0 total actions
+bazel-restore
+INFO: Analyzed target //cmd/agent:agent (0 packages loaded, 0 targets configured).
+INFO: Elapsed time: 15.207s, Critical Path: 12.86s
+INFO: 5 processes: 1 action cache hit, 2 internal, 3 linux-sandbox.
+INFO: Build completed successfully, 5 total actions
+bazel-sample1
+INFO: Analyzed target //cmd/agent:agent (0 packages loaded, 0 targets configured).
+INFO: Elapsed time: 2.524s, Critical Path: 0.01s
+INFO: 1 process: 1 internal.
+INFO: Build completed successfully, 1 total action
+bazel-sample2
+INFO: Analyzed target //cmd/agent:agent (0 packages loaded, 0 targets configured).
+INFO: Elapsed time: 2.229s, Critical Path: 0.00s
+INFO: 1 process: 1 internal.
+INFO: Build completed successfully, 1 total action
+bazel-sample3
+INFO: Analyzed target //cmd/agent:agent (0 packages loaded, 0 targets configured).
+INFO: Elapsed time: 1.376s, Critical Path: 0.00s
+INFO: 1 process: 1 internal.
+INFO: Build completed successfully, 1 total action
+bazel-warmup
+INFO: Analyzed target //cmd/agent:agent (4483 packages loaded, 207752 targets configured, 87 aspect applications).
+INFO: Elapsed time: 30.650s, Critical Path: 0.00s
+INFO: 0 processes.
+INFO: Build completed successfully, 0 total actions

@@ -1,0 +1,17 @@
+{
+  "tool": "bazel",
+  "phase": "warmup",
+  "code": 0,
+  "wall_s": 30.761,
+  "cpu_s": 108.8056,
+  "observer_s": 3.246,
+  "cgroup_s": 112.4645,
+  "server_pid": 1148064,
+  "rss_MiB": 4087.16,
+  "pss_MiB": 4084.42,
+  "manager_MiB": 4074.7,
+  "compiler_MiB": 0.0,
+  "interval_s": 0.3,
+  "samples": 102,
+  "denied": 0
+}

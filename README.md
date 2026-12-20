@@ -111,6 +111,8 @@ For small Java edits use `./forge build //src:bazel --worker`. The JVM starts on
 
 ## Results and design
 
-- [Benchmark guide and datasets](benchmarks/README.md) · [Agent vs Bazel](docs/agent-benchmarks.md) · [Forge vs Zabel](docs/zabel.md)
+For [Datadog Agent on four CPUs](docs/standalone-benchmarks.md), preparation plus the first full build took 9 min 36 s with standalone Forge and 18 min 29 s with Bazel 9.4.0, summing measured phases. Bazel's compilation ran after a clean retry due to disk limits. Peak process PSS was 9.85 and 11.61 GiB respectively. The median time after a small version edit was similar at 13.94 and 14.26 s.
+
+- [Benchmark guide and datasets](benchmarks/README.md) · [Standalone Forge vs Bazel on Agent](docs/standalone-benchmarks.md) · [Earlier Agent experiments](docs/agent-benchmarks.md) · [Forge vs Zabel](docs/zabel.md)
 - [Architecture and design decisions](docs/architecture.md) · [Rust migration](docs/rust.md) · [Initial verification](docs/verification.md)
 - [Java recompilation](docs/incremental.md) · [Incremental packaging](docs/packaging.md) · [Go and cgo implementation](docs/datadog.md)

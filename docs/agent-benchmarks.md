@@ -1,6 +1,8 @@
 # Datadog Agent measurements
 
-All three experiments target [DataDog/datadog-agent c5aebd27aec2](https://github.com/DataDog/datadog-agent/tree/c5aebd27aec2f3175bfa467ec20d1110291465c5) on Linux amd64 with Go 1.27.5, 4 CPUs and 16 GiB. They ran at different times with different versions of Forge. Compare results **within a series**. See the [benchmark guide](../benchmarks/README.md) to reproduce them.
+For the latest comparison including toolchain provisioning, see [standalone Forge and Bazel from empty caches](standalone-benchmarks.md).
+
+The three earlier experiments below target [DataDog/datadog-agent c5aebd27aec2](https://github.com/DataDog/datadog-agent/tree/c5aebd27aec2f3175bfa467ec20d1110291465c5) on Linux amd64 with Go 1.27.5, 4 CPUs and 16 GiB. They ran at different times with different versions of Forge. Compare results **within a series**. See the [benchmark guide](../benchmarks/README.md) to reproduce them.
 
 ## 1. Forge and Bazel 9.4.0
 

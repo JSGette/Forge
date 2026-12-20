@@ -1,0 +1,12 @@
+{
+  "tool": "bazel",
+  "phase": "repeat4",
+  "code": 0,
+  "wall_s": 1.9594,
+  "cpu_s": 5.4699,
+  "observer_s": 0.001,
+  "cgroup_s": 5.4903,
+  "server_pid": 1148064,
+  "version": "Agent 7.88.0-localbuild - Commit: dev - Serialization version: v5.0.218 - Go version: go1.27.5",
+  "executable_bytes": 181473024
+}
