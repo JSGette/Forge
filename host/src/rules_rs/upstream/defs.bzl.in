@@ -1,0 +1,54 @@
+load(":data.bzl", "DEP_DATA")
+load("@rules_rs//rs/private:all_crate_deps.bzl", _all_crate_deps = "all_crate_deps")
+
+_PLATFORMS = [
+    {platforms}
+]
+
+def aliases(package_name = None):
+    dep_data = DEP_DATA.get(package_name or native.package_name())
+    if not dep_data:
+        return {}
+
+    return dep_data["aliases"]
+
+def crate_name(package_name = None):
+    dep_data = DEP_DATA.get(package_name or native.package_name())
+    if not dep_data:
+        return None
+
+    return dep_data["crate_name"]
+
+def edition(package_name = None):
+    dep_data = DEP_DATA.get(package_name or native.package_name())
+    if not dep_data:
+        return None
+
+    return dep_data["edition"]
+
+def lint_config(package_name = None):
+    dep_data = DEP_DATA.get(package_name or native.package_name())
+    if not dep_data:
+        return None
+
+    return dep_data.get("lint_config")
+
+def all_crate_deps(
+        normal = False,
+        normal_dev = False,
+        build = False,
+        package_name = None,
+        cargo_only = False):
+
+    dep_data = DEP_DATA.get(package_name or native.package_name())
+    if not dep_data:
+        return []
+
+    return _all_crate_deps(
+        dep_data,
+        platforms = _PLATFORMS,
+        normal = normal,
+        normal_dev = normal_dev,
+        build = build,
+        filter_prefix = {this_repo} if cargo_only else None,
+    )

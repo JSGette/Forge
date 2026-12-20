@@ -216,6 +216,12 @@ pub fn bind(l: &mut Loader) -> Result<J> {
     Ok(result)
 }
 pub fn describe(cfg: &Config) -> Result<J> {
+    if cfg.resolved.rust.is_some() {
+        let data = &cfg.resolved.data;
+        return Ok(
+            json!({"registrations":cfg.resolved.registrations,"rust":data["rust"],"rustc":data["rustc"]}),
+        );
+    }
     let mut l = Loader::new(&cfg.src)?;
     l.resolution = cfg.resolved.clone();
     if l.resolution.prepared && cfg.src.join("go.work").exists() {

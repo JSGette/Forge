@@ -28,9 +28,5 @@ rust_binary(
 
 rust_test(
     name = "forge-tests",
-    crate_name = "forge_tests",
-    crate_root = "host/src/main.rs",
-    srcs = SOURCES,
-    compile_data = DATA,
-    deps = DEPS,
+    crate = ":forge",
 )

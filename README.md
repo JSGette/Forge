@@ -7,6 +7,7 @@ Forge is an experimental local build system for Linux x86-64. The [Rust driver](
 | Target or feature | Verified behavior |
 | --- | --- |
 | [Forge itself](docs/self-hosting.md) | Builds the development binary, the static Agent distribution and the Rust test binary with per-crate caching and direct `rustc` actions. |
+| [Rust targets](docs/self-hosting.md#rules_rs-compatibility) | Builds and runs Rust tests, compiles libraries and procedural macros, and runs Cargo build scripts. Tested with six original BUILD targets from rules_rs 0.2.7. |
 | [Bazel upstream at 1d29529090d6](https://github.com/bazelbuild/bazel/tree/1d29529090d6bd00f701a6b752df43e5868f3a63) | Builds `//src:bazel` from BUILD files without an installed Bazel, Bazelisk, `aquery` export or `compile.sh`. The resulting Bazel passed batch and server smoke tests. |
 | [Datadog Agent at c5aebd27aec2](https://github.com/DataDog/datadog-agent/tree/c5aebd27aec2f3175bfa467ec20d1110291465c5) | The [standalone binary](docs/datadog.md#standalone-forge) can fetch the checkout, provision the Linux toolchain through Bzlmod and run 3,766 actions without host programs, Bazel or Bazelisk. |
 | Local builds | Target-driven package loading, dependency ordering, cycle detection, parallel execution, content-based reuse, corruption checks and atomic publication. |
@@ -21,7 +22,7 @@ Forge is an experimental local build system for Linux x86-64. The [Rust driver](
 - **Telemetry.** Export happens when the command ends. The profile measures elapsed spans. BES sends the build tool stream with a subset of Bazel events.
 - **Starlark and rules.** Forge implements the subset of macros, attributes, `select` branches, providers and `ctx.actions` signatures exercised by the supported profiles. Some unrelated rules only register names. External labels can be leaves in `inspect`. An unsupported configuration can produce an incorrect graph.
 - **Bazel bootstrap.** The Java adapter groups libraries into a shared compilation and uses pinned dependencies. This reduces compiler launches and weakens strict dependency checks. ABI changes and unsupported edits fall back to full Java compilation. Incremental packaging requires a compatible ZIP32 layout.
-- **Rust self-build.** The [rules_rs adapter](docs/self-hosting.md) covers a single Cargo package and one Linux GNU toolchain. It still needs host development tools and Cargo metadata.
+- **Rust self-build.** The [rules_rs adapter](docs/self-hosting.md) supports Cargo workspaces and multiple hubs on Linux x86-64 GNU. It uses a locally installed Rust toolchain, host development tools and Cargo metadata for Cargo dependencies. Annotation support is partial. Cross builds and the full upstream extension suite are unsupported.
 - **Go bootstrap.** The standalone Agent binary needs network access on the first build and Linux user, PID and mount namespaces. The development launcher uses host tools. Forge supports the pinned Linux amd64 configuration with Go 1.27.5. Keep both the tools directory and the cache to rebuild offline. The binary needs its adjacent `lib/` directory. The daemon and integrations have not been tested.
 - **Linking.** GCC uses the system linker by default when the optional LLD kit is absent. `./install-lld.sh` enables local LLD detection. `--fast-link` drops Go DWARF data and limits debugging.
 - **Reproducibility.** The measurements apply to the pinned commits and the tested toolchains. Separate environments have produced different native library bytes. Other upstream revisions need validation.
@@ -41,7 +42,7 @@ On Linux x86-64 install Git, Bash, curl, tar, xz, a C/C++ toolchain, binutils, p
 ```bash
 ./setup.sh --forge
 ./forge build //:forge --offline
-./tests/host.sh
+./forge test //:forge-tests --offline
 ./build-standalone.sh --offline
 ```
 
@@ -113,6 +114,7 @@ See [module resolution and toolchain selection](docs/modules.md) for registry ca
 ./tests/host.sh
 ./tests/self-host.sh
 python3 tests/rules-rs.py
+python3 tests/rules-rs-workspace.py
 ./tests/rust-host.sh
 python3 tests/bzlmod.py
 python3 tests/extensions.py

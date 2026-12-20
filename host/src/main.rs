@@ -79,6 +79,7 @@ struct Config {
     verify: bool,
     graph: bool,
     inspect: bool,
+    test: bool,
     stop: bool,
     jobs: usize,
 }
@@ -119,6 +120,7 @@ impl Config {
             };
             match arg.as_str() {
                 "build" if cfg.target.is_empty() => {}
+                "test" if cfg.target.is_empty() && !cfg!(feature = "standalone") => cfg.test = true,
                 "inspect" if cfg.target.is_empty() => cfg.inspect = true,
                 "mod" => {
                     let sub = value()?;
@@ -204,7 +206,7 @@ impl Config {
                         std::process::exit(0)
                     }
                     println!(
-                        "forge build //:forge | //:forge-standalone | //:forge-tests (from the Forge checkout)\nforge mod graph|resolve|show_repo [@name] --src DIR [--registry URL] [--lockfile_mode read|error|off] [--offline]\nforge toolchains --src DIR [--extra_toolchains LABELS] [--extra_execution_platforms LABELS] [--platforms LABEL]\nforge inspect //pkg:target --src DIR > targets.json\nforge [build] [//pkg:target] [-j N] [--src DIR] [--tools DIR] [--prepared-go] [--cache DIR] [--graph] [--fast-link] [--go-linker auto|system|lld] [--dump FILE] [--verify] [--worker | --stop-worker] [--plan FILE]\nTelemetry: [--trace FILE] [--log-json FILE] [--profile FILE] [--otel-endpoint URL]\n           [--build_event_json_file FILE] [--build_event_binary_file FILE] [--bes_backend URL] [--bes_project_id ID]"
+                        "forge build //:forge | //:forge-standalone | //:forge-tests (from the Forge checkout)\nforge test //pkg:rust_test [--src DIR] [--offline]\nforge mod graph|resolve|show_repo [@name] --src DIR [--registry URL] [--lockfile_mode read|error|off] [--offline]\nforge toolchains --src DIR [--extra_toolchains LABELS] [--extra_execution_platforms LABELS] [--platforms LABEL]\nforge inspect //pkg:target --src DIR > targets.json\nforge [build] [//pkg:target] [-j N] [--src DIR] [--tools DIR] [--prepared-go] [--cache DIR] [--graph] [--fast-link] [--go-linker auto|system|lld] [--dump FILE] [--verify] [--worker | --stop-worker] [--plan FILE]\nTelemetry: [--trace FILE] [--log-json FILE] [--profile FILE] [--otel-endpoint URL]\n           [--build_event_json_file FILE] [--build_event_binary_file FILE] [--bes_backend URL] [--bes_project_id ID]"
                     );
                     std::process::exit(0)
                 }
@@ -229,6 +231,15 @@ impl Config {
         {
             cfg.cache = cfg.src.join(".self/cache");
         }
+        ensure!(
+            !cfg.test
+                || (!cfg.target.is_empty()
+                    && !cfg.inspect
+                    && !cfg.stop
+                    && cfg.modules.command.is_none()
+                    && cfg.plan.is_none()),
+            "test expects a Rust BUILD target"
+        );
         ensure!(cfg.jobs > 0, "jobs must be positive");
         let default_target = cfg.target.is_empty();
         if default_target {
@@ -659,6 +670,10 @@ fn build(mut cfg: Config) -> Result<()> {
                 toolchains::describe(&cfg)?
             } else if sub == "show_repo" && cfg.target.starts_with('@') {
                 let name = cfg.target.trim_start_matches('@');
+                if let Some(hub) = data["hubs"].get(name) {
+                    println!("{}", serde_json::to_string_pretty(hub)?);
+                    return Ok(());
+                }
                 let key = s(&data["mappings"][""][name]);
                 ensure!(!key.is_empty(), "unknown repo {name}");
                 json!({"canonical":key,"path":data["repositories"][key],"module":data["modules"][key]})
@@ -766,6 +781,16 @@ fn build(mut cfg: Config) -> Result<()> {
                 }
             }
         }
+        if cfg.test {
+            ensure!(
+                graph["actions"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .any(|a| a["label"] == graph["root"] && a["kind"] == "rust_test"),
+                "test requires a rust_test target"
+            );
+        }
         if let Some(p) = &cfg.dump {
             fs::write(p, serde_json::to_vec_pretty(&graph)?)?
         }
@@ -870,11 +895,15 @@ fn build(mut cfg: Config) -> Result<()> {
             cache.remember(watches, &store.results, &target, &store.actions)?;
         }
     }
-    println!(
-        "{}",
-        cfg.output(store.results.get(&target).context("incomplete schedule")?)
-            .display()
-    );
+    let out = store.results.get(&target).context("incomplete schedule")?;
+    if cfg.test {
+        telemetry::phase("forge.test");
+        let a = &store.actions[&target];
+        return run(Command::new(out.join(s(&a["out"])))
+            .args(strings(&a["args"]))
+            .current_dir(&cfg.src));
+    }
+    println!("{}", cfg.output(out).display());
     Ok(())
 }
 fn dispatch() -> Result<()> {

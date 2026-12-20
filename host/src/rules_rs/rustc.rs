@@ -1,4 +1,4 @@
-//! Execute one registry crate or workspace binary. Registry sources are immutable.
+//! Execute one Rust crate or Cargo build script in its action directory.
 use super::*;
 
 fn package(cmd: &mut Command, a: &J, dir: &Path, out: &Path) {
@@ -67,14 +67,43 @@ fn compiler(a: &J, dir: &Path, out: &Path, script: bool) -> Result<Command> {
     Ok(cmd)
 }
 
-fn build_script(a: &J, dir: &Path, out: &Path, cmd: &mut Command) -> Result<()> {
+fn environment(cmd: &mut Command, a: &J, field: &str) -> Result<()> {
+    for path in strings(&a[format!("{field}_files")]) {
+        for line in fs::read_to_string(PathBuf::from(env::var("SRC")?).join(&path))?.lines() {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let (key, value) = line
+                .split_once('=')
+                .with_context(|| format!("invalid {field} in {path}"))?;
+            cmd.env(key, value);
+        }
+    }
+    if let Some(vars) = a[field].as_object() {
+        for (key, value) in vars {
+            cmd.env(
+                key,
+                value.as_str().context("expected string in environment")?,
+            );
+        }
+    }
+    Ok(())
+}
+
+fn build_script(a: &J, dir: &Path, out: &Path, source: &str) -> Result<String> {
     let bin = env::current_dir()?.join("build_script");
-    run(compiler(a, dir, out, true)?
+    let explicit = a["kind"] == "cargo_build_script";
+    let mut compile = compiler(a, dir, out, !explicit)?;
+    if explicit {
+        environment(&mut compile, a, "rustc_env")?;
+        compile.args(strings(&a["flags"]));
+    }
+    run(compile
         .args([
             "--crate-name",
             "build_script_build",
             "--crate-type=bin",
-            s(&a["script"]),
+            source,
             "-o",
         ])
         .arg(&bin))?;
@@ -115,6 +144,7 @@ fn build_script(a: &J, dir: &Path, out: &Path, cmd: &mut Command) -> Result<()> 
     for (k, v) in vars {
         build.env(format!("CARGO_CFG_{k}"), v.join(","));
     }
+    environment(&mut build, a, "build_script_env")?;
     let output = build.stderr(Stdio::inherit()).output()?;
     ensure!(
         output.status.success(),
@@ -122,7 +152,11 @@ fn build_script(a: &J, dir: &Path, out: &Path, cmd: &mut Command) -> Result<()> 
         s(&a["label"]),
         String::from_utf8_lossy(&output.stdout)
     );
-    for line in std::str::from_utf8(&output.stdout)?.lines() {
+    Ok(String::from_utf8(output.stdout)?)
+}
+
+fn directives(cmd: &mut Command, stdout: &str) -> Result<()> {
+    for line in stdout.lines() {
         let Some((key, value)) = line
             .strip_prefix("cargo:")
             .and_then(|v| v.trim_start_matches(':').split_once('='))
@@ -146,6 +180,9 @@ fn build_script(a: &J, dir: &Path, out: &Path, cmd: &mut Command) -> Result<()> 
             "rustc-link-arg" => {
                 cmd.arg(format!("-Clink-arg={value}"));
             }
+            "rustc-flags" => {
+                cmd.args(value.split_whitespace());
+            }
             "error" => bail!("{value}"),
             _ => {}
         }
@@ -156,23 +193,58 @@ fn build_script(a: &J, dir: &Path, out: &Path, cmd: &mut Command) -> Result<()> 
 pub fn execute(a: &J) -> Result<()> {
     let output = PathBuf::from(env::var("OUT")?);
     let work = env::current_dir()?;
-    let generated = work.join("generated");
-    fs::create_dir(&generated)?;
     let dir = Path::new(s(&a["dir"]));
-    let mut cmd = compiler(a, dir, &generated, false)?;
-    if a["script"].is_string() {
-        build_script(a, dir, &generated, &mut cmd)?;
+    if a["local"] == true {
+        let src = PathBuf::from(env::var("SRC")?);
+        for name in strings(&a["sources"]).into_iter().collect::<IndexSet<_>>() {
+            let dst = work.join(&name);
+            execute::ensure_parent(&dst)?;
+            std::os::unix::fs::symlink(src.join(&name), dst)?;
+        }
     }
+    // A standalone build script is a cacheable producer. Its output directory is
+    // renamed at publication, so serialize the directives with relocatable paths.
+    if a["kind"] == "cargo_build_script" {
+        let out = output.join("generated");
+        fs::create_dir(&out)?;
+        let stdout = build_script(a, dir, &out, s(&a["entry"]))?;
+        directives(&mut Command::new("rustc"), &stdout)?;
+        fs::write(
+            output.join("directives"),
+            stdout.replace(&out.to_string_lossy()[..], "${FORGE_OUT_DIR}"),
+        )?;
+        return Ok(());
+    }
+    let generated = if let Some(key) = a["build_script"].as_str() {
+        PathBuf::from(env::var(format!("DEP_{key}"))?).join("generated")
+    } else {
+        let path = work.join("generated");
+        fs::create_dir(&path)?;
+        path
+    };
+    let mut cmd = compiler(a, dir, &generated, false)?;
+    if a["build_script"].is_string() {
+        let text = fs::read_to_string(generated.with_file_name("directives"))?;
+        directives(
+            &mut cmd,
+            &text.replace("${FORGE_OUT_DIR}", &generated.to_string_lossy()),
+        )?;
+        cmd.arg(format!(
+            "--remap-path-prefix={}=/forge/generated",
+            generated.display()
+        ));
+    }
+    if let Some(source) = a["script"].as_str() {
+        directives(&mut cmd, &build_script(a, dir, &generated, source)?)?;
+    }
+    environment(&mut cmd, a, "rustc_env")?;
     let kind = match s(&a["kind"]) {
         "rust_binary" | "rust_test" => {
-            if a["kind"] == "rust_test" {
+            if a["kind"] == "rust_test" && a["harness"] != false {
                 cmd.arg("--test");
             }
-            let src = PathBuf::from(env::var("SRC")?);
-            for name in strings(&a["sources"]) {
-                let dst = work.join(&name);
-                execute::ensure_parent(&dst)?;
-                std::os::unix::fs::symlink(src.join(&name), dst)?;
+            if a["test_proc_macro"] == true {
+                cmd.args(["--extern", "proc_macro"]);
             }
             cmd.env("CARGO_BIN_NAME", s(&a["out"]));
             "bin"
@@ -182,6 +254,8 @@ pub fn execute(a: &J) -> Result<()> {
             "proc-macro"
         }
         "rust_library" => "rlib",
+        "rust_shared_library" => "cdylib",
+        "rust_static_library" => "staticlib",
         other => bail!("unexpected Rust action {other}"),
     };
     cmd.args([

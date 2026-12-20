@@ -11,6 +11,7 @@ use std::cell::RefCell;
 const OPAQUE: &str = "dd_cc_packaged.bzl dd_collect_dependencies.bzl ebpf.bzl platform_install.bzl verify.bzl runtime_compilation.bzl cgo_godefs.bzl release_archive.bzl rust_bootstrap.bzl rule_size_test.bzl windows_llvm_alias.bzl win_res.bzl winsdk_toolchain.bzl bazel_cc_build_info.bzl bazel_java_build_info.bzl xcode_version_flag.bzl proguard.bzl";
 const NATIVE: &str = "forge_toolchain alias filegroup genrule genquery config_setting package_group platform toolchain_type constraint_setting constraint_value toolchain test_suite environment";
 const EDGES: &str = "src srcs deps hdrs textual_hdrs implementation_deps runtime_deps resources exports tools actual data plugins exported_plugins jars proto embed embedsrcs tool cdeps input shared_library dynamic_deps";
+const RUST_ATTR: &str = "crate proc_macro_deps rustc_env_files rustc_env aliases build_script_env build_script_env_files links version use_libtest_harness";
 const ATTR: &str = "compile_data crate_features crate_name edition rustc_flags out outs cmd main_class processor_class linkshared linkopts copts conlyopts defines content is_executable crate_root strip_import_prefix import_prefix strip_prefix executable resource_strip_prefix includes local_defines dev_build importpath importmap gotags gc_linkopts gc_goopts x_defs cgo basename args main cppopts cxxopts clinkopts importpath_aliases shared_lib_name core toolchain toolchain_type target_settings exec_compatible_with target_compatible_with constraint_values parents constraint_setting exec_properties toolchains executables";
 pub fn label(pkg: &str, n: &str) -> String {
     let n = n
@@ -70,8 +71,14 @@ impl Rule {
                 .collect()
         };
         let mut fields = fields;
-        if matches!(self.kind.as_str(), "rust_binary" | "rust_test") {
-            fields.push("compile_data");
+        if self.kind.starts_with("rust_") || self.kind == "cargo_build_script" {
+            fields.extend([
+                "crate",
+                "proc_macro_deps",
+                "compile_data",
+                "rustc_env_files",
+                "build_script_env_files",
+            ]);
         }
         fields
             .into_iter()
@@ -151,7 +158,9 @@ fn bindings(builder: &mut GlobalsBuilder) {
             let k = k.unpack_str().context("attribute name")?;
             if k == "name" {
                 id = Some(label(&cx.pkg, v.unpack_str().context("name")?))
-            } else if schema.contains_key(k)
+            } else if ((kind.starts_with("rust_") || kind == "cargo_build_script")
+                && RUST_ATTR.split_whitespace().any(|a| a == k))
+                || schema.contains_key(k)
                 || EDGES
                     .split_whitespace()
                     .chain(ATTR.split_whitespace())
@@ -412,26 +421,27 @@ impl Loader {
         for l in ast.loads() {
             let spec = l.module_id;
             let k = self.resolution.remap(p, &label(p, spec))?;
-            if self.resolution.rust.is_some()
-                && (k == "@rules_rs//rs:rust_binary.bzl"
-                    || k == "@rules_rs//rs:rust_test.bzl"
-                    || k == self.resolution.data["data_label"])
-            {
-                let mut rules = HashMap::new();
-                for (path, source) in rules_rs::modules(&self.resolution) {
-                    let module = evaluate(
-                        parse(path, source)?,
-                        &self.globals,
-                        Some(&self.base),
-                        &rules,
-                        &Default::default(),
-                    )?;
-                    rules.insert(path.to_owned(), module);
+            if self.resolution.rust.is_some() && rules_rs::is_module(&self.resolution, &k) {
+                if !self.modules.contains_key(&k) {
+                    let mut rules = HashMap::new();
+                    for (path, source) in rules_rs::modules(&self.resolution, &k)? {
+                        let module = evaluate(
+                            parse(&path, source)?,
+                            &self.globals,
+                            Some(&self.base),
+                            &rules,
+                            &Default::default(),
+                        )?;
+                        rules.insert(path, module);
+                    }
+                    self.modules.insert(
+                        k.clone(),
+                        rules
+                            .remove(&k)
+                            .with_context(|| format!("unsupported rules_rs module {k}"))?,
+                    );
                 }
-                imports.insert(
-                    spec.into(),
-                    rules.remove(&k).context("missing rules_rs module")?,
-                );
+                imports.insert(spec.into(), self.modules[&k].clone());
                 continue;
             }
             if self.declarations_only
