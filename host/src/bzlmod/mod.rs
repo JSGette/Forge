@@ -1,0 +1,306 @@
+//! Module file evaluation and the repository mapping shared by both loaders.
+use super::*;
+use starlark::{
+    environment::{GlobalsBuilder, LibraryExtension, Module},
+    eval::Evaluator,
+    syntax::{AstModule, Dialect},
+};
+use std::collections::{BTreeMap, VecDeque};
+mod extension;
+mod registry;
+mod resolve;
+
+#[derive(Default)]
+pub struct Options {
+    pub registry: Vec<String>,
+    pub overrides: BTreeMap<String, PathBuf>,
+    pub repos: BTreeMap<String, PathBuf>,
+    pub nodev: bool,
+    pub offline: bool,
+    pub lock: String,
+    pub command: Option<String>,
+    pub extra: Vec<String>,
+    pub exec: Vec<String>,
+    pub target: Option<String>,
+}
+
+#[derive(Default, Clone)]
+pub struct Resolution {
+    pub data: J,
+    pub key: String,
+    pub roots: BTreeMap<String, PathBuf>,
+    pub maps: BTreeMap<String, BTreeMap<String, String>>,
+    pub registrations: Vec<String>,
+    pub platforms: Vec<String>,
+    pub prepared: bool,
+    pub target: Option<String>,
+    pub extra: Vec<String>,
+}
+impl Resolution {
+    pub fn path(&self, src: &Path, p: &str) -> PathBuf {
+        if let Some((repo, rest)) = external_path(p)
+            && let Some(base) = self.roots.get(repo)
+        {
+            return base.join(rest);
+        }
+        src.join(p)
+    }
+    pub fn remap(&self, from: &str, request: &str) -> Result<String> {
+        if request.starts_with('@') && !request.contains("//") && !self.prepared {
+            let name = request.trim_start_matches('@');
+            valid_name(name)?;
+            return self.remap(from, &format!("{request}//:{name}"));
+        }
+        let owner = external_path(from).map(|p| p.0).unwrap_or("");
+        let (repo, rest) = if let Some((apparent, rest)) =
+            request.strip_prefix('@').and_then(|k| k.split_once("//"))
+        {
+            let canonical = if let Some(k) = apparent.strip_prefix('@') {
+                k
+            } else if apparent.is_empty() {
+                ""
+            } else if let Some(k) = self.maps.get(owner).and_then(|m| m.get(apparent)) {
+                k
+            } else if !matches!(apparent, "bazel_tools" | "platforms")
+                && (!owner.is_empty() || (!self.prepared && !self.maps.is_empty()))
+            {
+                bail!("repository @{apparent} is not visible from @{owner}");
+            } else {
+                return Ok(request.into());
+            };
+            if !canonical.is_empty() && !self.roots.contains_key(canonical) {
+                if self.prepared && canonical.starts_with("gazelle++go_deps+") {
+                    return Ok(format!(
+                        "@{}//{rest}",
+                        canonical.trim_start_matches("gazelle++go_deps+")
+                    ));
+                }
+                if self.prepared || matches!(apparent, "bazel_tools" | "platforms") {
+                    return Ok(request.into());
+                }
+                bail!("repository @{apparent} ({canonical}) was not materialized")
+            }
+            (canonical, rest)
+        } else if let Some(rest) = request.strip_prefix("//") {
+            if rest.starts_with("_forge_external/") || owner.is_empty() {
+                return Ok(request.into());
+            }
+            (owner, rest)
+        } else {
+            return Ok(request.into());
+        };
+        let suffix = loader::label("", &format!("//{rest}"));
+        if repo.is_empty() {
+            return Ok(suffix);
+        }
+        Ok(format!(
+            "//_forge_external/{repo}{}{}",
+            if rest.starts_with(':') { "" } else { "/" },
+            &suffix[2..]
+        ))
+    }
+}
+pub fn external_path(p: &str) -> Option<(&str, &str)> {
+    let p = p.strip_prefix("_forge_external/")?;
+    Some(p.split_once('/').unwrap_or((p, "")))
+}
+pub fn valid_name(name: &str) -> Result<()> {
+    ensure!(
+        !name.is_empty()
+            && name != "."
+            && name != ".."
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b".+_-~".contains(&c)),
+        "invalid repository name {name:?}"
+    );
+    Ok(())
+}
+fn relative(s: &str) -> Result<PathBuf> {
+    let p = Path::new(s);
+    ensure!(
+        !s.is_empty()
+            && p.components()
+                .all(|c| matches!(c, std::path::Component::Normal(_))),
+        "invalid relative path {s:?}"
+    );
+    Ok(p.into())
+}
+fn file_label(s: &str) -> Result<PathBuf> {
+    let (pkg, file) = s
+        .strip_prefix("//")
+        .and_then(|s| s.split_once(':'))
+        .context("expected //pkg:file")?;
+    let f = relative(file)?;
+    if pkg.is_empty() {
+        Ok(f)
+    } else {
+        Ok(relative(pkg)?.join(f))
+    }
+}
+fn eval(path: &str, source: String) -> Result<Vec<J>> {
+    // Discover the method names only. Starlark resolves actual receiver,
+    // positional and keyword arguments, constants, expressions and control flow.
+    let re = regex::Regex::new(r"\.([a-zA-Z_]\w*)\s*\(")?;
+    let names: BTreeSet<_> = re.captures_iter(&source).map(|m| m[1].to_owned()).collect();
+    let globals = GlobalsBuilder::extended_by(&[
+        LibraryExtension::StructType,
+        LibraryExtension::Print,
+        LibraryExtension::Json,
+        LibraryExtension::SetType,
+    ])
+    .build();
+    let prelude = format!(
+        "_methods = {}\n{}",
+        json!(names),
+        include_str!("module.star")
+    );
+    Module::with_temp_heap(|m| {
+        let mut ev = Evaluator::new(&m);
+        for (file, src) in [("<module builtins>", prelude), (path, source)] {
+            let ast =
+                AstModule::parse(file, src, &Dialect::Extended).map_err(|e| anyhow!("{e}"))?;
+            ensure!(ast.loads().is_empty(), "load() is invalid in MODULE.bazel");
+            ev.eval_module(ast, &globals).map_err(|e| anyhow!("{e}"))?;
+        }
+        let v = m
+            .get("forge_events")
+            .context("missing module events")?
+            .to_json_value()?;
+        Ok(v.as_array().unwrap().clone())
+    })
+}
+
+fn read_module(
+    dir: &Path,
+    file: &Path,
+    inputs: &mut BTreeMap<PathBuf, String>,
+    seen: &mut HashSet<PathBuf>,
+) -> Result<Vec<J>> {
+    ensure!(
+        seen.insert(file.into()),
+        "duplicate or cyclic module include {}",
+        file.display()
+    );
+    let path = dir.join(file);
+    let source = fs::read_to_string(&path).with_context(|| path.display().to_string())?;
+    inputs.insert(path.clone(), sha(&source));
+    let mut out = vec![];
+    for mut d in eval(&path.to_string_lossy(), source)? {
+        if d["op"] == "include" {
+            let sub = file_label(s(&d["args"][0]))?;
+            ensure!(
+                sub.to_string_lossy().ends_with(".MODULE.bazel"),
+                "invalid module include"
+            );
+            out.extend(read_module(dir, &sub, inputs, seen)?);
+        } else {
+            if let Some(id) = d["ext"].as_str()
+                && id.contains('#')
+            {
+                d["ext"] = json!(format!("{id}:{}", file.display()))
+            }
+            d["source"] = json!(file);
+            out.push(d);
+        }
+    }
+    Ok(out)
+}
+
+fn active(events: Vec<J>, no_dev: bool) -> Vec<J> {
+    let mut suppressed = HashSet::new();
+    events
+        .into_iter()
+        .filter(|e| {
+            if no_dev && e["attrs"]["dev_dependency"] == true {
+                if e["op"] == "extension" {
+                    suppressed.insert(s(&e["ext"]).to_owned());
+                }
+                return false;
+            }
+            if e["op"] == "extension" {
+                suppressed.remove(s(&e["ext"]));
+            }
+            !suppressed.contains(s(&e["ext"]))
+        })
+        .collect()
+}
+fn root(cfg: &Config, inputs: &mut BTreeMap<PathBuf, String>) -> Result<Vec<J>> {
+    let r = active(
+        read_module(
+            &cfg.src,
+            Path::new("MODULE.bazel"),
+            inputs,
+            &mut HashSet::new(),
+        )?,
+        cfg.modules.nodev,
+    );
+    ensure!(
+        r.iter().filter(|v| v["op"] == "module").count() <= 1,
+        "multiple module() calls"
+    );
+    Ok(r)
+}
+
+pub fn resolve(cfg: &Config) -> Result<Resolution> {
+    let opts = &cfg.modules;
+    let mut inputs = BTreeMap::new();
+    let exists = cfg.src.join("MODULE.bazel").is_file();
+    ensure!(exists || opts.command.is_none(), "MODULE.bazel not found");
+    let events = if exists {
+        root(cfg, &mut inputs)?
+    } else {
+        vec![]
+    };
+    let mut result = Resolution::default();
+    let prepared = opts.command.as_deref() != Some("resolve")
+        && (cfg.src.join("deps/go.MODULE.bazel").is_file() && cfg.src.join("go.work").is_file()
+            || events.iter().any(|e| {
+                e["op"] == "module"
+                    && e["attrs"]["name"] == "bazel"
+                    && e["attrs"]["repo_name"] == "io_bazel"
+            }));
+    ensure!(
+        !prepared || opts.overrides.is_empty() || opts.command.as_deref() == Some("graph"),
+        "module overrides require native repositories, cannot substitute a prepared tool snapshot"
+    );
+    result.prepared = prepared;
+    result.target = opts.target.clone();
+    result.extra = opts.extra.clone();
+    let lock = cfg.src.join("MODULE.bazel.lock");
+    let locked = if lock.exists() && opts.lock != "off" {
+        let bytes = fs::read(&lock)?;
+        inputs.insert(lock, sha(&bytes));
+        serde_json::from_slice::<J>(&bytes).context("invalid MODULE.bazel.lock")?
+    } else {
+        J::Null
+    };
+    let graph = resolve::select(cfg, &events, &locked, &mut inputs, &mut result)?;
+    result.registrations.splice(..0, opts.extra.clone());
+    result.platforms.splice(..0, opts.exec.clone());
+    for (name, path) in &opts.repos {
+        valid_name(name)?;
+        let canonical = result
+            .maps
+            .entry(String::new())
+            .or_default()
+            .entry(name.clone())
+            .or_insert_with(|| name.clone())
+            .clone();
+        result.roots.insert(canonical, path.clone());
+    }
+    result.key = sha(serde_json::to_vec(&(
+        &inputs,
+        &graph,
+        &result.maps,
+        &result.roots,
+        &result.registrations,
+        &result.platforms,
+        &opts.target,
+    ))?);
+    result.data = json!({"mode":if prepared{"prepared"}else{"native"},"discovery":if prepared && opts.registry.is_empty() && opts.command.as_deref()!=Some("graph") && opts.lock!="error" {"root"}else{"transitive"},"modules":graph,
+        "repositories":result.roots,"mappings":result.maps,"toolchains":result.registrations,
+        "execution_platforms":result.platforms,"directives":events,"digest":result.key,
+        "lock_file_version":locked["lockFileVersion"],"inputs":inputs});
+    Ok(result)
+}

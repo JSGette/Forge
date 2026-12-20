@@ -66,7 +66,7 @@ pub fn configure(cfg: &Config, graph: &mut J) {
             a["lld"] = json!(cfg.root.join("llvm/bin/ld.lld"));
         }
         let tools = a["tools"].as_array_mut().unwrap();
-        tools.push(json!("/usr/bin/gcc"));
+
         if lld {
             tools.push(json!(cfg.root.join("llvm/bin/ld.lld")));
             tools.push(json!(cfg.root.join(LLVM)));
@@ -101,7 +101,7 @@ pub fn options(a: &J, cmd: &mut Command, lib: &Path) -> Result<()> {
         "-linkmode",
         "external",
         "-extld",
-        "/usr/bin/gcc",
+        s(&a["executables"]["cc"]),
         "-extldflags",
     ])
     .arg(flags)

@@ -142,3 +142,28 @@ if [[ -x llvm/bin/ld.lld ]]; then
     [[ $(standalone --go-linker system) == "$portable" ]]
 fi
 echo 'Go linker selection tests passed'
+# A registered adapter can supply a replacement executable. The wrapper and
+# its target are tracked even if no Go source or BUILD input changes.
+mkdir -p "$tmp/kit"
+cat > "$tmp/kit/BUILD" <<'BZL'
+toolchain_type(name = "go_builder")
+forge_toolchain(name = "impl", executables = {"builder": ":wrapper"})
+toolchain(name = "custom", toolchain_type = ":go_builder", toolchain = ":impl",
+          exec_compatible_with = ["@platforms//cpu:x86_64"])
+toolchain(name = "wrong", toolchain_type = ":go_builder", toolchain = ":impl",
+          exec_compatible_with = ["@platforms//cpu:arm64"])
+BZL
+printf '#!/bin/sh\necho custom-builder >&2\nexec "%s" "$@"\n' "$(realpath "$tools/go-tools/builder")" > "$tmp/kit/wrapper"
+chmod +x "$tmp/kit/wrapper"
+custom=$(build --extra_toolchains=//kit:custom)
+grep -q '^custom-builder' "$tmp/log"
+[[ $("$custom/demo") == 'updated p2 third' ]]
+[[ $(build --extra_toolchains=//kit:custom) == "$custom" ]]
+grep -q '^Go: snapshot hit' "$tmp/log"
+sed -i 's/custom-builder/changed-builder/' "$tmp/kit/wrapper"
+updated=$(build --extra_toolchains=//kit:custom)
+grep -q '^changed-builder' "$tmp/log"
+[[ "$updated" != "$custom" ]]
+if build --extra_toolchains=//kit:wrong 2>/dev/null; then exit 1; fi
+grep -q 'no compatible toolchains' "$tmp/log"
+echo 'Go toolchain registration tests passed'

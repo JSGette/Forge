@@ -4,6 +4,9 @@ The migration test built `//src:bazel` from the original BUILD files at [Bazel m
 
 ## Rust components
 
+- [bzlmod](../host/src/bzlmod/mod.rs) evaluates module files and resolves registry dependencies, overrides, repository mappings and simple extensions. [toolchains.rs](../host/src/toolchains.rs) selects compatible registrations and adapter executables.
+- [telemetry](../host/src/telemetry/mod.rs) records invocation, phase and action spans and exports correlated logs, profiles, OTLP and build events.
+
 - [loader.rs](../host/src/loader.rs) loads packages and frozen modules through starlark-rust 0.14.3. [prelude.star](../host/src/prelude.star) defines the supported `native`, `attr`, `rule`, `select` and `ctx.actions` interfaces for macros and local rules.
 - [analysis.rs](../host/src/analysis.rs) passes dependencies to the [Rattle engine](../src/analysis.rt), constructs actions and calls .bzl implementations to record commands.
 - [main.rs](../host/src/main.rs) serves the CLI and scheduler protocol. [state.rs](../host/src/state.rs) manages analysis snapshots, hashes and metadata publication. [history.rs](../host/src/history.rs) selects verified Java and ZIP baselines.

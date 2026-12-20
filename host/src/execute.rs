@@ -45,6 +45,12 @@ fn shell(script: &str) -> Command {
 }
 impl Action {
     pub fn source(&self, p: &str) -> Result<()> {
+        if let Some((repo, file)) = bzlmod::external_path(p) {
+            let root = self.a["repository_roots"][repo]
+                .as_str()
+                .context("missing repository root")?;
+            return link(Path::new(p), &Path::new(root).join(file));
+        }
         link(Path::new(p), &self.src.join(p))
     }
     fn setup(&self) -> Result<()> {

@@ -37,7 +37,15 @@ struct GoAction<'a> {
     out: PathBuf,
 }
 impl GoAction<'_> {
+    fn tool(&self, key: &str) -> &str {
+        s(&self.a["executables"][key])
+    }
     fn path(&self, p: &str) -> PathBuf {
+        if let Some((repo, file)) = bzlmod::external_path(p)
+            && let Some(base) = self.a["repository_roots"][repo].as_str()
+        {
+            return Path::new(base).join(file);
+        }
         if p.starts_with("gazelle++go_deps+") {
             self.tools.join("external").join(p)
         } else {
@@ -45,14 +53,14 @@ impl GoAction<'_> {
         }
     }
     fn builder(&self, verb: &str) -> Command {
-        let mut c = Command::new(self.tools.join("builder"));
+        let mut c = Command::new(self.tool("builder"));
         c.env("GOOS", "linux")
             .env("GOARCH", "amd64")
             .env("GOAMD64", "v1")
             .env("GOROOT", self.tools.join("stdlib"))
             .env("CGO_ENABLED", "1")
-            .env("CC", "/usr/bin/gcc")
-            .env("CXX", "/usr/bin/g++")
+            .env("CC", self.tool("cc"))
+            .env("CXX", self.tool("cxx"))
             .env("GOMAXPROCS", "2")
             .env("GOMEMLIMIT", "8GiB")
             .arg(verb)
@@ -76,7 +84,7 @@ impl GoAction<'_> {
         };
         let mut cmd = self.builder("compilepkg");
         cmd.arg("-pack")
-            .arg(self.tools.join("pack.exe"))
+            .arg(self.tool("pack"))
             .args(["-importpath", import, "-p", package])
             .arg("-lo")
             .arg(self.out.join("pkg.a"))
@@ -157,7 +165,7 @@ impl GoAction<'_> {
         let a = self.a;
         let attrs = &a["attrs"];
         let pkg = s(&a["pkg"]);
-        let mut cmd = Command::new("/usr/bin/python3");
+        let mut cmd = Command::new(self.tool("python"));
         // Expose only py_binary runfiles. Importing the checkout's tasks
         // package instead would execute unrelated Invoke initializers.
         let runfiles = env::current_dir()?.join("runfiles");
@@ -203,7 +211,7 @@ impl GoAction<'_> {
     }
     fn shared(&self) -> Result<()> {
         let a = self.a;
-        let mut ld = Command::new("g++");
+        let mut ld = Command::new(self.tool("cxx"));
         let so = format!("lib{}.so", name(s(&a["label"])));
         ld.args(["-shared", "-Wl,--no-undefined", "-Wl,-rpath,$ORIGIN"])
             .arg(format!("-Wl,-soname,{so}"));
@@ -213,12 +221,18 @@ impl GoAction<'_> {
                 continue;
             }
             let obj = format!("obj{i}.o");
-            let mut cc = Command::new(if cxx { "g++" } else { "gcc" });
+            let mut cc = Command::new(self.tool(if cxx { "cxx" } else { "cc" }));
             cc.args(["-c", "-fPIC"]).args(strings(&a["cc"]["copts"]));
+            if !cxx {
+                cc.args(strings(&a["cc"]["conlyopts"]));
+            }
             if cxx {
                 cc.args(strings(&a["cc"]["cxxopts"]));
             }
-            for def in strings(&a["cc"]["local_defines"]) {
+            for def in strings(&a["cc"]["local_defines"])
+                .into_iter()
+                .chain(strings(&a["cc"]["defines"]))
+            {
                 cc.arg(format!("-D{def}"));
             }
             for dir in strings(&a["includes"]) {
@@ -327,12 +341,12 @@ pub fn execute(a: &J) -> Result<()> {
             let paths = strings(&a["files"]);
             ensure!(paths.len() == 1, "expected one proto");
             let src = ctx.path(&paths[0]);
-            run(Command::new(t.join("protoc"))
+            run(Command::new(ctx.tool("protoc"))
                 .arg("-I")
                 .arg(src.parent().unwrap())
                 .arg(format!(
                     "--plugin=protoc-gen-go={}",
-                    t.join("protoc-gen-go").display()
+                    ctx.tool("protoc-gen-go")
                 ))
                 .arg(format!("--go_out=paths=source_relative:{}", out.display()))
                 .arg(src))
@@ -341,16 +355,22 @@ pub fn execute(a: &J) -> Result<()> {
             fs::copy(one_dep()?, output(out, s(&attrs["out"]))?)?;
             Ok(())
         }
-        "zstd_compress" => run(Command::new("zstd")
+        "zstd_compress" => run(Command::new(ctx.tool("zstd"))
             .args(["-q", "--force"])
             .args(strings(&attrs["args"]))
             .arg(one_dep()?)
             .arg("-o")
             .arg(output(out, s(&attrs["out"]))?)),
-        "cc_binary" => run(Command::new("gcc")
+        "cc_binary" => run(Command::new(ctx.tool("cc"))
             .current_dir(&ctx.src)
             .args(["-O2", "-I"])
             .arg(t.join("external/+http_archive+libseccomp/include"))
+            .args(strings(&attrs["copts"]))
+            .args(
+                strings(&attrs["defines"])
+                    .into_iter()
+                    .map(|d| format!("-D{d}")),
+            )
             .args(strings(&a["srcs"]))
             .arg(t.join("libseccomp.a"))
             .args(strings(&attrs["linkopts"]))
@@ -358,7 +378,7 @@ pub fn execute(a: &J) -> Result<()> {
             .arg(output(out, name(s(&a["label"])))?)),
         "ebpf_prog" => {
             ensure!(attrs["core"] == true, "expected CO-RE");
-            let mut cmd = Command::new(t.join("clang-bpf"));
+            let mut cmd = Command::new(ctx.tool("clang-bpf"));
             let bc = env::current_dir()?.join("program.bc");
             cmd.current_dir(&ctx.src).args([
                 "-target",
@@ -385,7 +405,7 @@ pub fn execute(a: &J) -> Result<()> {
                 cmd.arg("-isystem").arg(inc);
             }
             run(cmd.arg("-c").args(strings(&a["src"])).arg("-o").arg(&bc))?;
-            run(Command::new(t.join("clang-bpf"))
+            run(Command::new(ctx.tool("clang-bpf"))
                 .args([
                     "-O2",
                     "-Wno-override-module",

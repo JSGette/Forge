@@ -9,11 +9,14 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
+mod bzlmod;
 mod go;
 mod go_cache;
 mod go_exec;
 mod go_link;
 mod loader;
+mod telemetry;
+mod toolchains;
 fn list(v: &J) -> &[J] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
 }
@@ -65,6 +68,9 @@ fn run(cmd: &mut Command) -> Result<()> {
 }
 #[derive(Default)]
 struct Config {
+    telemetry: telemetry::Options,
+    modules: bzlmod::Options,
+    resolved: bzlmod::Resolution,
     host: PathBuf,
     engine: PathBuf,
     root: PathBuf,
@@ -97,7 +103,13 @@ impl Config {
             jobs: 3,
             ..Default::default()
         };
-        let mut args = env::args().skip(1);
+        let mut args = env::args().skip(1).flat_map(|x| {
+            if x.starts_with("--") && x.contains('=') {
+                x.splitn(2, '=').map(str::to_owned).collect()
+            } else {
+                vec![x]
+            }
+        });
         while let Some(arg) = args.next() {
             let mut value = || {
                 args.next()
@@ -106,6 +118,59 @@ impl Config {
             match arg.as_str() {
                 "build" if cfg.target.is_empty() => {}
                 "inspect" if cfg.target.is_empty() => cfg.inspect = true,
+                "mod" => {
+                    let sub = value()?;
+                    ensure!(
+                        matches!(sub.as_str(), "graph" | "resolve" | "show_repo"),
+                        "expected mod graph, resolve or show_repo"
+                    );
+                    cfg.modules.command = Some(sub)
+                }
+                "toolchains" => cfg.modules.command = Some(arg.clone()),
+                "--registry" => cfg.modules.registry.push(value()?),
+                "--override_module" | "--override_repository" => {
+                    let pair = value()?;
+                    let (name, path) = pair.split_once('=').context("expected name=path")?;
+                    let map = if arg == "--override_module" {
+                        &mut cfg.modules.overrides
+                    } else {
+                        &mut cfg.modules.repos
+                    };
+                    map.insert(
+                        name.trim_start_matches('@').into(),
+                        Path::new(path).canonicalize()?,
+                    );
+                }
+                "--extra_toolchains" => cfg
+                    .modules
+                    .extra
+                    .extend(value()?.split(',').map(str::to_owned)),
+                "--extra_execution_platforms" => cfg
+                    .modules
+                    .exec
+                    .extend(value()?.split(',').map(str::to_owned)),
+                "--platforms" => cfg.modules.target = Some(value()?),
+                "--ignore_dev_dependency" => cfg.modules.nodev = true,
+                "--offline" => cfg.modules.offline = true,
+                "--lockfile_mode" => {
+                    cfg.modules.lock = value()?;
+                    ensure!(
+                        matches!(cfg.modules.lock.as_str(), "error" | "off" | "read"),
+                        "expected read, error or off"
+                    )
+                }
+                "--trace" | "--otel-trace" => cfg.telemetry.trace = Some(value()?.into()),
+                "--profile" => cfg.telemetry.profile = Some(value()?.into()),
+                "--log-json" => cfg.telemetry.logs = Some(value()?.into()),
+                "--otel-endpoint" => cfg.telemetry.endpoint = Some(value()?),
+                "--bes-backend" | "--bes_backend" => cfg.telemetry.backend = Some(value()?),
+                "--bes-project-id" | "--bes_project_id" => cfg.telemetry.project = value()?,
+                "--build-event-json-file" | "--build_event_json_file" => {
+                    cfg.telemetry.bep = Some(value()?.into())
+                }
+                "--build-event-binary-file" | "--build_event_binary_file" => {
+                    cfg.telemetry.binary = Some(value()?.into())
+                }
                 "--src" => cfg.src = value()?.into(),
                 "--cache" => cfg.cache = value()?.into(),
                 "--tools" => cfg.tools = value()?.into(),
@@ -124,7 +189,7 @@ impl Config {
                 a if a.starts_with("-j") => cfg.jobs = a[2..].parse()?,
                 "-h" | "--help" => {
                     println!(
-                        "forge inspect //pkg:target --src DIR > targets.json\nforge [build] [//pkg:target] [-j N] [--src DIR] [--tools DIR] [--cache DIR] [--graph] [--fast-link] [--go-linker auto|system|lld] [--dump FILE] [--verify] [--worker | --stop-worker] [--plan FILE]"
+                        "forge mod graph|resolve|show_repo [@name] --src DIR [--registry URL] [--lockfile_mode read|error|off] [--offline]\nforge toolchains --src DIR [--extra_toolchains LABELS] [--extra_execution_platforms LABELS] [--platforms LABEL]\nforge inspect //pkg:target --src DIR > targets.json\nforge [build] [//pkg:target] [-j N] [--src DIR] [--tools DIR] [--cache DIR] [--graph] [--fast-link] [--go-linker auto|system|lld] [--dump FILE] [--verify] [--worker | --stop-worker] [--plan FILE]\nTelemetry: [--trace FILE] [--log-json FILE] [--profile FILE] [--otel-endpoint URL]\n           [--build_event_json_file FILE] [--build_event_binary_file FILE] [--bes_backend URL] [--bes_project_id ID]"
                     );
                     std::process::exit(0)
                 }
@@ -142,7 +207,7 @@ impl Config {
             .into()
         }
         ensure!(
-            cfg.plan.is_some() != cfg.target.starts_with("//")
+            cfg.plan.is_some() != (cfg.target.starts_with("//") || cfg.target.starts_with("@"))
                 && !(cfg.plan.is_some() && cfg.dump.is_some()),
             "expected a BUILD label or separate --plan"
         );
@@ -231,7 +296,11 @@ impl Store<'_> {
             }
         } else {
             let a = &self.actions[name];
-            paths.extend(strings(&a["sources"]).iter().map(|p| cfg.src.join(p)));
+            paths.extend(
+                strings(&a["sources"])
+                    .iter()
+                    .map(|p| cfg.resolved.path(&cfg.src, p)),
+            );
             paths.extend(strings(&a["tools"]).iter().map(|p| cfg.tools.join(p)));
             // rules_go passes only pkg.x to -arc. Keep implementation
             // archives in the link key and whole outputs for generated inputs.
@@ -298,6 +367,7 @@ impl Store<'_> {
         let actual = self.index.digest(std::slice::from_ref(&out), "")?;
         if expected == actual {
             self.pending.remove(name);
+            telemetry::action(name, &self.actions[name], true);
         }
         self.results.insert(name.into(), out);
         Ok((expected, actual))
@@ -318,7 +388,7 @@ impl Store<'_> {
         let mut prev = None;
         let mut pointer = None;
         let mut cmd = if let Some(plan) = &cfg.plan {
-            eprintln!("run {name} {}", &job.key[..12]);
+            telemetry::report("scheduler", format_args!("run {name} {}", &job.key[..12]));
             let mut cmd = Command::new("bash");
             cmd.args(["-euo", "pipefail"])
                 .arg(&job.paths[2])
@@ -326,7 +396,10 @@ impl Store<'_> {
             cmd
         } else {
             let mut a = self.actions[name].clone();
-            eprintln!("run {} {}", s(&a["label"]), &job.key[..12]);
+            telemetry::report(
+                "scheduler",
+                format_args!("run {} {}", s(&a["label"]), &job.key[..12]),
+            );
             if a["kind"] == "java_binary" {
                 java = Some(Java::prepare(
                     cfg,
@@ -470,10 +543,13 @@ impl Store<'_> {
         }
         self.results.insert(name.into(), producer.join("out"));
         if !self.actions.is_null() {
-            eprintln!(
-                "elapsed {:.3}s {}",
-                started.elapsed().as_secs_f64(),
-                s(&self.actions[name]["label"])
+            telemetry::report(
+                "scheduler",
+                format_args!(
+                    "elapsed {:.3}s {}",
+                    started.elapsed().as_secs_f64(),
+                    s(&self.actions[name]["label"])
+                ),
             )
         }
         Ok(result)
@@ -488,8 +564,31 @@ fn build(mut cfg: Config) -> Result<()> {
                 && cfg.src.join("go.work").is_file()),
         "--fast-link and --go-linker require a Go BUILD target"
     );
+    if cfg.plan.is_none() && !cfg.stop {
+        telemetry::phase("forge.bzlmod");
+        cfg.resolved = bzlmod::resolve(&cfg)?;
+        if let Some(sub) = &cfg.modules.command {
+            let data = &cfg.resolved.data;
+            let out = if sub == "toolchains" {
+                toolchains::describe(&cfg)?
+            } else if sub == "show_repo" && cfg.target.starts_with('@') {
+                let name = cfg.target.trim_start_matches('@');
+                let key = s(&data["mappings"][""][name]);
+                ensure!(!key.is_empty(), "unknown repo {name}");
+                json!({"canonical":key,"path":data["repositories"][key],"module":data["modules"][key]})
+            } else {
+                data.clone()
+            };
+            println!("{}", serde_json::to_string_pretty(&out)?);
+            return Ok(());
+        }
+        telemetry::info("bzlmod", &cfg.resolved.key);
+        telemetry::phase("forge.analysis");
+        cfg.target = cfg.resolved.remap("", &cfg.target)?;
+    }
     if cfg.inspect {
         let mut loader = loader::Loader::new(&cfg.src)?;
+        loader.resolution = cfg.resolved.clone();
         loader.visit(&cfg.target)?;
         let order = engine(&cfg.engine, &analysis::records(&loader, "@inspect"))?;
         let mut graph = IndexMap::new();
@@ -505,7 +604,7 @@ fn build(mut cfg: Config) -> Result<()> {
         }
         ensure!(graph.len() == loader.nodes.len(), "incomplete traversal");
         eprintln!(
-            "Loaded {} nodes. External dependencies are leaves. No action analysis or execution.",
+            "Loaded {} nodes. Unmaterialized external dependencies are leaves. No action analysis or execution.",
             graph.len()
         );
         serde_json::to_writer_pretty(std::io::stdout().lock(), &graph)?;
@@ -521,6 +620,14 @@ fn build(mut cfg: Config) -> Result<()> {
     }
     let go = if cfg.plan.is_none() && cfg.src.join("go.work").is_file() {
         cfg.go_linker = cfg.go_linker.resolve(&cfg.root)?;
+        telemetry::info(
+            "toolchains",
+            if cfg.go_linker == go_link::Linker::Lld {
+                "Go linker: lld"
+            } else {
+                "Go linker: system"
+            },
+        );
         Some(go_cache::Cache::new(&cfg))
     } else {
         None
@@ -555,11 +662,23 @@ fn build(mut cfg: Config) -> Result<()> {
     } else {
         let mut graph = if let Some(cache) = &go {
             let mut graph = go::analyze(&cfg, &mut index, cache)?;
+            toolchains::go(&cfg, &mut graph, &mut index)?;
             go_link::configure(&cfg, &mut graph);
             graph
         } else {
             state::graph(&cfg)?
         };
+        graph["bzlmod"] = cfg.resolved.data.clone();
+        if !cfg.resolved.roots.is_empty() {
+            for a in graph["actions"].as_object_mut().unwrap().values_mut() {
+                if list(&a["sources"])
+                    .iter()
+                    .any(|f| bzlmod::external_path(s(f)).is_some())
+                {
+                    a["repository_roots"] = json!(cfg.resolved.roots)
+                }
+            }
+        }
         if let Some(p) = &cfg.dump {
             fs::write(p, serde_json::to_vec_pretty(&graph)?)?
         }
@@ -615,6 +734,7 @@ fn build(mut cfg: Config) -> Result<()> {
         }
         return Ok(());
     }
+    telemetry::phase("forge.execution");
     let system = index.digest(&[PathBuf::from("/var/lib/dpkg/status")], "")?;
     let mut store = Store {
         cfg: &cfg,
@@ -645,21 +765,23 @@ fn build(mut cfg: Config) -> Result<()> {
                     writeln!(pipe, "{x}\n{y}")?;
                 }
                 "start" => {
+                    telemetry::action(data, &store.actions[data], false);
                     let mut cmd = store.start(data)?;
                     let name = data.to_owned();
                     let tx = tx.clone();
                     scope.spawn(move || {
-                        let _ = tx.send((name, run(&mut cmd)));
+                        let outcome = telemetry::execute(&name, &mut cmd);
+                        let _ = tx.send((name, outcome));
                     });
                 }
                 "wait" => {
                     let (name, status) = rx.recv()?;
-                    let digest = status
-                        .and_then(|_| store.finish(&name))
-                        .unwrap_or_else(|e| {
-                            eprintln!("forge: failed {name}: {e:#}");
-                            "-".into()
-                        });
+                    let status = status.and_then(|_| store.finish(&name));
+                    telemetry::complete(&name, status.as_ref().err().map(|e| format!("{e:#}")));
+                    let digest = status.unwrap_or_else(|e| {
+                        eprintln!("forge: failed {name}: {e:#}");
+                        "-".into()
+                    });
                     writeln!(pipe, "{name}\n{digest}")?;
                 }
                 "done" => {
@@ -670,7 +792,7 @@ fn build(mut cfg: Config) -> Result<()> {
                             publish(&cache.costs, &store.costs)?;
                         }
                         if let Some(watches) = store.index.watches.take() {
-                            cache.remember(watches, &store.results, data)?;
+                            cache.remember(watches, &store.results, data, &store.actions)?;
                         }
                     }
                     println!("{}", store.results[data].display());
@@ -695,7 +817,18 @@ fn dispatch() -> Result<()> {
             )?;
             Ok(())
         }
-        _ => build(Config::parse()?),
+        _ => {
+            let cfg = Config::parse()?;
+            telemetry::start(&cfg)?;
+            let result = build(cfg);
+            if let Err(e) = telemetry::finish(&result) {
+                if result.is_ok() {
+                    return Err(e);
+                }
+                eprintln!("forge: {e:#}")
+            }
+            result
+        }
     }
 }
 fn main() {

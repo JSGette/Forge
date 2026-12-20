@@ -75,7 +75,7 @@ impl Watches {
 #[derive(Serialize, Deserialize)]
 struct Snapshot {
     watches: Watches,
-    actions: Vec<String>,
+    actions: Vec<(String, String, String)>,
     result: PathBuf,
 }
 pub struct Cache {
@@ -87,6 +87,7 @@ impl Cache {
     pub fn new(cfg: &Config) -> Self {
         let key = sha(serde_json::to_vec(&(
             &cfg.src,
+            &cfg.resolved.key,
             &cfg.tools,
             &cfg.host,
             &cfg.engine,
@@ -110,9 +111,14 @@ impl Cache {
         if !snap.watches.valid() {
             return None;
         }
-        eprintln!("Go: snapshot hit, {} actions", snap.actions.len());
+        telemetry::report(
+            "cache",
+            format_args!("Go: snapshot hit, {} actions", snap.actions.len()),
+        );
         let mut err = std::io::stderr().lock();
-        for action in snap.actions {
+        telemetry::phase("forge.snapshot");
+        for (action, label, kind) in snap.actions {
+            telemetry::action(&action, &json!({"label":label,"kind":kind}), true);
             let _ = writeln!(err, "hit {action}");
         }
         Some(snap.result)
@@ -122,8 +128,18 @@ impl Cache {
         watches: Watches,
         results: &HashMap<String, PathBuf>,
         target: &str,
+        graph: &J,
     ) -> Result<()> {
-        let mut actions: Vec<_> = results.keys().cloned().collect();
+        let mut actions: Vec<_> = results
+            .keys()
+            .map(|k| {
+                (
+                    k.clone(),
+                    s(&graph[k]["label"]).to_owned(),
+                    s(&graph[k]["kind"]).to_owned(),
+                )
+            })
+            .collect();
         actions.sort();
         state::save(
             &self.snapshot,
@@ -140,7 +156,7 @@ impl Cache {
             return None;
         }
         index.watches.as_mut()?.extend(watches);
-        eprintln!("Go: analysis hit");
+        telemetry::report("analysis", format_args!("Go: analysis hit"));
         Some(graph)
     }
     pub fn save_graph(

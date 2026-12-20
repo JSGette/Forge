@@ -9,9 +9,9 @@ use starlark::{
 };
 use std::cell::RefCell;
 const OPAQUE: &str = "dd_cc_packaged.bzl dd_collect_dependencies.bzl ebpf.bzl platform_install.bzl verify.bzl runtime_compilation.bzl cgo_godefs.bzl release_archive.bzl rust_bootstrap.bzl rule_size_test.bzl windows_llvm_alias.bzl win_res.bzl winsdk_toolchain.bzl bazel_cc_build_info.bzl bazel_java_build_info.bzl xcode_version_flag.bzl proguard.bzl";
-const NATIVE: &str = "alias filegroup genrule genquery config_setting package_group platform toolchain_type constraint_setting constraint_value toolchain test_suite environment";
+const NATIVE: &str = "forge_toolchain alias filegroup genrule genquery config_setting package_group platform toolchain_type constraint_setting constraint_value toolchain test_suite environment";
 const EDGES: &str = "src srcs deps hdrs textual_hdrs implementation_deps runtime_deps resources exports tools actual data plugins exported_plugins jars proto embed embedsrcs tool cdeps input shared_library dynamic_deps";
-const ATTR: &str = "out outs cmd main_class processor_class linkshared linkopts copts defines content is_executable crate_root strip_import_prefix import_prefix strip_prefix executable resource_strip_prefix includes local_defines dev_build importpath importmap gotags gc_linkopts gc_goopts x_defs cgo basename args main cppopts cxxopts clinkopts importpath_aliases shared_lib_name core";
+const ATTR: &str = "out outs cmd main_class processor_class linkshared linkopts copts conlyopts defines content is_executable crate_root strip_import_prefix import_prefix strip_prefix executable resource_strip_prefix includes local_defines dev_build importpath importmap gotags gc_linkopts gc_goopts x_defs cgo basename args main cppopts cxxopts clinkopts importpath_aliases shared_lib_name core toolchain toolchain_type target_settings exec_compatible_with target_compatible_with constraint_values parents constraint_setting exec_properties toolchains executables";
 pub fn label(pkg: &str, n: &str) -> String {
     let n = n
         .strip_prefix("@io_bazel//")
@@ -171,7 +171,7 @@ fn bindings(builder: &mut GlobalsBuilder) {
         eval: &mut Evaluator,
     ) -> anyhow::Result<Vec<String>> {
         let cx = context(eval);
-        let folder = cx.src.join(&cx.pkg);
+        let folder = cx.src.clone();
         let excludes = strings(&exclude.to_json_value()?)
             .iter()
             .map(|x| glob::Pattern::new(x))
@@ -196,14 +196,14 @@ fn bindings(builder: &mut GlobalsBuilder) {
                 }
                 prefix.push(part);
                 cx.glob_inputs.borrow_mut().path(&prefix)?;
-                watches.insert(prefix.strip_prefix(&cx.src)?.display().to_string());
+                watches.insert(prefix.display().to_string());
             }
             if parent.to_string_lossy().contains(['*', '?', '[']) && prefix.is_dir() {
                 for f in walkdir::WalkDir::new(prefix) {
                     let f = f?;
                     if f.file_type().is_dir() || f.file_type().is_symlink() {
                         cx.glob_inputs.borrow_mut().path(f.path())?;
-                        watches.insert(f.path().strip_prefix(&cx.src)?.display().to_string());
+                        watches.insert(f.path().display().to_string());
                     }
                 }
             }
@@ -222,7 +222,7 @@ fn bindings(builder: &mut GlobalsBuilder) {
                 let f = f?;
                 if f.is_symlink() {
                     cx.glob_inputs.borrow_mut().path(&f)?;
-                    watches.insert(f.strip_prefix(&cx.src)?.display().to_string());
+                    watches.insert(f.display().to_string());
                 }
                 if !f.is_file() {
                     continue;
@@ -289,11 +289,12 @@ fn external(sym: &str) -> String {
     }
 }
 pub struct Loader {
+    pub resolution: bzlmod::Resolution,
     pub external_dir: Option<PathBuf>,
     src: PathBuf,
     globals: Globals,
     base: FrozenModule,
-    rules: HashMap<String, Rule>,
+    pub rules: HashMap<String, Rule>,
     pub outputs: HashMap<String, String>,
     pub packages: IndexMap<String, String>,
     pub modules: IndexMap<String, FrozenModule>,
@@ -339,6 +340,7 @@ impl Loader {
             &Default::default(),
         )?;
         Ok(Self {
+            resolution: Default::default(),
             external_dir: None,
             src: src.into(),
             globals,
@@ -359,7 +361,7 @@ impl Loader {
                 return dir.join(file);
             }
         }
-        self.src.join(file)
+        self.resolution.path(&self.src, file)
     }
     fn resolve_module(&mut self, key: &str) -> Result<String> {
         let Some(dir) = &self.external_dir else {
@@ -392,7 +394,7 @@ impl Loader {
         let mut opaque: IndexMap<String, BTreeSet<String>> = IndexMap::new();
         for l in ast.loads() {
             let spec = l.module_id;
-            let k = label(p, spec);
+            let k = self.resolution.remap(p, &label(p, spec))?;
             if k.starts_with('@')
                 || OPAQUE
                     .split_whitespace()
@@ -414,13 +416,7 @@ impl Loader {
             imports.insert(spec.into(), self.modules[&k].clone());
         }
         let cx = ContextData {
-            src: if p.starts_with("gazelle++go_deps+") {
-                self.external_dir
-                    .clone()
-                    .unwrap_or_else(|| self.src.clone())
-            } else {
-                self.src.clone()
-            },
+            src: self.path(p),
             pkg: p.into(),
             path: path.into(),
             ..Default::default()
@@ -486,9 +482,7 @@ impl Loader {
         }
         Ok(module)
     }
-    pub fn visit(&mut self, key: &str) -> Result<String> {
-        let resolved = self.resolve_module(key)?;
-        let key = resolved.as_str();
+    pub fn package(&mut self, key: &str) -> Result<()> {
         let p = pkg(key);
         if !key.starts_with('@') {
             validate(key)?;
@@ -506,6 +500,13 @@ impl Loader {
                 ensure!(self.packages.contains_key(p), "no BUILD for {key}");
             }
         }
+        Ok(())
+    }
+    pub fn visit(&mut self, key: &str) -> Result<String> {
+        let resolved = self.resolve_module(key)?;
+        let key = resolved.as_str();
+        let p = pkg(key);
+        self.package(key)?;
         let k = self
             .outputs
             .get(key)
@@ -554,7 +555,7 @@ impl Loader {
                         let dep = Path::new(repo).join(pkg(x));
                         return self.visit(&format!("//{}:{}", dep.display(), name(x)));
                     }
-                    self.visit(x)
+                    self.visit(&self.resolution.remap(p, x)?)
                 })
                 .collect::<Result<Vec<_>>>()
                 .with_context(|| format!("{k}.{field}"))?;
@@ -562,7 +563,33 @@ impl Loader {
         }
         Ok(k)
     }
-    pub fn commands(&self, r: &Rule, inputs: &J, out: &str, owners: &J) -> Result<J> {
+    pub fn provider(&self, r: &Rule, paths: &J) -> Result<J> {
+        let (path, func) = r
+            .implementation
+            .as_ref()
+            .context("toolchain implementation must be a Starlark rule")?;
+        let m = self
+            .modules
+            .iter()
+            .find(|(k, _)| filename(k) == *path)
+            .context("toolchain rule module")?
+            .1;
+        let imp = m.get_any_visibility(func)?.0;
+        let run = self.base.get("toolchain_info")?;
+        Module::with_temp_heap(|module| {
+            let h = module.heap();
+            let mut ev = Evaluator::new(&module);
+            let args = [
+                h.access_owned_frozen_value(&imp),
+                h.alloc(&r.attrs),
+                h.alloc(paths),
+            ];
+            ev.eval_function(h.access_owned_frozen_value(&run), &args, &[])
+                .map_err(|e| anyhow!("{e}"))?
+                .to_json_value()
+        })
+    }
+    pub fn commands(&self, r: &Rule, inputs: &J, out: &str, owners: &J, selected: &J) -> Result<J> {
         let (path, func) = r.implementation.as_ref().unwrap();
         let m = self
             .modules
@@ -583,6 +610,14 @@ impl Loader {
                 h.alloc(out),
                 h.alloc(pkg(&r.key)),
                 h.alloc(owners),
+                h.alloc(
+                    selected["types"]
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .map(|(k, v)| (k.clone(), v["provider"].clone()))
+                        .collect::<J>(),
+                ),
             ];
             ev.eval_function(h.access_owned_frozen_value(&run), &args, &[])
                 .map_err(|e| anyhow!("{e}"))?

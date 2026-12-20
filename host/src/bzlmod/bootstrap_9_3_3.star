@@ -1,0 +1,17 @@
+# Shared dependency metadata for bootstrap versions 9.3.3 and 9.4.0.
+# https://github.com/bazelbuild/bazel/blob/9.3.3/src/MODULE.tools
+module(name = "bazel_tools")
+bazel_dep(name = "rules_license", version = "1.0.0")
+bazel_dep(name = "buildozer", version = "8.5.1")
+bazel_dep(name = "platforms", version = "1.0.0")
+bazel_dep(name = "zlib", version = "1.3.1.bcr.5")
+bazel_dep(name = "bazel_features", version = "1.42.1", repo_name = None)
+bazel_dep(name = "protobuf", version = "33.4", repo_name = "com_google_protobuf")
+bazel_dep(name = "rules_java", version = "9.1.0")
+bazel_dep(name = "rules_cc", version = "0.2.17")
+bazel_dep(name = "rules_python", version = "1.7.0")
+bazel_dep(name = "rules_shell", version = "0.6.1")
+bazel_dep(name = "apple_support", version = "2.5.2")
+bazel_dep(name = "rules_apple", version = "4.1.0", repo_name = None)
+bazel_dep(name = "rules_swift", version = "3.1.2", repo_name = None)
+bazel_dep(name = "abseil-cpp", version = "20250814.1", repo_name = None)

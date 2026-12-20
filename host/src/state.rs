@@ -67,7 +67,7 @@ impl Index {
         if self.reads > 0 || self.verify {
             publish(&self.path, &self.entries)?
         }
-        eprintln!("index: hashed {} files", self.reads);
+        telemetry::report("cache", format_args!("index: hashed {} files", self.reads));
         Ok(())
     }
     fn file(&mut self, path: &Path, indexed: &Path, meta: &fs::Metadata) -> Result<String> {
@@ -197,6 +197,7 @@ pub fn graph(cfg: &Config) -> Result<J> {
         sha(format!("{}\0{}", cfg.src.display(), cfg.target))
     ));
     let profile = json!([
+        cfg.resolved.key,
         version,
         stamp(&cfg.host.metadata()?),
         stamp(&cfg.engine.metadata()?)
@@ -204,26 +205,28 @@ pub fn graph(cfg: &Config) -> Result<J> {
     if !cfg.verify {
         let mut old = read(&file);
         if old["profile"] == profile
-            && old["watches"]
-                .as_object()
-                .is_some_and(|w| w.iter().all(|(p, rec)| unchanged(&cfg.src.join(p), rec)))
+            && old["watches"].as_object().is_some_and(|w| {
+                w.iter()
+                    .all(|(p, rec)| unchanged(&cfg.resolved.path(&cfg.src, p), rec))
+            })
             && list(&old["sources"])
                 .iter()
-                .all(|p| cfg.src.join(s(p)).is_file())
+                .all(|p| cfg.resolved.path(&cfg.src, s(p)).is_file())
         {
-            eprintln!("analysis: hit");
+            telemetry::report("analysis", format_args!("analysis: hit"));
             return Ok(old["graph"].take());
         }
     }
-    let (g, watches, sources) = analysis::analyze(&cfg.src, &cfg.target, &cfg.engine, &version)?;
+    let (g, watches, sources) =
+        analysis::analyze(&cfg.resolved, &cfg.src, &cfg.target, &cfg.engine, &version)?;
     let mut watch = json!({});
     for k in watches {
-        watch[&k] = snapshot(&cfg.src.join(&k))?
+        watch[&k] = snapshot(&cfg.resolved.path(&cfg.src, &k))?
     }
     publish(
         file,
         &json!({"profile":profile,"watches":watch,"sources":sources,"graph":g}),
     )?;
-    eprintln!("analysis: rebuilt");
+    telemetry::report("analysis", format_args!("analysis: rebuilt"));
     Ok(g)
 }

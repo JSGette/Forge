@@ -85,6 +85,7 @@ pub fn analyze(cfg: &Config, index: &mut Index, cache: &go_cache::Cache) -> Resu
         return Ok(graph);
     }
     let mut l = Loader::new(&cfg.src)?;
+    l.resolution = cfg.resolved.clone();
     l.external_dir = Some(tools.join("external"));
     let root = l.visit(&cfg.target)?;
     let binary = &l.nodes[&root];
@@ -244,10 +245,13 @@ pub fn analyze(cfg: &Config, index: &mut Index, cache: &go_cache::Cache) -> Resu
         a["tools"] = json!(tools);
         actions[id(&r.key)] = a;
     }
-    eprintln!(
-        "Go: {} targets, {} actions",
-        l.nodes.len(),
-        actions.as_object().unwrap().len()
+    telemetry::report(
+        "analysis",
+        format_args!(
+            "Go: {} targets, {} actions",
+            l.nodes.len(),
+            actions.as_object().unwrap().len()
+        ),
     );
     let graph = json!({"root":root,"actions":actions});
     ensure!(watches.valid(), "Go analysis inputs changed during loading");

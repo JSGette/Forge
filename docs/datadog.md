@@ -96,12 +96,14 @@ python3 tests/datadog.py ../datadog-agent
 python3 tests/datadog-build.py ../datadog-agent ../scratch ../agent-cache
 ```
 
+The build test checks every action against the trace, profile, logs and build events. It repeats these checks on snapshot reuse. To require [registry verification](modules.md) during the same test, append `--offline --lockfile_mode=error` to the last command after populating the registry cache.
+
 `inspect` emits the local graph before external package resolution. `build --graph` emits the resolved action order and `--dump` exports diagnostic parameters. The 3,766 actions cover 3,750 Go package compilations, six Python tool runs, two zstd compressions, one Protobuf generation, one CO-RE build, one C binary, two file copies, two shared libraries and one final link. An action can spawn multiple processes.
 
 The rules_go builder selects sources by platform and gotags. Each package produces `pkg.x` for consumers, `pkg.a` for linking and an import list. Macros and release.json supply `x_defs`. The local profile uses `/opt/datadog-agent`, the version from AgentVersion and `Commit=dev`. Forge validates inputs before publishing outputs.
 
 ## Scope
 
-This is a single-target profile. Forge has no general Bzlmod resolver or full implementation of configuration transitions, providers, packaging or rules_go test rules. Some eBPF and packaging macros are recognized by signature. The compilation and generation adapters implement the attribute forms used at the pinned revision. Host headers and libraries assume GNU/Linux. Use trusted inputs and a private cache.
+This is a single-target profile. Forge can perform [transitive Bzlmod selection](modules.md) and bind the LLVM BPF toolchain. It still uses prepared Gazelle repositories and a prepared Go SDK. Full configuration transitions, providers, packaging and rules_go test rules remain unsupported. Some eBPF and packaging macros are recognized by signature. The compilation and generation adapters implement the attribute forms used at the pinned revision. Host headers and libraries assume GNU/Linux. Use trusted inputs and a private cache.
 
 See [paired benchmark instructions](../benchmarks/README.md#comparing-go-linkers) and [Agent measurements](agent-benchmarks.md).

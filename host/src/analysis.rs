@@ -80,13 +80,16 @@ pub fn records(l: &Loader, mode: &str) -> String {
     records
 }
 pub fn analyze(
+    resolved: &bzlmod::Resolution,
     src: &Path,
     target: &str,
     rt: &Path,
     version: &str,
 ) -> Result<(J, BTreeSet<String>, Vec<String>)> {
     let mut l = Loader::new(src)?;
+    l.resolution = resolved.clone();
     let root = l.visit(target)?;
+    let bindings = toolchains::bind(&mut l)?;
     let mut owners = json!({});
     let mut targets = json!({});
     let mut sources = vec![];
@@ -141,14 +144,15 @@ pub fn analyze(
         let mut a = json!({"label":n.key,"kind":n.kind,"out":out,"deps":depmap,"inputs":inputs,"attrs":n.attrs,"externals":ext});
         if n.implementation.is_some() {
             a["commands"] = l
-                .commands(n, &inputs, &out, &owners)
+                .commands(n, &inputs, &out, &owners, &bindings[&n.key])
                 .with_context(|| n.key.clone())?;
         }
         match n.kind.as_str() {
             "genrule" => {
                 let mut loc = json!({});
                 for k in n.refs().values().flatten() {
-                    loc[k] = json!(map.files(l.outputs.get(k).unwrap_or(k)))
+                    let key = l.resolution.remap(pkg(&n.key), k)?;
+                    loc[k] = json!(map.files(l.outputs.get(&key).unwrap_or(&key)))
                 }
                 a["locations"] = loc;
             }
@@ -253,11 +257,17 @@ pub fn analyze(
             a["rust"] = rust.into()
         }
         a["tools"] = json!(tools);
+        if let Some(selected) = bindings.get(&n.key) {
+            a["toolchains"] = selected.clone();
+            srcs.extend(strings(&selected["files"]));
+            srcs.sort();
+            srcs.dedup();
+        }
         a["sources"] = json!(srcs);
         actions[id(n)] = a;
     }
     Ok((
-        json!({"root":root,"packages":l.packages,"modules":l.modules.keys().collect::<Vec<_>>(),"targets":targets,"actions":actions}),
+        json!({"root":root,"toolchains":bindings,"packages":l.packages,"modules":l.modules.keys().collect::<Vec<_>>(),"targets":targets,"actions":actions}),
         l.watches,
         sources,
     ))

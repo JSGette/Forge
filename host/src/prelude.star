@@ -31,12 +31,14 @@ def rule(implementation, attrs = {}, **kwargs):
     def register(**kw):
         values = dict(defaults)
         values.update(kw)
+        if kwargs.get("toolchains"):
+            values["toolchains"] = kwargs["toolchains"]
         forge_record(kind, values, schema, (origin, func))
     return register
 
 def select(options, **kwargs):
     for k in options:
-        if k in ["@io_bazel_rules_go//go/platform:linux", "@io_bazel_rules_go//go/platform:linux_amd64", "@io_bazel_rules_go//go/platform:amd64", "//src/conditions:linux", "//src/conditions:linux_x86_64", "@platforms//os:linux", "@platforms//cpu:x86_64", "@rules_go//go/platform:linux", "@rules_go//go/platform:linux_amd64", "@rules_go//go/platform:amd64"]:
+        if k in ["//:linux_x86_64", "@io_bazel_rules_go//go/platform:linux", "@io_bazel_rules_go//go/platform:linux_amd64", "@io_bazel_rules_go//go/platform:amd64", "//src/conditions:linux", "//src/conditions:linux_x86_64", "@platforms//os:linux", "@platforms//cpu:x86_64", "@rules_go//go/platform:linux", "@rules_go//go/platform:linux_amd64", "@rules_go//go/platform:amd64"]:
             return options[k]
     if "//conditions:default" in options:
         return options["//conditions:default"]
@@ -62,7 +64,20 @@ def make_args():
         items.extend([map_each(x) if map_each else x for x in seq])
     return struct(items = items, add = items.append, add_all = add_all)
 
-def record_commands(impl, schema, values, inputs, out, pkg, owners):
+def toolchain_info(impl, attrs, paths):
+    files = struct(**{k: file(v, "") for k, v in paths.items()})
+    result = impl(struct(attr = struct(**attrs), file = files, executable = files))
+    return result[0] if type(result) == "list" else result
+
+def _provider_field(v):
+    if type(v) == "dict":
+        return struct(**v)
+    return v
+
+def _provider(values):
+    return struct(**{k: _provider_field(v) for k, v in values.items()})
+
+def record_commands(impl, schema, values, inputs, out, pkg, owners, bindings):
     files = {}
     single = {}
     attrs = {}
@@ -74,7 +89,7 @@ def record_commands(impl, schema, values, inputs, out, pkg, owners):
         else:
             attrs[k] = values.get(k)
     commands = []
-    def run(executable, arguments, outputs, mnemonic, **kwargs):
+    def run(executable, arguments = [], outputs = [], mnemonic = "Run", **kwargs):
         argv = [path(executable)]
         for arg in arguments:
             if hasattr(arg, "items"):
@@ -82,18 +97,18 @@ def record_commands(impl, schema, values, inputs, out, pkg, owners):
             else:
                 argv.append(path(arg))
         commands.append(dict(mnemonic = mnemonic, argv = argv, outputs = [path(p) for p in outputs]))
-    def run_shell(command, outputs, env, mnemonic, **kwargs):
+    def run_shell(command, outputs, env = {}, mnemonic = "RunShell", **kwargs):
         commands.append(dict(mnemonic = mnemonic, shell = command, env = env, outputs = [path(p) for p in outputs]))
     def write(output, content):
         commands.append(dict(mnemonic = "Write", text = content, outputs = [path(output)]))
     def declare_file(name):
         return file(out.rsplit("/", 1)[0] + "/" + name, pkg)
     actions = struct(run = run, run_shell = run_shell, write = write, args = make_args, declare_file = declare_file)
-    impl(struct(actions = actions, files = struct(**files), file = struct(**single), executable = struct(**single), attr = struct(**attrs), outputs = struct(out = file(out, pkg))))
+    impl(struct(toolchains = {k: _provider(v) for k, v in bindings.items()}, actions = actions, files = struct(**files), file = struct(**single), executable = struct(**single), attr = struct(**attrs), outputs = struct(out = file(out, pkg))))
     if not any([out in cmd["outputs"] for cmd in commands]):
         fail("missing declared output " + out)
     return commands
-platform_common = struct()
+platform_common = struct(ToolchainInfo = struct)
 
 def provider(doc = None, **kwargs):
     def make(**values):

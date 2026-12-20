@@ -10,10 +10,14 @@ Forge is an experimental local build system for Linux x86-64. It reads the origi
 | [Datadog Agent at c5aebd27aec2](https://github.com/DataDog/datadog-agent/tree/c5aebd27aec2f3175bfa467ec20d1110291465c5) | Builds `//cmd/agent:agent` and its runtime libraries from 3,766 actions after tool preparation. Verified `agent version`, `--help`, ELF dependencies and an edit that changes the running program. |
 | Local builds | Target-driven package loading, dependency ordering, cycle detection, parallel execution, content-based reuse, corruption checks and atomic publication. |
 | Incremental builds | Reuses unchanged Go packages and skips unchanged builds. Small Java edits can reuse class files and compressed ZIP blocks. Tests cover implementation edits and changes to exposed constants. |
+| [Modules](docs/modules.md) | Resolves versions from registries and overrides. Offline checks matched all registry version pins in the two upstream lockfiles, 88 for Bazel and 70 for Agent. |
+| [Telemetry](docs/telemetry.md) | Correlates OTLP traces and logs, a Chrome timeline and build events. Tests decode the binary BEP file and a local BES gRPC stream with upstream protobuf schemas. |
 | Diagnostics | `inspect` emits reachable local targets. `--graph` lists actions. `--dump FILE` records the graph and action inputs. `--verify` repeats analysis and hashing. |
 
 ## What works with limitations
 
+- **Bzlmod and toolchains.** Native projects support repository mappings, a subset of Starlark extensions and toolchain providers, and platform constraints. The two large profiles use prepared repositories. Pass `--lockfile_mode=error` to require transitive registry checks during their builds. The Agent profile checks the Go SDK registration and resolves the eBPF toolchain. [Scope and examples](docs/modules.md).
+- **Telemetry.** Export happens when the command ends. The profile measures elapsed spans. BES sends the build tool stream with a subset of Bazel events.
 - **Starlark and rules.** Forge implements the subset of macros, attributes, `select` branches, providers and `ctx.actions` signatures exercised by the two profiles. Some unrelated rules only register names. External labels can be leaves in `inspect`. An unsupported configuration can produce an incorrect graph.
 - **Bazel bootstrap.** The Java adapter groups libraries into a shared compilation and uses pinned dependencies. This reduces compiler launches and weakens strict dependency checks. ABI changes and unsupported edits fall back to full Java compilation. Incremental packaging requires a compatible ZIP32 layout.
 - **Go bootstrap.** The source-only path uses Bazelisk once to prepare external repositories and tools. Keep its output base. Forge can then build Agent offline. The profile covers one local Linux configuration. The binary needs its adjacent `lib/` directory. The daemon and integrations have not been tested.
@@ -22,7 +26,7 @@ Forge is an experimental local build system for Linux x86-64. It reads the origi
 
 ## What is unsupported
 
-- General Bazel compatibility, arbitrary workspaces, full Bzlmod resolution, configuration transitions, aspects, visibility enforcement and general toolchain resolution.
+- General Bazel compatibility, arbitrary workspaces, arbitrary repository commands, Bazel lockfile updates, full extension replay, configuration transitions, aspects, visibility enforcement and execution groups.
 - A general `bazel test` or `bazel query` replacement, building Bazel's entire test suite, or producing Datadog release packages and installing a service.
 - macOS, Windows, cross-compilation, remote execution, shared remote caches, automatic cache eviction and sandboxing.
 
@@ -62,6 +66,18 @@ result=$(./forge build //cmd/agent:agent --src ../datadog-agent \
 "$result/agent" --help
 ```
 
+## Inspect modules and trace a build
+
+```bash
+./forge mod graph --src ../datadog-agent > modules.json
+./forge toolchains --src ../datadog-agent
+./forge build //cmd/agent:agent --src ../datadog-agent --cache ../agent-cache \
+    --trace trace.json --profile profile.json --log-json logs.jsonl \
+    --build_event_json_file events.jsonl
+```
+
+See [module resolution and toolchain selection](docs/modules.md) for registry caches, overrides and native rules. See [telemetry](docs/telemetry.md) for OTLP/HTTP, BES, trace context and output formats.
+
 ## Develop and test
 
 ```bash
@@ -73,6 +89,9 @@ result=$(./forge build //cmd/agent:agent --src ../datadog-agent \
 ./tests/incremental.sh
 ./tests/host.sh
 ./tests/rust-host.sh
+python3 tests/bzlmod.py
+python3 tests/extensions.py
+python3 tests/telemetry.py
 ./tests/master.sh
 ```
 
