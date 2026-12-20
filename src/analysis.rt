@@ -1,0 +1,136 @@
+// Convert the configured rule graph into compilation units. Library, alias
+// and filegroup nodes forward their inputs. Executable and generated artifacts
+// stop the traversal, becoming edges in the action graph.
+use super::{fail, receive};
+
+struct Target {
+    label: String,
+    material: bool,
+    deps: Vec<usize>,
+    state: usize,
+    mark: usize,
+}
+
+fn visit(nodes: &mut [Target], i: usize, order: &mut Vec<usize>) {
+    if nodes[i].state == 2 { return; }
+    if nodes[i].state == 1 { fail("cycle through", &nodes[i].label); }
+    nodes[i].state = 1;
+    for k in 0..nodes[i].deps.len() {
+        let j = nodes[i].deps[k];
+        if j >= nodes.len() { fail("invalid dependency in", &nodes[i].label); }
+        visit(nodes, j, order);
+    }
+    nodes[i].state = 2;
+    if nodes[i].material { order.push(i); }
+}
+
+fn gather(nodes: &mut [Target], root: usize, i: usize, members: &mut String, deps: &mut String) {
+    if nodes[i].mark == root + 1 { return; }
+    nodes[i].mark = root + 1;
+    if root != i && nodes[i].material {
+        deps.push_str(&format!(" {i}"));
+        return;
+    }
+    for k in 0..nodes[i].deps.len() {
+        let j = nodes[i].deps[k];
+        gather(nodes, root, j, members, deps);
+    }
+    members.push_str(&format!(" {i}"));
+}
+
+pub fn analyze(inspect: bool, go: bool) {
+    let mut nodes = Vec::new();
+    loop {
+        let line = receive();
+        if line == "." { break; }
+        let mut words = line.split_whitespace();
+        let label = words.next().unwrap().to_string();
+        let kind = words.next().unwrap();
+        let material = if inspect { true } else if go {
+            match kind {
+                "go_binary" | "go_library" | "go_proto_library" | "run_binary" |
+                "custom" | "copy_file" | "ebpf_prog" | "cc_binary" | "cc_shared_library" => true,
+                "alias" | "source" | "external" | "filegroup" | "pkg_files" |
+                "pkg_filegroup" | "py_binary" | "py_library" | "proto_library" |
+                "cc_library" | "cc_import" | "dd_cc_packaged" => false,
+                _ => fail("unsupported Go dependency", kind)
+            }
+        } else { match kind {
+            "alias" | "source" | "filegroup" | "external" | "sh_binary" |
+            "go_library" | "pkg_filegroup" | "pkg_files" | "py_binary" | "py_library" | "proto_library" | "java_library" |
+            "java_grpc_library" | "java_proto_library" | "java_import" |
+            "proguard_jar" | "cc_library" | "cc_grpc_library" | "cc_proto_library" |
+            "rust_library" | "rust_proto_library" => false,
+            "go_binary" | "custom" | "genrule" | "pkg_tar" | "copy_file" | "write_file" |
+            "cc_binary" | "java_binary" | "java_plugin" | "rust_shared_library" => true,
+            _ => fail("unsupported rule", kind)
+        } };
+        let mut deps = Vec::new();
+        for dep in words { deps.push(dep.parse::<usize>().unwrap()); }
+        nodes.push(Target { label, material, deps, state: 0, mark: 0 });
+    }
+    if nodes.is_empty() || !nodes[0].material { fail("expected a buildable target", ""); }
+    let mut order = Vec::new();
+    visit(&mut nodes, 0, &mut order);
+    if inspect {
+        for id in order { println!("{id}"); }
+        return;
+    }
+    for root in order {
+        let mut members = String::new();
+        let mut deps = String::new();
+        gather(&mut nodes, root, root, &mut members, &mut deps);
+        println!("{root}{deps} |{members}");
+    }
+}
+
+// A cold Java target is compiled as a single unit. On an edit expand changed
+// sources to their whole declared libraries, including shared sources, until
+// the set is closed. Large changes go directly to the batch compiler.
+pub fn java() {
+    let count = receive().parse::<usize>().unwrap();
+    let mut dirty = Vec::new();
+    for _i in 0..count { dirty.push(false); }
+    for id in receive().split_whitespace() {
+        dirty[id.parse::<usize>().unwrap()] = true;
+    }
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut known = Vec::new();
+    for _i in 0..count { known.push(false); }
+    loop {
+        let line = receive();
+        if line == "." { break; }
+        let mut group = Vec::new();
+        for word in line.split_whitespace() {
+            let i = word.parse::<usize>().unwrap();
+            known[i] = true;
+            group.push(i);
+        }
+        groups.push(group);
+    }
+    loop {
+        let mut changed = false;
+        for group in &groups {
+            let mut active = false;
+            for &i in group { if dirty[i] { active = true; } }
+            if active {
+                for &i in group {
+                    if !dirty[i] { dirty[i] = true; changed = true; }
+                }
+            }
+        }
+        if !changed { break; }
+    }
+    let mut size = 0usize;
+    for i in 0..count {
+        if dirty[i] {
+            if !known[i] { println!("batch"); return; }
+            size += 1;
+        }
+    }
+    if size == 0 || size > 64 || (count > 8 && size * 3 > count) {
+        println!("batch");
+        return;
+    }
+    for i in 0..count { if dirty[i] { println!("{i}"); } }
+}

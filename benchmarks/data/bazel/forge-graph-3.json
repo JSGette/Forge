@@ -1,0 +1,14 @@
+{
+  "name": "forge-graph-3",
+  "command": [
+    "./fg",
+    "//src:bazel",
+    "--graph"
+  ],
+  "exit": 0,
+  "seconds": 2.1681,
+  "peak_rss_MiB": 28.49,
+  "peak_pss_MiB": 26.18,
+  "samples": 22,
+  "period": 0.1
+}

@@ -1,0 +1,14 @@
+{
+  "name": "warm-3",
+  "command": [
+    "../../forge/forge",
+    "build",
+    "//src:bazel"
+  ],
+  "exit": 0,
+  "seconds": 0.2086,
+  "peak_rss_MiB": 43.16,
+  "peak_pss_MiB": 42.44,
+  "samples": 21,
+  "period": 0.01
+}

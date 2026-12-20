@@ -1,0 +1,32 @@
+#!/bin/bash
+# Called from the isolated comparison directory after a full build and a comment.
+set -euo pipefail
+file=tree/src/main/java/com/google/devtools/build/lib/bazel/Bazel.java
+git -C tree diff --exit-code HEAD -- "${file#tree/}"
+cp "$file" before-body
+trap 'cp before-body "$file"' EXIT
+case "$1" in
+    bazel) command=(./bz build //src:bazel); monitor=(--root root) ;;
+    forge) command=(./fg //src:bazel --cache isolated); monitor=() ;;
+    *) exit 2 ;;
+esac
+"${command[@]}" >"$1-body-prime.log" 2>&1
+python3 measure.py "${monitor[@]}" --period .02 "$1-body-warm" "${command[@]}"
+for i in 1 2 3; do
+    marker="forge body probe"
+    if [[ $i != 1 ]]; then marker+=" number $i"; fi
+    cp before-body "$file"
+    sed -i '/public static void main(String\[\] args) {/a\    System.err.println("'"$marker"'");' "$file"
+    name="$1-body-$i"
+    python3 measure.py "${monitor[@]}" --period .05 "$name" "${command[@]}"
+    if [[ $1 == bazel ]]; then
+        binary=tree/bazel-bin/src/bazel
+    else
+        binary="$(tail -1 "$name.log")/bazel"
+    fi
+    "$binary" --batch --ignore_all_rc_files --output_user_root="$PWD/$1-body-runtime" version >"$name-check.log" 2>&1
+    grep -Fx "$marker" "$name-check.log"
+done
+cp before-body "$file"
+"${command[@]}" >"$1-body-restore.log" 2>&1
+git -C tree diff --exit-code HEAD -- "${file#tree/}"

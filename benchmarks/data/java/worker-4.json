@@ -1,0 +1,13 @@
+{
+  "name": "worker-4",
+  "command": [
+    "./run",
+    "--worker"
+  ],
+  "exit": 0,
+  "seconds": 0.7266,
+  "peak_rss_MiB": 404.44,
+  "peak_pss_MiB": 397.85,
+  "samples": 37,
+  "period": 0.02
+}

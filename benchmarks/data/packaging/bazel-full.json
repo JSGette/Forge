@@ -1,0 +1,14 @@
+{
+  "name": "bazel-full",
+  "command": [
+    "./bz",
+    "build",
+    "//src:bazel"
+  ],
+  "exit": 0,
+  "seconds": 763.5182,
+  "peak_rss_MiB": 5047.45,
+  "peak_pss_MiB": 4984.2,
+  "samples": 7558,
+  "period": 0.1
+}

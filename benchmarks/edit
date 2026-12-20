@@ -1,0 +1,11 @@
+#!/bin/bash
+set -euo pipefail
+file=tree/src/main/java/com/google/devtools/build/lib/bazel/Bazel.java
+git -C tree diff --exit-code HEAD -- "${file#tree/}"
+cp "$file" Bazel.java.original
+trap 'cp Bazel.java.original "$file"' EXIT
+printf '\n// Benchmark: invalidate this source without changing the class.\n' >>"$file"
+case "$1" in
+    bazel) python3 measure.py --root root bazel-edit ./bz build //src:bazel ;;
+    forge) python3 measure.py forge-edit ./fg //src:bazel --cache isolated ;;
+esac

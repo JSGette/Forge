@@ -1,0 +1,239 @@
+{
+  "before": {
+    "warm": {
+      "wall": {
+        "min": 1.3351836240035482,
+        "median": 1.6456558885001868,
+        "max": 1.8247845829973812,
+        "n": 10
+      },
+      "cpu": {
+        "min": 1.3231040000000003,
+        "median": 1.6240655,
+        "max": 1.8065420000000003,
+        "n": 10
+      },
+      "actions": {
+        "min": 0,
+        "median": 0.0,
+        "max": 0,
+        "n": 10
+      }
+    },
+    "edit": {
+      "wall": {
+        "min": 12.741804477002006,
+        "median": 14.077581702993484,
+        "max": 15.887338102002104,
+        "n": 3
+      },
+      "cpu": {
+        "min": 14.455438999999998,
+        "median": 16.123685,
+        "max": 17.973667000000003,
+        "n": 3
+      },
+      "actions": {
+        "min": 4,
+        "median": 4,
+        "max": 4,
+        "n": 3
+      },
+      "link": {
+        "min": 10.849,
+        "median": 11.691,
+        "max": 13.45,
+        "n": 3
+      }
+    },
+    "warm_rss_MiB": {
+      "min": 189.15234375,
+      "median": 189.16015625,
+      "max": 189.24609375,
+      "n": 5
+    },
+    "interleaved_wall": {
+      "min": 1.297310481997556,
+      "median": 1.5081798369938042,
+      "max": 1.8802763240018976,
+      "n": 5
+    },
+    "paired": {
+      "wall": {
+        "min": 14.095459083000605,
+        "median": 16.862861388501187,
+        "max": 19.091636353994545,
+        "n": 4
+      },
+      "cpu": {
+        "min": 16.126871,
+        "median": 19.4633745,
+        "max": 21.858410000000006,
+        "n": 4
+      },
+      "actions": {
+        "min": 4,
+        "median": 4.0,
+        "max": 4,
+        "n": 4
+      },
+      "link": {
+        "min": 12.01,
+        "median": 14.284500000000001,
+        "max": 16.119,
+        "n": 4
+      }
+    }
+  },
+  "after": {
+    "warm": {
+      "wall": {
+        "min": 0.2493920060005621,
+        "median": 0.2731199954978365,
+        "max": 0.7809214450026047,
+        "n": 10
+      },
+      "cpu": {
+        "min": 0.24921800000024064,
+        "median": 0.2725490000000832,
+        "max": 0.7679849999999817,
+        "n": 10
+      },
+      "actions": {
+        "min": 0,
+        "median": 0.0,
+        "max": 0,
+        "n": 10
+      }
+    },
+    "edit": {
+      "wall": {
+        "min": 15.608522057998925,
+        "median": 16.412460544997884,
+        "max": 19.396259009998175,
+        "n": 3
+      },
+      "cpu": {
+        "min": 18.33645700000011,
+        "median": 18.827174999999954,
+        "max": 22.27181300000001,
+        "n": 3
+      },
+      "actions": {
+        "min": 3,
+        "median": 3,
+        "max": 3,
+        "n": 3
+      },
+      "link": {
+        "min": 13.722,
+        "median": 14.181,
+        "max": 17.367,
+        "n": 3
+      }
+    },
+    "warm_rss_MiB": {
+      "min": 38.35546875,
+      "median": 38.41796875,
+      "max": 38.56640625,
+      "n": 5
+    },
+    "interleaved_wall": {
+      "min": 0.2429960560039035,
+      "median": 0.2851346850002301,
+      "max": 0.34494481200090377,
+      "n": 5
+    },
+    "paired": {
+      "wall": {
+        "min": 12.823702075998881,
+        "median": 14.796071834000031,
+        "max": 15.081501843997103,
+        "n": 4
+      },
+      "cpu": {
+        "min": 14.536019999999986,
+        "median": 16.730410999999997,
+        "max": 17.002560000000006,
+        "n": 4
+      },
+      "actions": {
+        "min": 3,
+        "median": 3.0,
+        "max": 3,
+        "n": 4
+      },
+      "link": {
+        "min": 11.113,
+        "median": 13.186,
+        "max": 13.351,
+        "n": 4
+      }
+    },
+    "fast_link": {
+      "wall": {
+        "min": 8.567048375000013,
+        "median": 9.009128038000199,
+        "max": 9.651411519000249,
+        "n": 3
+      },
+      "cpu": {
+        "min": 9.444659999999999,
+        "median": 10.358807999999996,
+        "max": 10.786331,
+        "n": 3
+      },
+      "actions": {
+        "min": 3,
+        "median": 3,
+        "max": 3,
+        "n": 3
+      },
+      "link": {
+        "min": 6.855,
+        "median": 7.538,
+        "max": 7.788,
+        "n": 3
+      }
+    },
+    "cold": {
+      "wall": 331.5367323590035,
+      "cpu": 1246.239992,
+      "actions": 3766,
+      "hits": 0,
+      "link": 14.239,
+      "version": "Agent 7.88.0-localbuild - Commit: dev - Serialization version: v5.0.218 - Go version: go1.27.5",
+      "path": "/example/scratch/dd/opt/after-cache/ad93070ba5fcce3c57cba48c5204e157f6eb5190fa6b24a4da6d045c67a6f656/out"
+    }
+  },
+  "artifacts": {
+    "cold": {
+      "binary_bytes": 176597496,
+      "debug_info": true,
+      "sha256": "a9320cf1c5c47c81d4ef4efc4c6808f61c24f66d50dbbdaf75b1fae5e77c1d94"
+    },
+    "fastprime": {
+      "binary_bytes": 145777848,
+      "debug_info": false,
+      "sha256": "6568d068a5d04b9146e5b9215eb125026735b95fde3af07a0e067697861bf5ed"
+    }
+  },
+  "replay": [
+    {
+      "mode": "build",
+      "jobs": 4,
+      "simulated_seconds": 326.386,
+      "actions": 3766,
+      "longest_action": "//gazelle++go_deps+com_github_datadog_datadog_api_client_go_v2/api/datadogV2:datadogV2",
+      "longest_start_seconds": 60.721
+    },
+    {
+      "mode": "timed",
+      "jobs": 4,
+      "simulated_seconds": 322.502,
+      "actions": 3766,
+      "longest_action": "//gazelle++go_deps+com_github_datadog_datadog_api_client_go_v2/api/datadogV2:datadogV2",
+      "longest_start_seconds": 29.987
+    }
+  ]
+}

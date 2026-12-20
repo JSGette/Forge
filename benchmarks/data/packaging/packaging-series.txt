@@ -1,0 +1,1 @@
+Bazel full, warm and comment samples reused from the earlier series. All method edits and Forge measurements are new. Per-run summaries retain their original names.

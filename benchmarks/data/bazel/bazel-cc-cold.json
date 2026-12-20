@@ -1,0 +1,14 @@
+{
+  "name": "bazel-cc-cold",
+  "command": [
+    "./small",
+    "build",
+    "//src/tools/simple_catter:simple_catter"
+  ],
+  "exit": 0,
+  "seconds": 6.8761,
+  "peak_rss_MiB": 474.87,
+  "peak_pss_MiB": 468.68,
+  "samples": 298,
+  "period": 0.02
+}

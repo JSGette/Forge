@@ -1,0 +1,2 @@
+load(":tags.bzl", "TAGS")
+filegroup(name = "top", srcs = [], tags = list(TAGS))

@@ -9,3 +9,8 @@ host/target/
 
 llvm/
 .lld.*/
+/graph.json
+/agent-actions.json
+/local-targets.json
+/actions.json
+/cold.log

@@ -1,0 +1,15 @@
+{
+  "name": "forge-edit",
+  "command": [
+    "./fg",
+    "//src:bazel",
+    "--cache",
+    "isolated"
+  ],
+  "exit": 0,
+  "seconds": 66.7394,
+  "peak_rss_MiB": 3461.81,
+  "peak_pss_MiB": 3455.2,
+  "samples": 665,
+  "period": 0.1
+}

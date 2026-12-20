@@ -1,0 +1,12 @@
+{
+  "name": "body-2",
+  "command": [
+    "./run"
+  ],
+  "exit": 0,
+  "seconds": 4.5138,
+  "peak_rss_MiB": 305.64,
+  "peak_pss_MiB": 299.03,
+  "samples": 90,
+  "period": 0.05
+}

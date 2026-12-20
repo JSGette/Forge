@@ -1,0 +1,68 @@
+[
+  {
+    "iteration": 0,
+    "wall_s": 6.7741,
+    "cpu_s": 6.1889,
+    "version": "Agent 7.88.0-localbuild - Commit: dev - Serialization version: v5.0.218 - Go version: go1.27.5"
+  },
+  {
+    "iteration": 1,
+    "wall_s": 1.8639,
+    "cpu_s": 1.8453,
+    "version": "Agent 7.88.0-localbuild - Commit: dev - Serialization version: v5.0.218 - Go version: go1.27.5"
+  },
+  {
+    "iteration": 2,
+    "wall_s": 2.1433,
+    "cpu_s": 2.1178,
+    "version": "Agent 7.88.0-localbuild - Commit: dev - Serialization version: v5.0.218 - Go version: go1.27.5"
+  },
+  {
+    "iteration": 3,
+    "wall_s": 1.7931,
+    "cpu_s": 1.7787,
+    "version": "Agent 7.88.0-localbuild - Commit: dev - Serialization version: v5.0.218 - Go version: go1.27.5"
+  },
+  {
+    "iteration": 4,
+    "wall_s": 1.7136,
+    "cpu_s": 1.6921,
+    "version": "Agent 7.88.0-localbuild - Commit: dev - Serialization version: v5.0.218 - Go version: go1.27.5"
+  },
+  {
+    "iteration": 5,
+    "wall_s": 1.3552,
+    "cpu_s": 1.3433,
+    "version": "Agent 7.88.0-localbuild - Commit: dev - Serialization version: v5.0.218 - Go version: go1.27.5"
+  },
+  {
+    "iteration": 6,
+    "wall_s": 1.2603,
+    "cpu_s": 1.25,
+    "version": "Agent 7.88.0-localbuild - Commit: dev - Serialization version: v5.0.218 - Go version: go1.27.5"
+  },
+  {
+    "iteration": 7,
+    "wall_s": 1.783,
+    "cpu_s": 1.7686,
+    "version": "Agent 7.88.0-localbuild - Commit: dev - Serialization version: v5.0.218 - Go version: go1.27.5"
+  },
+  {
+    "iteration": 8,
+    "wall_s": 1.5566,
+    "cpu_s": 1.5431,
+    "version": "Agent 7.88.0-localbuild - Commit: dev - Serialization version: v5.0.218 - Go version: go1.27.5"
+  },
+  {
+    "iteration": 9,
+    "wall_s": 1.325,
+    "cpu_s": 1.3118,
+    "version": "Agent 7.88.0-localbuild - Commit: dev - Serialization version: v5.0.218 - Go version: go1.27.5"
+  },
+  {
+    "iteration": 10,
+    "wall_s": 1.3305,
+    "cpu_s": 1.3156,
+    "version": "Agent 7.88.0-localbuild - Commit: dev - Serialization version: v5.0.218 - Go version: go1.27.5"
+  }
+]

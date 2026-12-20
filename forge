@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if [ ! -x "$root/forge-host" ]; then
+    echo "forge: run ./setup.sh or ./build-host.sh first" >&2
+    exit 1
+fi
+exec "$root/forge-host" "$@"

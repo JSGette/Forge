@@ -1,0 +1,42 @@
+diff --git a/tasks/build_tags.bzl b/tasks/build_tags.bzl
+index 3a0592fb..55bcb111 100644
+--- a/tasks/build_tags.bzl
++++ b/tasks/build_tags.bzl
+@@ -129,8 +129,7 @@ AGENT_TAGS = set([
+ AGENT_RECORDER_TAGS = AGENT_TAGS.union(set(["anomalydetection_recorder"]))
+ 
+ # AGENT_HEROKU_TAGS lists the tags for Heroku agent build
+-AGENT_HEROKU_TAGS = AGENT_TAGS.difference(
+-    set([
++AGENT_HEROKU_TAGS = (AGENT_TAGS - set([
+         "containerd",
+         "cri",
+         "crio",
+@@ -145,8 +144,7 @@ AGENT_HEROKU_TAGS = AGENT_TAGS.difference(
+         "systemd",
+         "trivy",
+         "cel",
+-    ]),
+-).union(
++    ])).union(
+     set([
+         "bundle_installer",
+     ]),
+@@ -247,15 +245,13 @@ TRACE_AGENT_TAGS = set([
+ ])
+ 
+ # TRACE_AGENT_HEROKU_TAGS lists the tags necessary to build the trace-agent for Heroku
+-TRACE_AGENT_HEROKU_TAGS = TRACE_AGENT_TAGS.difference(
+-    set([
++TRACE_AGENT_HEROKU_TAGS = (TRACE_AGENT_TAGS - set([
+         "containerd",
+         "docker",
+         "kubeapiserver",
+         "kubelet",
+         "podman",
+-    ]),
+-)
++    ]))
+ 
+ CWS_INSTRUMENTATION_TAGS = set(["netgo", "osusergo"])
+ 

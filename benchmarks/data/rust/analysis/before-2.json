@@ -1,0 +1,24 @@
+{
+  "name": "before-2",
+  "command": [
+    "/example/scratch/rs/previous/forge",
+    "build",
+    "//src:bazel",
+    "--graph",
+    "--verify",
+    "--cache",
+    "/example/scratch/rs/analysis/before-cache",
+    "--tools",
+    "/example/scratch",
+    "--src",
+    "/example/scratch/bazel",
+    "--dump",
+    "/example/scratch/rs/analysis/before-graph.json"
+  ],
+  "exit": 0,
+  "seconds": 2.7402,
+  "peak_rss_MiB": 40.2,
+  "peak_pss_MiB": 37.91,
+  "samples": 263,
+  "period": 0.01
+}

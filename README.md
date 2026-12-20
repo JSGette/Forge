@@ -1,0 +1,87 @@
+# Forge
+
+Forge is an experimental local build system for Linux x86-64. It reads the original BUILD files for two pinned projects, builds an action graph and runs compilers and generators. [Rattle](src/main.rt) groups and schedules work. The [Rust host](host/src/main.rs) evaluates Starlark, manages the cache and implements the language adapters.
+
+## What works
+
+| Target or feature | Verified behavior |
+| --- | --- |
+| [Bazel upstream at 1d29529090d6](https://github.com/bazelbuild/bazel/tree/1d29529090d6bd00f701a6b752df43e5868f3a63) | Builds `//src:bazel` from BUILD files without an installed Bazel, Bazelisk, `aquery` export or `compile.sh`. The resulting Bazel passed batch and server smoke tests. |
+| [Datadog Agent at c5aebd27aec2](https://github.com/DataDog/datadog-agent/tree/c5aebd27aec2f3175bfa467ec20d1110291465c5) | Builds `//cmd/agent:agent` and its runtime libraries from 3,766 actions after tool preparation. Verified `agent version`, `--help`, ELF dependencies and an edit that changes the running program. |
+| Local builds | Target-driven package loading, dependency ordering, cycle detection, parallel execution, content-based reuse, corruption checks and atomic publication. |
+| Incremental builds | Reuses unchanged Go packages and skips unchanged builds. Small Java edits can reuse class files and compressed ZIP blocks. Tests cover implementation edits and changes to exposed constants. |
+| Diagnostics | `inspect` emits reachable local targets. `--graph` lists actions. `--dump FILE` records the graph and action inputs. `--verify` repeats analysis and hashing. |
+
+## What works with limitations
+
+- **Starlark and rules.** Forge implements the subset of macros, attributes, `select` branches, providers and `ctx.actions` signatures exercised by the two profiles. Some unrelated rules only register names. External labels can be leaves in `inspect`. An unsupported configuration can produce an incorrect graph.
+- **Bazel bootstrap.** The Java adapter groups libraries into a shared compilation and uses pinned dependencies. This reduces compiler launches and weakens strict dependency checks. ABI changes and unsupported edits fall back to full Java compilation. Incremental packaging requires a compatible ZIP32 layout.
+- **Go bootstrap.** The source-only path uses Bazelisk once to prepare external repositories and tools. Keep its output base. Forge can then build Agent offline. The profile covers one local Linux configuration. The binary needs its adjacent `lib/` directory. The daemon and integrations have not been tested.
+- **Linking.** GCC uses the system linker by default when the optional LLD kit is absent. `./install-lld.sh` enables local LLD detection. `--fast-link` drops Go DWARF data and limits debugging.
+- **Reproducibility.** The measurements apply to the pinned commits and the tested toolchains. Separate environments have produced different native library bytes. Other upstream revisions need validation.
+
+## What is unsupported
+
+- General Bazel compatibility, arbitrary workspaces, full Bzlmod resolution, configuration transitions, aspects, visibility enforcement and general toolchain resolution.
+- A general `bazel test` or `bazel query` replacement, building Bazel's entire test suite, or producing Datadog release packages and installing a service.
+- macOS, Windows, cross-compilation, remote execution, shared remote caches, automatic cache eviction and sandboxing.
+
+**Use a trusted checkout and a private cache.** Build actions run with your permissions and can read the filesystem and access the network. The pinned [community Rattle compiler](https://github.com/dvelkow/rattle-prebuilt/tree/5617600602efc855e43d0bbc60d62620fadb9f15) uses `--unproved`. Formal proofs are disabled.
+
+## Build Bazel from source
+
+The tested machine ran Debian 13 on x86-64 with AVX2, 4 CPUs and 16 GiB RAM. Allow at least 12 GiB free for setup and the Bazel build. Choose a dedicated parent directory without spaces or commas. Setup creates a sibling `scratch/` directory. Use the lowercase checkout name below for the benchmark scripts.
+
+Install Bash, Git, curl, Python 3.11+, GCC and G++ with C++20 support, make, GNU coreutils, findutils, tar, gzip, xz, unzip, zip, patch, dpkg-deb, and the zlib and OpenSSL development headers.
+
+```bash
+git clone https://github.com/JSGette/Forge.git forge
+cd forge
+./setup.sh
+./forge build //src:bazel --graph
+result=$(./forge build //src:bazel --dump graph.json)
+"$result/bazel" --version
+./tests/smoke.sh "$result/bazel"
+./tests/daemon.sh "$result/bazel"
+```
+
+[Setup](setup.sh) fetches the [pinned checkout](revision), verifies tool archives, builds the Rattle engine and compiles the Rust host. Cargo uses crates.io and the [lockfile](host/Cargo.lock). After setup, Forge can build locally. The first invocation of the resulting Bazel may contact the module registry. Python is used by upstream generators, tests and measurements. The Starlark loader runs in Rust.
+
+With no target, Forge builds `//src:bazel`. The result directory goes to stdout and progress goes to stderr. Use `--src` to override `../scratch/bazel`, `--cache` with a fresh directory for a full rebuild and `-j N` to limit parallel actions (default 3). Compilers may use additional threads.
+
+The [upstream rule](https://github.com/bazelbuild/bazel/blob/1d29529090d6bd00f701a6b752df43e5868f3a63/src/BUILD#L323-L342) declares `bazel` as an output of `bazel-bin`. The JSON root is therefore `//src:bazel-bin`. The `targets` section records attribute dependencies and `actions` lists grouped actions, inputs and custom commands. Forge never needs this export as build input. See the [compact action graph](docs/graph.txt).
+
+## Build Datadog Agent
+
+Follow the [Agent guide](docs/datadog.md) for checkout, tool preparation and linker options. Once prepared, run these commands from the Forge checkout.
+
+```bash
+result=$(./forge build //cmd/agent:agent --src ../datadog-agent \
+    --tools ../scratch --cache ../agent-cache -j4)
+"$result/agent" version
+"$result/agent" --help
+```
+
+## Develop and test
+
+```bash
+../scratch/rtc/bin/rattlec src/main.rt -o engine
+./build-host.sh
+./tests/engine.sh
+./tests/frontend.sh
+./tests/index.sh
+./tests/incremental.sh
+./tests/host.sh
+./tests/rust-host.sh
+./tests/master.sh
+```
+
+The master test changes the JDK selection in a copy of `src/BUILD` and checks both the dependency edge and the packaged JVM. It uses the regular cache. Exercise the low-level scheduler separately with `./forge --plan example/Build --src example upper`. Plan mode accepts its own target names.
+
+For small Java edits use `./forge build //src:bazel --worker`. The JVM starts on demand and exits after 120 idle seconds. Stop it early with `./forge --stop-worker` using the same cache. Without the flag the compiler exits after each command. `--verify` still reuses matching action results.
+
+## Results and design
+
+- [Benchmark guide and datasets](benchmarks/README.md) · [Agent vs Bazel](docs/agent-benchmarks.md) · [Forge vs Zabel](docs/zabel.md)
+- [Architecture and design decisions](docs/architecture.md) · [Rust migration](docs/rust.md) · [Initial verification](docs/verification.md)
+- [Java recompilation](docs/incremental.md) · [Incremental packaging](docs/packaging.md) · [Go and cgo implementation](docs/datadog.md)

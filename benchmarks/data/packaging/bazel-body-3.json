@@ -1,0 +1,14 @@
+{
+  "name": "bazel-body-3",
+  "command": [
+    "./bz",
+    "build",
+    "//src:bazel"
+  ],
+  "exit": 0,
+  "seconds": 13.0746,
+  "peak_rss_MiB": 2706.62,
+  "peak_pss_MiB": 2680.94,
+  "samples": 261,
+  "period": 0.05
+}

@@ -1,0 +1,16 @@
+{
+  "name": "cold",
+  "command": [
+    "../../forge/forge-host",
+    "build",
+    "//src:bazel",
+    "--dump",
+    "graph.json"
+  ],
+  "exit": 0,
+  "seconds": 133.9529,
+  "peak_rss_MiB": 3146.88,
+  "peak_pss_MiB": 3139.85,
+  "samples": 1327,
+  "period": 0.1
+}

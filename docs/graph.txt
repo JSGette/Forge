@@ -1,0 +1,42 @@
+//third_party:auto_annotation_plugin
+//third_party:auto_builder_plugin
+//third_party:auto_oneof_plugin
+//third_party:auto_value_plugin
+//third_party:auto_value_gson_plugin
+//src/main/java/com/google/devtools/common/options/processor:options_preprocessor //third_party:auto_annotation_plugin //third_party:auto_builder_plugin //third_party:auto_oneof_plugin //third_party:auto_value_plugin //third_party:auto_value_gson_plugin
+//src/main/java/com/google/devtools/common/options/processor:options_class_processor //third_party:auto_annotation_plugin //third_party:auto_builder_plugin //third_party:auto_oneof_plugin //third_party:auto_value_plugin //third_party:auto_value_gson_plugin
+//src/main/native:rust_ffi_rs
+//src/main/native:rust_ffi //src/main/native:rust_ffi_rs
+//src/main/native:copy_link_jni_header
+//src/main/native:copy_link_jni_md_header
+//src/main/native:libunix_jni.so //src/main/native:copy_link_jni_header //src/main/native:copy_link_jni_md_header
+//third_party:auto_service_plugin
+//src/main/java/com/google/devtools/build/lib/skyframe/serialization/autocodec:serialization-constant-plugin //third_party:auto_service_plugin
+//src/main/java/com/google/devtools/build/lib/skyframe/serialization/autocodec:autocodec-plugin //third_party:auto_annotation_plugin //third_party:auto_builder_plugin //third_party:auto_oneof_plugin //third_party:auto_value_plugin //third_party:auto_value_gson_plugin //src/main/java/com/google/devtools/build/lib/skyframe/serialization/autocodec:serialization-constant-plugin //third_party:auto_service_plugin
+//src/main/java/net/starlark/java/annot/processor:processor
+//src/main/java/com/google/devtools/build/lib/analysis/starlark/annotations/processor:annotation_preprocessor //src/main/java/net/starlark/java/annot/processor:processor
+//src/main/java/com/google/devtools/build/lib/runtime/commands/license:license
+//third_party/ijar:zipper
+//src/main/starlark/builtins_bzl:builtins_bzl_zip //third_party/ijar:zipper
+//src/main/java/com/google/devtools/build/lib/bazel/rules:builtins_bzl_zip //src/main/starlark/builtins_bzl:builtins_bzl_zip
+//src/main/tools:process-wrapper
+//src/main/tools:linux-sandbox
+//src/main/java/com/google/devtools/build/lib/bazel:BazelServer //third_party:auto_annotation_plugin //third_party:auto_builder_plugin //third_party:auto_oneof_plugin //third_party:auto_value_plugin //third_party:auto_value_gson_plugin //src/main/java/com/google/devtools/common/options/processor:options_preprocessor //src/main/java/com/google/devtools/common/options/processor:options_class_processor //src/main/native:rust_ffi //src/main/native:libunix_jni.so //src/main/java/com/google/devtools/build/lib/skyframe/serialization/autocodec:serialization-constant-plugin //src/main/java/com/google/devtools/build/lib/skyframe/serialization/autocodec:autocodec-plugin //src/main/java/net/starlark/java/annot/processor:processor //src/main/java/com/google/devtools/build/lib/analysis/starlark/annotations/processor:annotation_preprocessor //src/main/java/com/google/devtools/build/lib/runtime/commands/license:license //third_party:auto_service_plugin //src/main/java/com/google/devtools/build/lib/bazel/rules:builtins_bzl_zip //src/main/tools:process-wrapper //src/main/tools:linux-sandbox
+//src/main/cpp:jvm_module_options_h //src/main/java/com/google/devtools/build/lib/bazel:BazelServer
+//src/main/cpp:client //src/main/cpp:jvm_module_options_h
+//src/main/java/net/starlark/java/eval:libcpu_profiler.so
+//tools/osx:xcode-locator-copy
+//:platforms-srcs
+//src/main/tools:daemonize
+//tools/cpp/modules_tools:aggregate-ddi
+//tools/cpp/modules_tools:generate-modmap
+//src:jdk_for_jlink
+//src:embedded_jdk_minimal //src:jdk_for_jlink
+//src:embedded_tools_jdk_minimal_params //third_party/ijar:zipper //tools/cpp/modules_tools:aggregate-ddi //tools/cpp/modules_tools:generate-modmap //src:embedded_jdk_minimal
+//src:embedded_tools_jdk_minimal //src:embedded_tools_jdk_minimal_params //third_party/ijar:zipper //tools/cpp/modules_tools:aggregate-ddi //tools/cpp/modules_tools:generate-modmap //src:embedded_jdk_minimal
+//src:install_base_key-file_jdk_minimal //src/main/java/com/google/devtools/build/lib/bazel:BazelServer //src/main/java/net/starlark/java/eval:libcpu_profiler.so //src/main/cpp:client //src/main/tools:process-wrapper //src/main/tools:linux-sandbox //tools/osx:xcode-locator-copy //:platforms-srcs //src/main/tools:daemonize //src:embedded_tools_jdk_minimal
+//src/java_tools/singlejar/java/com/google/devtools/build/zip:package_zipper
+//src:package-zip_jdk_minimal //src/main/java/com/google/devtools/build/lib/bazel:BazelServer //src:install_base_key-file_jdk_minimal //src:embedded_tools_jdk_minimal //:platforms-srcs //src/main/java/net/starlark/java/eval:libcpu_profiler.so //src/main/tools:process-wrapper //src/main/tools:linux-sandbox //tools/osx:xcode-locator-copy //src/main/tools:daemonize //src/java_tools/singlejar/java/com/google/devtools/build/zip:package_zipper
+//src/tools/simple_catter:simple_catter
+//src/java_tools/singlejar/java/com/google/devtools/build/zip:adjust_sfx
+//src:bazel-bin //src/main/cpp:client //src:package-zip_jdk_minimal //src/tools/simple_catter:simple_catter //src/java_tools/singlejar/java/com/google/devtools/build/zip:adjust_sfx

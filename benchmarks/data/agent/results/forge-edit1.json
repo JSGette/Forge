@@ -1,0 +1,20 @@
+{
+  "tool": "forge",
+  "scenario": "edit1",
+  "exit": 0,
+  "wall_s": 14.9632,
+  "cpu_user_s": 12.335,
+  "cpu_sys_s": 4.4769,
+  "cpu_s": 16.8119,
+  "avg_cores": 1.124,
+  "monitor_cpu_s": 4.9494,
+  "cgroup_cpu_s": 22.1597,
+  "samples": 148,
+  "period_s": 0.1,
+  "server_pid": null,
+  "peak_rss_MiB": 3626.29,
+  "peak_pss_MiB": 3619.24,
+  "manager_peak_MiB": 201.93,
+  "go_compile_peak_MiB": 53.84,
+  "retained_MiB": 0.0
+}

@@ -1,0 +1,14 @@
+{
+  "name": "bazel-warm-2",
+  "command": [
+    "./bz",
+    "build",
+    "//src:bazel"
+  ],
+  "exit": 0,
+  "seconds": 0.8421,
+  "peak_rss_MiB": 3545.81,
+  "peak_pss_MiB": 3541.9,
+  "samples": 18,
+  "period": 0.02
+}

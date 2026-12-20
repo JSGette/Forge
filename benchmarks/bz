@@ -1,0 +1,5 @@
+#!/bin/bash
+set -eu
+d=$(dirname "$(realpath "$0")")
+cd "$d/tree"
+exec "$d/bazel-9.3.3-linux-x86_64" --output_user_root="$d/root" --host_jvm_args=-Djavax.net.ssl.trustStore=/etc/ssl/certs/java/cacerts --host_jvm_args=-XX:ActiveProcessorCount=4 --host_jvm_args=-Xmx6g --max_idle_secs=300 "$@" --repository_cache="$d/../deps/derived/repository_cache" --jobs=3

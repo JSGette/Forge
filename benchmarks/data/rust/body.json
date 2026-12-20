@@ -1,0 +1,17 @@
+{
+  "name": "body",
+  "command": [
+    "../../forge/forge",
+    "//src:bazel",
+    "--cache",
+    "cache",
+    "--src",
+    "../clean-query-2"
+  ],
+  "exit": 0,
+  "seconds": 3.9747,
+  "peak_rss_MiB": 293.88,
+  "peak_pss_MiB": 287.22,
+  "samples": 78,
+  "period": 0.05
+}

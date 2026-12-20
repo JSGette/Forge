@@ -1,0 +1,15 @@
+{
+  "name": "isolated-full",
+  "command": [
+    "./fg",
+    "//src:bazel",
+    "--cache",
+    "isolated"
+  ],
+  "exit": 0,
+  "seconds": 134.5967,
+  "peak_rss_MiB": 3151.82,
+  "peak_pss_MiB": 3145.23,
+  "samples": 1331,
+  "period": 0.1
+}

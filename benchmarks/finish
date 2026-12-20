@@ -1,0 +1,11 @@
+#!/bin/bash
+set -euo pipefail
+./edit bazel
+./body bazel
+timeout -k 2 6 ./shutdown >shutdown2.log 2>&1 || true
+python3 measure.py isolated-full ./fg //src:bazel --cache isolated
+for t in 1 2 3; do
+    python3 measure.py "isolated-warm-$t" ./fg //src:bazel --cache isolated
+done
+./edit forge
+./body forge

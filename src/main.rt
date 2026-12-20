@@ -1,0 +1,193 @@
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+mod analysis;
+mod pack;
+use std::collections::{BinaryHeap, HashMap, HashSet};
+
+// The second field favours the earliest enqueue on equal critical paths.
+struct Ready {
+    heap: BinaryHeap<(usize, usize, usize)>,
+    remaining: usize,
+}
+
+impl Ready {
+    fn push(&mut self, i: usize, priority: usize) {
+        self.heap.push((priority, self.remaining, i));
+        self.remaining -= 1;
+    }
+}
+// Plans are small, trusted, whitespace-delimited records.
+// The host supplies process and filesystem operations missing from std.
+struct Action {
+    name: String,
+    inputs: String,
+    deps: Vec<String>,
+    users: Vec<usize>,
+    missing: usize,
+    wanted: bool,
+    visiting: bool,
+    running: bool,
+    digest: String,
+    priority: usize,
+}
+
+fn fail(msg: &str, name: &str) -> ! {
+    eprintln!("forge: {msg} {name}");
+    std::process::exit(1)
+}
+
+fn receive() -> String {
+    let mut line = String::new();
+    if std::io::stdin().read_line(&mut line).unwrap() == 0 {
+        fail("host disconnected", "");
+    }
+    line.trim().to_string()
+}
+
+fn find(ids: &HashMap<String, usize>, name: &String) -> usize {
+    match ids.get(name) {
+        Some(i) => *i,
+        None => fail("unknown action", name),
+    }
+}
+
+fn select(ids: &HashMap<String, usize>, graph: &mut [Action], i: usize, order: &mut Vec<usize>) {
+    if graph[i].visiting { fail("cycle through", &graph[i].name); }
+    if graph[i].wanted { return; }
+    graph[i].visiting = true;
+    for k in 0..graph[i].deps.len() {
+        let j = find(ids, &graph[i].deps[k]);
+        select(ids, graph, j, order);
+        graph[j].users.push(i);
+    }
+    graph[i].visiting = false;
+    graph[i].wanted = true;
+    order.push(i);
+}
+
+fn parse(ids: &mut HashMap<String, usize>, timed: bool) -> Vec<Action> {
+    let mut graph: Vec<Action> = Vec::new();
+    loop {
+        let line = receive();
+        if line == "." { return graph; }
+        let mut fields = line.split_whitespace();
+        let priority = if timed { fields.next().unwrap().parse::<usize>().unwrap() } else { 0 };
+        let name = fields.next().unwrap().to_string();
+        if ids.insert(name.clone(), graph.len()).is_some() { fail("duplicate action", &name); }
+        let mut seen = HashSet::new();
+        let mut deps: Vec<String> = Vec::new();
+        let mut inputs = String::new();
+        let mut after = false;
+        for word in fields {
+            if word == "|" {
+                if after { fail("extra | in", &name); }
+                after = true;
+            }
+            else if after {
+                inputs.push(' ');
+                inputs.push_str(word);
+            } else {
+                if !seen.insert(word.to_string()) { fail("repeated dependency", word); }
+                deps.push(word.to_string());
+            }
+        }
+        if !after { fail("missing | in", &name); }
+        let missing = deps.len();
+        graph.push(Action { name, priority, inputs, deps, missing, users: Vec::new(),
+                            wanted: false, visiting: false,
+                            running: false, digest: String::new() });
+    }
+}
+
+// Hash direct dependency outputs, never their action keys. If an action
+// rebuilds to identical bytes its consumers can still hit the cache.
+fn edges(ids: &HashMap<String, usize>, graph: &[Action], node: &Action) -> String {
+    let mut result = String::new();
+    for dep in &node.deps {
+        let d = &graph[find(ids, dep)].digest;
+        assert!(!d.is_empty());
+        result.push_str(&format!(" {dep}={d}"));
+    }
+    result
+}
+
+// Each selected edge decrements exactly one counter on completion.
+// Both cache hits and successful subprocess exits use the same path.
+fn complete(graph: &mut [Action], ready: &mut Ready, i: usize, digest: String) {
+    if digest == "-" { fail("failed", &graph[i].name); }
+    graph[i].digest = digest;
+    graph[i].running = false;
+    for k in 0..graph[i].users.len() {
+        let user = graph[i].users[k];
+        graph[user].missing -= 1;
+        if graph[user].missing == 0 { ready.push(user, graph[user].priority); }
+    }
+}
+
+fn main() {
+    let target = receive();
+    if target == "@analyze" || target == "@inspect" || target == "@go" { analysis::analyze(target == "@inspect", target == "@go"); return; }
+    if target == "@java" { analysis::java(); return; }
+    if target == "@pack" { pack::plan(); return; }
+    let limit = receive().parse::<usize>().unwrap();
+    let mode = receive();
+    if limit == 0 { fail("zero jobs", ""); }
+    let mut ids = HashMap::new();
+    let mut graph = parse(&mut ids, mode == "timed");
+    let root = find(&ids, &target);
+    let mut order = Vec::new();
+    select(&ids, &mut graph, root, &mut order);
+    // Reverse topological order: the longest remaining path includes the
+    // action itself and its most expensive chain of downstream consumers.
+    for k in 0..order.len() {
+        let i = order[order.len() - 1 - k];
+        let mut tail = 0usize;
+        for &user in &graph[i].users {
+            if graph[user].priority > tail { tail = graph[user].priority; }
+        }
+        graph[i].priority += tail;
+    }
+    let mut ready = Ready { heap: BinaryHeap::new(), remaining: order.len() };
+    for &i in &order {
+        let node = &graph[i];
+        if mode == "plan" {
+            let name = &node.name;
+            print!("{name}");
+            for dep in &node.deps { print!(" {dep}"); }
+            println!(" |{}", node.inputs);
+        }
+        if node.missing == 0 { ready.push(i, node.priority); }
+    }
+    if mode == "plan" { return; }
+    let mut active = 0usize;
+    while graph[root].digest.is_empty() {
+        while active < limit && !ready.heap.is_empty() {
+            let (_cost, _seq, i) = ready.heap.pop().unwrap();
+            let node = &graph[i];
+            let name = &node.name;
+            let deps = edges(&ids, &graph, node);
+            println!("probe {name}{deps} |{}", node.inputs);
+            let expected = receive();
+            let actual = receive();
+            if expected != "-" && expected == actual {
+                eprintln!("hit {name}");
+                complete(&mut graph, &mut ready, i, actual);
+            } else {
+                if expected != "-" || actual != "-" { eprintln!("corrupt {name}"); }
+                println!("start {name}");
+                graph[i].running = true;
+                active += 1;
+            }
+        }
+        if active > 0 {
+            println!("wait");
+            let name = receive();
+            let i = find(&ids, &name);
+            if !graph[i].running { fail("unexpected result", &name); }
+            complete(&mut graph, &mut ready, i, receive());
+            active -= 1;
+        }
+    }
+    println!("done {target}");
+}

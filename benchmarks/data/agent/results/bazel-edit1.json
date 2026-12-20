@@ -1,0 +1,20 @@
+{
+  "tool": "bazel",
+  "scenario": "edit1",
+  "exit": 0,
+  "wall_s": 17.199,
+  "cpu_user_s": 15.9656,
+  "cpu_sys_s": 7.5445,
+  "cpu_s": 23.5101,
+  "avg_cores": 1.367,
+  "monitor_cpu_s": 11.1307,
+  "cgroup_cpu_s": 34.7239,
+  "samples": 167,
+  "period_s": 0.1,
+  "server_pid": 386481,
+  "peak_rss_MiB": 6942.43,
+  "peak_pss_MiB": 6935.88,
+  "manager_peak_MiB": 3320.29,
+  "go_compile_peak_MiB": 51.16,
+  "retained_MiB": 3304.79
+}

@@ -1,0 +1,12 @@
+{
+  "name": "restored",
+  "command": [
+    "./run"
+  ],
+  "exit": 0,
+  "seconds": 0.3934,
+  "peak_rss_MiB": 37.87,
+  "peak_pss_MiB": 35.6,
+  "samples": 20,
+  "period": 0.02
+}

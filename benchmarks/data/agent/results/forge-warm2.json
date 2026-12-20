@@ -1,0 +1,20 @@
+{
+  "tool": "forge",
+  "scenario": "warm2",
+  "exit": 0,
+  "wall_s": 1.8194,
+  "cpu_user_s": 1.2295,
+  "cpu_sys_s": 0.5614,
+  "cpu_s": 1.7909,
+  "avg_cores": 0.984,
+  "monitor_cpu_s": 0.3591,
+  "cgroup_cpu_s": 2.1983,
+  "samples": 44,
+  "period_s": 0.04,
+  "server_pid": null,
+  "peak_rss_MiB": 193.36,
+  "peak_pss_MiB": 192.62,
+  "manager_peak_MiB": 192.62,
+  "go_compile_peak_MiB": 0.0,
+  "retained_MiB": 0.0
+}

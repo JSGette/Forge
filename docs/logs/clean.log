@@ -1,0 +1,367 @@
+run //third_party:auto_annotation_plugin 0d373c1f7fac
+run //third_party:auto_builder_plugin cfa000fb3165
+run //third_party:auto_oneof_plugin c9386a127030
+run //third_party:auto_value_plugin 052d6ae970a9
+run //third_party:auto_value_gson_plugin 7f175e874478
+run //src/main/native:rust_ffi_rs cb8eb8b3893f
+run //src/main/native:copy_link_jni_header 26567bd9696a
+run //src/main/native:copy_link_jni_md_header a281d3a79b9f
+run //third_party:auto_service_plugin 74ad6e3aaca1
+run //src/main/java/net/starlark/java/annot/processor:processor e7ae0e116e87
+run //src/main/java/com/google/devtools/build/lib/runtime/commands/license:license c061de4111ac
+run //third_party/ijar:zipper 089359aa2784
+MergeLicenses //src/main/java/com/google/devtools/build/lib/runtime/commands/license:license
+run //src/main/tools:process-wrapper ed189d4221e4
+run //src/main/tools:linux-sandbox a6b59dc6bac8
+run //src/main/java/net/starlark/java/eval:libcpu_profiler.so 18c28cc744eb
+run //tools/osx:xcode-locator-copy 848d377480df
+run //:platforms-srcs a8bb9738712a
+run //src/main/tools:daemonize 425fcab9bc98
+run //tools/cpp/modules_tools:aggregate-ddi f0d8d8a239be
+run //tools/cpp/modules_tools:generate-modmap 0576ae5137a6
+run //src:jdk_for_jlink d59460c2743b
+run //src/java_tools/singlejar/java/com/google/devtools/build/zip:package_zipper 473445dc4fef
+run //src/tools/simple_catter:simple_catter 6f38c588597a
+run //src/java_tools/singlejar/java/com/google/devtools/build/zip:adjust_sfx f77106f390f2
+run //src/main/native:rust_ffi f43b41e04259
+run //src/main/native:libunix_jni.so 097376372311
+run //src/main/java/com/google/devtools/common/options/processor:options_preprocessor 4549b35a4c43
+run //src/main/java/com/google/devtools/common/options/processor:options_class_processor 45a8cb64ce25
+run //src/main/java/com/google/devtools/build/lib/skyframe/serialization/autocodec:serialization-constant-plugin 65245f569674
+Note: src/main/java/com/google/devtools/common/options/OptionsParserImpl.java uses or overrides a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+run //src/main/java/com/google/devtools/build/lib/analysis/starlark/annotations/processor:annotation_preprocessor 61958accc975
+run //src/main/starlark/builtins_bzl:builtins_bzl_zip 45869b81baff
+BuiltinsZip //src/main/starlark/builtins_bzl:builtins_bzl_zip
+Note: src/main/java/com/google/devtools/common/options/OptionsParserImpl.java uses or overrides a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+run //src:embedded_jdk_minimal 56786b2db354
+run //src/main/java/com/google/devtools/build/lib/skyframe/serialization/autocodec:autocodec-plugin 342850009dba
+third_party/remoteapis: warning: directory does not exist.
+run //src/main/java/com/google/devtools/build/lib/bazel/rules:builtins_bzl_zip d4300adbfa82
+src/main/java/com/google/devtools/build/lib/unsafe/UnsafeProvider.java:18: warning: Unsafe is internal proprietary API and may be removed in a future release
+import sun.misc.Unsafe;
+               ^
+src/main/java/com/google/devtools/build/lib/unsafe/UnsafeProvider.java:18: warning: Unsafe is internal proprietary API and may be removed in a future release
+import sun.misc.Unsafe;
+               ^
+src/main/java/com/google/devtools/build/lib/unsafe/UnsafeProvider.java:18: warning: Unsafe is internal proprietary API and may be removed in a future release
+import sun.misc.Unsafe;
+               ^
+src/main/java/com/google/devtools/build/lib/unsafe/UnsafeProvider.java:18: warning: Unsafe is internal proprietary API and may be removed in a future release
+import sun.misc.Unsafe;
+               ^
+src/main/java/com/google/devtools/build/lib/unsafe/UnsafeProvider.java:28: warning: Unsafe is internal proprietary API and may be removed in a future release
+  private static final Unsafe UNSAFE = getUnsafe();
+                       ^
+src/main/java/com/google/devtools/build/lib/unsafe/UnsafeProvider.java:28: warning: Unsafe is internal proprietary API and may be removed in a future release
+  private static final Unsafe UNSAFE = getUnsafe();
+                       ^
+src/main/java/com/google/devtools/build/lib/unsafe/UnsafeProvider.java:28: warning: Unsafe is internal proprietary API and may be removed in a future release
+  private static final Unsafe UNSAFE = getUnsafe();
+                       ^
+src/main/java/com/google/devtools/build/lib/unsafe/UnsafeProvider.java:28: warning: Unsafe is internal proprietary API and may be removed in a future release
+  private static final Unsafe UNSAFE = getUnsafe();
+                       ^
+src/main/java/com/google/devtools/build/lib/unsafe/UnsafeProvider.java:30: warning: Unsafe is internal proprietary API and may be removed in a future release
+  public static Unsafe unsafe() {
+                ^
+src/main/java/com/google/devtools/build/lib/unsafe/UnsafeProvider.java:30: warning: Unsafe is internal proprietary API and may be removed in a future release
+  public static Unsafe unsafe() {
+                ^
+src/main/java/com/google/devtools/build/lib/unsafe/UnsafeProvider.java:30: warning: Unsafe is internal proprietary API and may be removed in a future release
+  public static Unsafe unsafe() {
+                ^
+src/main/java/com/google/devtools/build/lib/unsafe/UnsafeProvider.java:30: warning: Unsafe is internal proprietary API and may be removed in a future release
+  public static Unsafe unsafe() {
+                ^
+src/main/java/com/google/devtools/build/lib/unsafe/UnsafeProvider.java:40: warning: Unsafe is internal proprietary API and may be removed in a future release
+  private static Unsafe getUnsafe() {
+                 ^
+src/main/java/com/google/devtools/build/lib/unsafe/UnsafeProvider.java:40: warning: Unsafe is internal proprietary API and may be removed in a future release
+  private static Unsafe getUnsafe() {
+                 ^
+src/main/java/com/google/devtools/build/lib/unsafe/UnsafeProvider.java:40: warning: Unsafe is internal proprietary API and may be removed in a future release
+  private static Unsafe getUnsafe() {
+                 ^
+src/main/java/com/google/devtools/build/lib/unsafe/UnsafeProvider.java:40: warning: Unsafe is internal proprietary API and may be removed in a future release
+  private static Unsafe getUnsafe() {
+                 ^
+src/main/java/com/google/devtools/build/lib/unsafe/UnsafeProvider.java:43: warning: Unsafe is internal proprietary API and may be removed in a future release
+    Class<Unsafe> unsafeClass = Unsafe.class;
+          ^
+src/main/java/com/google/devtools/build/lib/unsafe/UnsafeProvider.java:43: warning: Unsafe is internal proprietary API and may be removed in a future release
+    Class<Unsafe> unsafeClass = Unsafe.class;
+                                ^
+Note: src/main/java/com/google/devtools/build/lib/concurrent/AbstractQueueVisitor.java uses or overrides a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+18 warnings
+run //src/main/java/com/google/devtools/build/lib/bazel:BazelServer d267f13681f8
+patching file google/devtools/build/v1/publish_build_event.proto
+run //src:embedded_tools_jdk_minimal_params f65eb67a5856
+Write //src:embedded_tools_jdk_minimal_params
+run //src:embedded_tools_jdk_minimal b724ea646386
+src/main/java/com/google/devtools/build/lib/server/signal/InterruptSignalHandler.java:17: warning: Signal is internal proprietary API and may be removed in a future release
+import sun.misc.Signal;
+               ^
+src/main/java/com/google/devtools/build/lib/server/signal/InterruptSignalHandler.java:18: warning: SignalHandler is internal proprietary API and may be removed in a future release
+import sun.misc.SignalHandler;
+               ^
+src/main/java/com/google/devtools/build/lib/unsafe/UnsafeProvider.java:18: warning: Unsafe is internal proprietary API and may be removed in a future release
+import sun.misc.Unsafe;
+               ^
+src/main/java/com/google/devtools/build/lib/server/signal/InterruptSignalHandler.java:17: warning: Signal is internal proprietary API and may be removed in a future release
+import sun.misc.Signal;
+               ^
+src/main/java/com/google/devtools/build/lib/server/signal/InterruptSignalHandler.java:18: warning: SignalHandler is internal proprietary API and may be removed in a future release
+import sun.misc.SignalHandler;
+               ^
+src/main/java/com/google/devtools/build/lib/unsafe/UnsafeProvider.java:18: warning: Unsafe is internal proprietary API and may be removed in a future release
+import sun.misc.Unsafe;
+               ^
+src/main/java/com/google/devtools/build/lib/server/signal/InterruptSignalHandler.java:17: warning: Signal is internal proprietary API and may be removed in a future release
+import sun.misc.Signal;
+               ^
+src/main/java/com/google/devtools/build/lib/server/signal/InterruptSignalHandler.java:18: warning: SignalHandler is internal proprietary API and may be removed in a future release
+import sun.misc.SignalHandler;
+               ^
+src/main/java/com/google/devtools/build/lib/unsafe/UnsafeProvider.java:18: warning: Unsafe is internal proprietary API and may be removed in a future release
+import sun.misc.Unsafe;
+               ^
+src/main/java/com/google/devtools/build/lib/server/signal/InterruptSignalHandler.java:17: warning: Signal is internal proprietary API and may be removed in a future release
+import sun.misc.Signal;
+               ^
+src/main/java/com/google/devtools/build/lib/server/signal/InterruptSignalHandler.java:18: warning: SignalHandler is internal proprietary API and may be removed in a future release
+import sun.misc.SignalHandler;
+               ^
+src/main/java/com/google/devtools/build/lib/unsafe/UnsafeProvider.java:18: warning: Unsafe is internal proprietary API and may be removed in a future release
+import sun.misc.Unsafe;
+               ^
+src/main/java/com/google/devtools/build/lib/server/signal/InterruptSignalHandler.java:29: warning: Signal is internal proprietary API and may be removed in a future release
+  private static final Signal SIGINT = new Signal("INT");
+                       ^
+src/main/java/com/google/devtools/build/lib/server/signal/InterruptSignalHandler.java:29: warning: Signal is internal proprietary API and may be removed in a future release
+  private static final Signal SIGINT = new Signal("INT");
+                       ^
+src/main/java/com/google/devtools/build/lib/server/signal/InterruptSignalHandler.java:29: warning: Signal is internal proprietary API and may be removed in a future release
+  private static final Signal SIGINT = new Signal("INT");
+                       ^
+src/main/java/com/google/devtools/build/lib/server/signal/InterruptSignalHandler.java:29: warning: Signal is internal proprietary API and may be removed in a future release
+  private static final Signal SIGINT = new Signal("INT");
+                       ^
+src/main/java/com/google/devtools/build/lib/server/signal/InterruptSignalHandler.java:29: warning: Signal is internal proprietary API and may be removed in a future release
+  private static final Signal SIGINT = new Signal("INT");
+                                           ^
+src/main/java/com/google/devtools/build/lib/server/signal/InterruptSignalHandler.java:31: warning: SignalHandler is internal proprietary API and may be removed in a future release
+  private SignalHandler oldHandler;
+          ^
+src/main/java/com/google/devtools/build/lib/server/signal/InterruptSignalHandler.java:31: warning: SignalHandler is internal proprietary API and may be removed in a future release
+  private SignalHandler oldHandler;
+          ^
+src/main/java/com/google/devtools/build/lib/server/signal/InterruptSignalHandler.java:31: warning: SignalHandler is internal proprietary API and may be removed in a future release
+  private SignalHandler oldHandler;
+          ^
+src/main/java/com/google/devtools/build/lib/server/signal/InterruptSignalHandler.java:31: warning: SignalHandler is internal proprietary API and may be removed in a future release
+  private SignalHandler oldHandler;
+          ^
+src/main/java/com/google/devtools/build/lib/server/signal/InterruptSignalHandler.java:39: warning: Signal is internal proprietary API and may be removed in a future release
+    this.oldHandler = Signal.handle(SIGINT, signal -> run());
+                      ^
+src/main/java/com/google/devtools/build/lib/server/signal/InterruptSignalHandler.java:39: warning: Signal is internal proprietary API and may be removed in a future release
+    this.oldHandler = Signal.handle(SIGINT, signal -> run());
+                                            ^
+src/main/java/com/google/devtools/build/lib/server/signal/InterruptSignalHandler.java:45: warning: Signal is internal proprietary API and may be removed in a future release
+    Signal.handle(SIGINT, oldHandler);
+    ^
+src/main/java/com/google/devtools/build/lib/unsafe/UnsafeProvider.java:28: warning: Unsafe is internal proprietary API and may be removed in a future release
+  private static final Unsafe UNSAFE = getUnsafe();
+                       ^
+src/main/java/com/google/devtools/build/lib/unsafe/UnsafeProvider.java:28: warning: Unsafe is internal proprietary API and may be removed in a future release
+  private static final Unsafe UNSAFE = getUnsafe();
+                       ^
+src/main/java/com/google/devtools/build/lib/unsafe/UnsafeProvider.java:28: warning: Unsafe is internal proprietary API and may be removed in a future release
+  private static final Unsafe UNSAFE = getUnsafe();
+                       ^
+src/main/java/com/google/devtools/build/lib/unsafe/UnsafeProvider.java:28: warning: Unsafe is internal proprietary API and may be removed in a future release
+  private static final Unsafe UNSAFE = getUnsafe();
+                       ^
+src/main/java/com/google/devtools/build/lib/unsafe/UnsafeProvider.java:30: warning: Unsafe is internal proprietary API and may be removed in a future release
+  public static Unsafe unsafe() {
+                ^
+src/main/java/com/google/devtools/build/lib/unsafe/UnsafeProvider.java:30: warning: Unsafe is internal proprietary API and may be removed in a future release
+  public static Unsafe unsafe() {
+                ^
+src/main/java/com/google/devtools/build/lib/unsafe/UnsafeProvider.java:30: warning: Unsafe is internal proprietary API and may be removed in a future release
+  public static Unsafe unsafe() {
+                ^
+src/main/java/com/google/devtools/build/lib/unsafe/UnsafeProvider.java:30: warning: Unsafe is internal proprietary API and may be removed in a future release
+  public static Unsafe unsafe() {
+                ^
+src/main/java/com/google/devtools/build/lib/unsafe/UnsafeProvider.java:40: warning: Unsafe is internal proprietary API and may be removed in a future release
+  private static Unsafe getUnsafe() {
+                 ^
+src/main/java/com/google/devtools/build/lib/unsafe/UnsafeProvider.java:40: warning: Unsafe is internal proprietary API and may be removed in a future release
+  private static Unsafe getUnsafe() {
+                 ^
+src/main/java/com/google/devtools/build/lib/unsafe/UnsafeProvider.java:40: warning: Unsafe is internal proprietary API and may be removed in a future release
+  private static Unsafe getUnsafe() {
+                 ^
+src/main/java/com/google/devtools/build/lib/unsafe/UnsafeProvider.java:40: warning: Unsafe is internal proprietary API and may be removed in a future release
+  private static Unsafe getUnsafe() {
+                 ^
+src/main/java/com/google/devtools/build/lib/unsafe/UnsafeProvider.java:43: warning: Unsafe is internal proprietary API and may be removed in a future release
+    Class<Unsafe> unsafeClass = Unsafe.class;
+          ^
+src/main/java/com/google/devtools/build/lib/unsafe/UnsafeProvider.java:43: warning: Unsafe is internal proprietary API and may be removed in a future release
+    Class<Unsafe> unsafeClass = Unsafe.class;
+                                ^
+Note: Some input files use or override a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+Note: Some input files use unchecked or unsafe operations.
+Note: Recompile with -Xlint:unchecked for details.
+38 warnings
+run //src/main/cpp:jvm_module_options_h 5c7442fb29fb
+run //src/main/cpp:client 2f51dd027372
+src/main/cpp/blaze_util_posix.cc: In function 'void blaze::handler(int)':
+src/main/cpp/blaze_util_posix.cc:153:13: warning: '++' expression of 'volatile'-qualified type is deprecated [-Wvolatile]
+  153 |       if (++sigint_count >= 3) {
+      |             ^~~~~~~~~~~~
+In file included from ./src/main/protobuf/command_server.pb.h:35,
+                 from ./src/main/cpp/command_extension_adder.h:18,
+                 from ./src/main/cpp/blaze.h:20,
+                 from src/main/cpp/blaze.cc:26:
+./src/main/protobuf/failure_details.pb.h:1110:60: warning: 'failure_details::MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_NO_TENURED_COLLECTORS_FOUND' is deprecated [-Wdeprecated-declarations]
+ 1110 | constexpr MemoryOptions_Code MemoryOptions_Code_Code_MAX = MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_NO_TENURED_COLLECTORS_FOUND;
+      |                                                            ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./src/main/protobuf/failure_details.pb.h:1104:3: note: declared here
+ 1104 |   MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_NO_TENURED_COLLECTORS_FOUND PROTOBUF_DEPRECATED_ENUM = 2,
+      |   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./src/main/protobuf/failure_details.pb.h:9032:5: warning: 'failure_details::MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_THRESHOLD_INVALID_VALUE' is deprecated [-Wdeprecated-declarations]
+ 9032 |     MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_THRESHOLD_INVALID_VALUE;
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./src/main/protobuf/failure_details.pb.h:1103:3: note: declared here
+ 1103 |   MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_THRESHOLD_INVALID_VALUE PROTOBUF_DEPRECATED_ENUM = 1,
+      |   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./src/main/protobuf/failure_details.pb.h:9034:5: warning: 'failure_details::MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_NO_TENURED_COLLECTORS_FOUND' is deprecated [-Wdeprecated-declarations]
+ 9034 |     MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_NO_TENURED_COLLECTORS_FOUND;
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./src/main/protobuf/failure_details.pb.h:1104:3: note: declared here
+ 1104 |   MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_NO_TENURED_COLLECTORS_FOUND PROTOBUF_DEPRECATED_ENUM = 2,
+      |   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./src/main/protobuf/failure_details.pb.h:13461:5: warning: 'failure_details::ActionRewinding_Code_DEPRECATED_LOST_INPUT_IS_SOURCE' is deprecated [-Wdeprecated-declarations]
+13461 |     ActionRewinding_Code_DEPRECATED_LOST_INPUT_IS_SOURCE;
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./src/main/protobuf/failure_details.pb.h:1840:3: note: declared here
+ 1840 |   ActionRewinding_Code_DEPRECATED_LOST_INPUT_IS_SOURCE PROTOBUF_DEPRECATED_ENUM = 2,
+      |   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In file included from ./src/main/protobuf/command_server.pb.h:35,
+                 from ./src/main/cpp/command_extension_adder.h:18,
+                 from ./src/main/cpp/blaze.h:20,
+                 from src/main/cpp/main.cc:20:
+./src/main/protobuf/failure_details.pb.h:1110:60: warning: 'failure_details::MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_NO_TENURED_COLLECTORS_FOUND' is deprecated [-Wdeprecated-declarations]
+ 1110 | constexpr MemoryOptions_Code MemoryOptions_Code_Code_MAX = MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_NO_TENURED_COLLECTORS_FOUND;
+      |                                                            ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./src/main/protobuf/failure_details.pb.h:1104:3: note: declared here
+ 1104 |   MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_NO_TENURED_COLLECTORS_FOUND PROTOBUF_DEPRECATED_ENUM = 2,
+      |   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./src/main/protobuf/failure_details.pb.h:9032:5: warning: 'failure_details::MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_THRESHOLD_INVALID_VALUE' is deprecated [-Wdeprecated-declarations]
+ 9032 |     MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_THRESHOLD_INVALID_VALUE;
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./src/main/protobuf/failure_details.pb.h:1103:3: note: declared here
+ 1103 |   MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_THRESHOLD_INVALID_VALUE PROTOBUF_DEPRECATED_ENUM = 1,
+      |   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./src/main/protobuf/failure_details.pb.h:9034:5: warning: 'failure_details::MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_NO_TENURED_COLLECTORS_FOUND' is deprecated [-Wdeprecated-declarations]
+ 9034 |     MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_NO_TENURED_COLLECTORS_FOUND;
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./src/main/protobuf/failure_details.pb.h:1104:3: note: declared here
+ 1104 |   MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_NO_TENURED_COLLECTORS_FOUND PROTOBUF_DEPRECATED_ENUM = 2,
+      |   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./src/main/protobuf/failure_details.pb.h:13461:5: warning: 'failure_details::ActionRewinding_Code_DEPRECATED_LOST_INPUT_IS_SOURCE' is deprecated [-Wdeprecated-declarations]
+13461 |     ActionRewinding_Code_DEPRECATED_LOST_INPUT_IS_SOURCE;
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./src/main/protobuf/failure_details.pb.h:1840:3: note: declared here
+ 1840 |   ActionRewinding_Code_DEPRECATED_LOST_INPUT_IS_SOURCE PROTOBUF_DEPRECATED_ENUM = 2,
+      |   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In file included from ./src/main/protobuf/command_server.pb.h:35,
+                 from src/main/protobuf/command_server.grpc.pb.cc:5:
+./src/main/protobuf/failure_details.pb.h:1110:60: warning: 'failure_details::MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_NO_TENURED_COLLECTORS_FOUND' is deprecated [-Wdeprecated-declarations]
+ 1110 | constexpr MemoryOptions_Code MemoryOptions_Code_Code_MAX = MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_NO_TENURED_COLLECTORS_FOUND;
+      |                                                            ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./src/main/protobuf/failure_details.pb.h:1104:3: note: declared here
+ 1104 |   MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_NO_TENURED_COLLECTORS_FOUND PROTOBUF_DEPRECATED_ENUM = 2,
+      |   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./src/main/protobuf/failure_details.pb.h:9032:5: warning: 'failure_details::MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_THRESHOLD_INVALID_VALUE' is deprecated [-Wdeprecated-declarations]
+ 9032 |     MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_THRESHOLD_INVALID_VALUE;
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./src/main/protobuf/failure_details.pb.h:1103:3: note: declared here
+ 1103 |   MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_THRESHOLD_INVALID_VALUE PROTOBUF_DEPRECATED_ENUM = 1,
+      |   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./src/main/protobuf/failure_details.pb.h:9034:5: warning: 'failure_details::MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_NO_TENURED_COLLECTORS_FOUND' is deprecated [-Wdeprecated-declarations]
+ 9034 |     MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_NO_TENURED_COLLECTORS_FOUND;
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./src/main/protobuf/failure_details.pb.h:1104:3: note: declared here
+ 1104 |   MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_NO_TENURED_COLLECTORS_FOUND PROTOBUF_DEPRECATED_ENUM = 2,
+      |   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./src/main/protobuf/failure_details.pb.h:13461:5: warning: 'failure_details::ActionRewinding_Code_DEPRECATED_LOST_INPUT_IS_SOURCE' is deprecated [-Wdeprecated-declarations]
+13461 |     ActionRewinding_Code_DEPRECATED_LOST_INPUT_IS_SOURCE;
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./src/main/protobuf/failure_details.pb.h:1840:3: note: declared here
+ 1840 |   ActionRewinding_Code_DEPRECATED_LOST_INPUT_IS_SOURCE PROTOBUF_DEPRECATED_ENUM = 2,
+      |   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In file included from ./src/main/protobuf/command_server.pb.h:35,
+                 from src/main/protobuf/command_server.pb.cc:4:
+./src/main/protobuf/failure_details.pb.h:1110:60: warning: 'failure_details::MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_NO_TENURED_COLLECTORS_FOUND' is deprecated [-Wdeprecated-declarations]
+ 1110 | constexpr MemoryOptions_Code MemoryOptions_Code_Code_MAX = MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_NO_TENURED_COLLECTORS_FOUND;
+      |                                                            ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./src/main/protobuf/failure_details.pb.h:1104:3: note: declared here
+ 1104 |   MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_NO_TENURED_COLLECTORS_FOUND PROTOBUF_DEPRECATED_ENUM = 2,
+      |   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./src/main/protobuf/failure_details.pb.h:9032:5: warning: 'failure_details::MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_THRESHOLD_INVALID_VALUE' is deprecated [-Wdeprecated-declarations]
+ 9032 |     MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_THRESHOLD_INVALID_VALUE;
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./src/main/protobuf/failure_details.pb.h:1103:3: note: declared here
+ 1103 |   MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_THRESHOLD_INVALID_VALUE PROTOBUF_DEPRECATED_ENUM = 1,
+      |   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./src/main/protobuf/failure_details.pb.h:9034:5: warning: 'failure_details::MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_NO_TENURED_COLLECTORS_FOUND' is deprecated [-Wdeprecated-declarations]
+ 9034 |     MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_NO_TENURED_COLLECTORS_FOUND;
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./src/main/protobuf/failure_details.pb.h:1104:3: note: declared here
+ 1104 |   MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_NO_TENURED_COLLECTORS_FOUND PROTOBUF_DEPRECATED_ENUM = 2,
+      |   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./src/main/protobuf/failure_details.pb.h:13461:5: warning: 'failure_details::ActionRewinding_Code_DEPRECATED_LOST_INPUT_IS_SOURCE' is deprecated [-Wdeprecated-declarations]
+13461 |     ActionRewinding_Code_DEPRECATED_LOST_INPUT_IS_SOURCE;
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./src/main/protobuf/failure_details.pb.h:1840:3: note: declared here
+ 1840 |   ActionRewinding_Code_DEPRECATED_LOST_INPUT_IS_SOURCE PROTOBUF_DEPRECATED_ENUM = 2,
+      |   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In file included from src/main/protobuf/failure_details.pb.cc:4:
+./src/main/protobuf/failure_details.pb.h:1110:60: warning: 'failure_details::MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_NO_TENURED_COLLECTORS_FOUND' is deprecated [-Wdeprecated-declarations]
+ 1110 | constexpr MemoryOptions_Code MemoryOptions_Code_Code_MAX = MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_NO_TENURED_COLLECTORS_FOUND;
+      |                                                            ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./src/main/protobuf/failure_details.pb.h:1104:3: note: declared here
+ 1104 |   MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_NO_TENURED_COLLECTORS_FOUND PROTOBUF_DEPRECATED_ENUM = 2,
+      |   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./src/main/protobuf/failure_details.pb.h:9032:5: warning: 'failure_details::MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_THRESHOLD_INVALID_VALUE' is deprecated [-Wdeprecated-declarations]
+ 9032 |     MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_THRESHOLD_INVALID_VALUE;
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./src/main/protobuf/failure_details.pb.h:1103:3: note: declared here
+ 1103 |   MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_THRESHOLD_INVALID_VALUE PROTOBUF_DEPRECATED_ENUM = 1,
+      |   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./src/main/protobuf/failure_details.pb.h:9034:5: warning: 'failure_details::MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_NO_TENURED_COLLECTORS_FOUND' is deprecated [-Wdeprecated-declarations]
+ 9034 |     MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_NO_TENURED_COLLECTORS_FOUND;
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./src/main/protobuf/failure_details.pb.h:1104:3: note: declared here
+ 1104 |   MemoryOptions_Code_DEPRECATED_EXPERIMENTAL_OOM_MORE_EAGERLY_NO_TENURED_COLLECTORS_FOUND PROTOBUF_DEPRECATED_ENUM = 2,
+      |   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./src/main/protobuf/failure_details.pb.h:13461:5: warning: 'failure_details::ActionRewinding_Code_DEPRECATED_LOST_INPUT_IS_SOURCE' is deprecated [-Wdeprecated-declarations]
+13461 |     ActionRewinding_Code_DEPRECATED_LOST_INPUT_IS_SOURCE;
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+./src/main/protobuf/failure_details.pb.h:1840:3: note: declared here
+ 1840 |   ActionRewinding_Code_DEPRECATED_LOST_INPUT_IS_SOURCE PROTOBUF_DEPRECATED_ENUM = 2,
+      |   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+run //src:install_base_key-file_jdk_minimal 645434ef69bc
+run //src:package-zip_jdk_minimal 9a65cd5fcc6f
+PackageZip //src:package-zip_jdk_minimal
+run //src:bazel-bin 14e27dae3817
+ConcatClientAndZip //src:bazel-bin
+AdjustSfx //src:bazel-bin

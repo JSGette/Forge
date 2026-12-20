@@ -1,0 +1,14 @@
+#!/bin/bash
+set -euo pipefail
+./small fetch //src/tools/simple_catter:simple_catter >small-fetch.log 2>&1
+sed 's|--output_user_root="$d/root"|--output_user_root="$d/catter-root" --ignore_all_rc_files|; s/max_idle_secs=300/max_idle_secs=600/' shutdown >small-shutdown
+timeout -k 2 6 bash small-shutdown >small-shutdown.log 2>&1 || true
+./small-test
+timeout -k 2 6 bash small-shutdown >>small-shutdown.log 2>&1 || true
+for t in 1 2 3; do
+    python3 measure.py forge-graph-$t ./fg //src:bazel --graph
+done
+python3 measure.py --root root bazel-full ./bz build //src:bazel
+for t in 1 2 3; do
+    python3 measure.py --root root --period 0.02 bazel-warm-$t ./bz build //src:bazel
+done

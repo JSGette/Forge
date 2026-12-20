@@ -1,0 +1,15 @@
+{
+  "name": "forge-cc-warm-3",
+  "command": [
+    "./fg",
+    "//src/tools/simple_catter:simple_catter",
+    "--cache",
+    "cc-cache"
+  ],
+  "exit": 0,
+  "seconds": 0.3167,
+  "peak_rss_MiB": 18.62,
+  "peak_pss_MiB": 16.28,
+  "samples": 13,
+  "period": 0.02
+}

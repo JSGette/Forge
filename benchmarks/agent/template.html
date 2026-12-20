@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Forge and Bazel · Datadog Agent</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#1b2b3d;background:#f3f5f7;font:16px/1.53 system-ui,sans-serif;--f:#007761;--b:#4146ba}main{width:min(1130px,96%);margin:38px auto 70px}header{padding:10px 12px 12px}h1{font-size:clamp(34px,6vw,63px);letter-spacing:-.05em;line-height:1.04;margin:16px 0 20px}h2{font-size:23px;margin:0 0 12px;letter-spacing:-.025em}p{max-width:90ch;margin:12px 0}code,.mono{font: .95em ui-monospace,monospace;overflow-wrap:anywhere}header b{font-size:12px;color:#49627b;letter-spacing:.13em;text-transform:uppercase}section,details{margin:16px 0;background:white;border:1px solid #dfe4ea;border-radius:16px;padding:clamp(13px,3vw,30px)}small,.hint{display:block;color:#546476;font-weight:400;font-size:14px}.scroll{overflow-x:auto}table{border-collapse:collapse;font-size:15px;white-space:nowrap;width:100%;font-variant-numeric:tabular-nums}tr{border-bottom:1px solid #e6eaef}tbody tr:last-child{border:0}td,th{padding:12px;text-align:right;font-weight:500}th:first-child{text-align:left;padding-left:1px}thead th{text-align:center;font-size:13px;font-weight:650}thead tr+tr th{text-align:right}td{font-family:ui-monospace,monospace}.best{font-weight:bold;background:#f1f7f8}.forge{color:var(--f)}.bazel{color:var(--b)}.row{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}.row h2{margin:0}select{font:inherit;background:#f6f7fa;color:inherit;padding:7px 12px;border:1px solid #d4dce6;border-radius:8px;max-width:100%}.legend{display:flex;gap:16px;flex-wrap:wrap;margin:15px 0 3px;font-size:14px}.legend b:before{content:"";display:inline-block;width:21px;height:3px;vertical-align:middle;background:currentColor;margin:0 6px 3px 0}#chart{position:relative}canvas{display:block;width:100%;height:clamp(245px,32vw,342px);cursor:crosshair;touch-action:pan-y}#tip{position:absolute;background:#fff;border:1px solid #d5dfe6;padding:8px 12px;font-size:13px;font-weight:600;line-height:1.7;border-radius:9px;box-shadow:0 3px 13px #24364e14;pointer-events:none}summary{cursor:pointer;font-size:18px;font-weight:600}li{margin:8px 0}ul{padding-left:21px}a{color:var(--b)}@media(max-width:680px){td,th{padding:9px}main{margin-top:12px}.scroll{font-size:13px}table{font-size:14px}h2{font-size:20px}}
+</style></head>
+<body><main>
+<header><b>Datadog Agent &nbsp; / &nbsp; Linux amd64 &nbsp; / &nbsp; 4 CPU · 16 GiB</b>
+<h1><span class="forge">Forge</span> and <span class="bazel">Bazel</span> 9.4.0</h1>
+<p>Historical build of <code>//cmd/agent:agent</code> from upstream BUILD files at <a href="https://github.com/DataDog/datadog-agent/tree/c5aebd27aec2f3175bfa467ec20d1110291465c5">c5aebd27aec2</a>. One machine and checkout, up to four jobs, Go 1.27.5, remote cache disabled. This predates the Go snapshot and LLD changes.</p>
+</header>
+<section>
+<h2>Build time and resources</h2>
+<p>@@verdict@@</p>
+<div class="scroll"><table>
+<thead><tr><th>Scenario</th><th colspan="2">Time, s</th><th colspan="2">CPU, s</th><th colspan="2">Peak PSS, GiB</th><th colspan="2">Managers, MiB</th></tr>
+<tr><th></th><th class="forge">Forge</th><th class="bazel">Bazel</th><th class="forge">Forge</th><th class="bazel">Bazel</th><th class="forge">Forge</th><th class="bazel">Bazel</th><th class="forge">Forge</th><th class="bazel">Bazel</th></tr></thead>
+<tbody>@@table@@</tbody></table></div>
+<p class="hint">Each column uses its own median. Lower values are highlighted. PSS divides shared pages between processes. The tree includes compilers and the linker. The final columns track the build managers, including the Bazel JVM.</p>
+</section>
+<section>
+<h2>Repeats without memory sampling</h2>
+<p>@@steady@@</p>
+<p class="hint">Ten unchanged builds after one warm-up, without reading smaps_rollup. Bazel kept its server. Forge used a separate copy of a populated cache for the same revision. Both cache state and the monitor changed, so the difference cannot isolate monitoring overhead.</p>
+</section>
+<section>
+<div class="row"><h2>Memory over time</h2>
+<select id="run" aria-label="Run"><option value="cold">Full build</option></select>
+<select id="metric" aria-label="Metric"><option value="1">All processes · PSS</option><option value="2">Managers · PSS</option><option value="3">Largest Go compiler · PSS</option><option value="4">All processes · RSS</option></select></div>
+<div class="legend"><b class="forge">Forge</b><b class="bazel">Bazel</b><span id="label"></span></div>
+<div id="chart"><canvas id="plot" role="img" aria-label="Memory use over time"></canvas><div id="tip" hidden></div></div>
+<small>The x-axis is seconds since startup. Hover or touch for the nearest measurement. Lines end when the command exits.</small>
+<p>@@memory@@ Ten seconds after the last check, the Bazel server still used @@idle@@ GiB PSS. Forge left no background process.</p>
+</section>
+<section><h2>Where the time went</h2>
+<p>The longest Forge action compiled <code>datadogV2</code> in 170.5 s. Bazel first logged that package around 292 s. Around 426 s it was the sole active task for about 28 s. Peak tree PSS occurred in that interval. Prioritizing expensive packages warrants a separate experiment.</p>
+<p>Forge ran four actions per version string edit. Final linking took 12.1–14.1 s. Each builder took about 15 s per edit, leaving little room for analysis caching alone to help.</p></section>
+<section><h2>Disk usage after the full build</h2>
+<div class="scroll"><table><thead><tr><th>System</th><th>Outputs, GiB</th><th>External files, GiB</th><th>agent, MiB</th></tr></thead><tbody>@@disk@@</tbody></table></div>
+<p class="hint">Disk usage from <code>du -sk</code> covers the Forge action cache and go-tools kit, or bazel-out and external. Directory contents differ. Some Bazel tools live in bazel-out. Counts exclude sources, download caches and temporary files. File size comes from stat.</p></section>
+<details><summary>Individual measurements</summary>
+<div class="scroll"><table><thead><tr><th></th><th colspan="2">Time, s</th><th colspan="2">CPU, s</th><th colspan="2">Peak PSS, MiB</th><th colspan="2">Peak RSS, MiB</th><th colspan="2">Monitor CPU, s</th></tr><tr><th>Run</th>@@heads@@</tr></thead><tbody>@@raw@@</tbody></table></div>
+<p class="hint">The control build after restoring sources is excluded. Monitor CPU is excluded from build CPU, though observation can affect wall time.</p></details>
+<section><h2>Test conditions</h2>
+<ul>
+<li>Debian 13 on an AMD EPYC 9V45 VM with cgroup limits of 4 CPUs and 16 GiB. All Forge runs preceded Bazel. The page cache was retained. A single full run is indicative.</li>
+<li>Tools and dependencies were prepared. Bazel ran analysis with <code>--nobuild</code> and built protoc-gen-go, libpython, libseccomp and stdlib in separate batch processes. Timings exclude that preparation.</li>
+<li>Three distinct edits changed a string in <code>cmd/agent/subcommands/version/command.go</code>. After every build we checked <code>agent version</code> and the expected marker. This does not exercise daemon behavior.</li>
+<li>Wall time runs from command startup to exit. CPU includes user and system time, with deltas for the Bazel server and its reaped descendants. Samples cover the process tree at 200 ms for full builds, 40 ms for repeats and 100 ms for edits. Brief peaks can be missed.</li>
+<li>Bazel used linux-sandbox. Forge ran unsandboxed local actions with specialized adapters. These measurements cannot isolate the cost of sandboxing or language choice.</li>
+</ul></section></main>
+<script>
+const samples=@@traces@@, stats=@@stats@@;
+const $=id=>document.getElementById(id);
+const run=$("run"), metric=$("metric"), canvas=$("plot"), ctx=canvas.getContext("2d"), tip=$("tip");
+for(const [group,caption,n] of [["warm","No changes",5],["edit","Edit",3]]){
+ for(let i=1;i<=n;i++)run.add(new Option(caption+" · "+i,group+i));
+}
+const colors=["#007761","#4146ba"], tools=["forge","bazel"], names=["Forge","Bazel"];
+const f=(n,d=2)=>n.toLocaleString("en-US",{minimumFractionDigits:d,maximumFractionDigits:d});
+function draw(px){
+ const width=canvas.clientWidth,height=canvas.clientHeight,scale=window.devicePixelRatio||1;
+ canvas.width=width*scale;canvas.height=height*scale;ctx.scale(scale,scale);
+ const left=48,top=20,w=width-left-20,h=height-top-32;
+ const key=Number(metric.value), ids=tools.map(t=>t+"-"+run.value);
+ const data=ids.map(id=>samples[id]),ends=ids.map(id=>stats[id].wall_s);
+ const maximum=Math.max(...ends),ymax=Math.max(...data.flat().map(a=>a[key]));
+ const unit=ymax<1048576?1024:1048576, suffix=unit===1024?"MiB":"GiB";
+ const step=Math.max(unit===1024?1:.1,Math.ceil(ymax/unit/4*(unit===1024?1:10))/(unit===1024?1:10));
+ const x=v=>left+v/maximum*w,y=v=>top+h-v/unit/step/4*h;
+ $("label").textContent=names.map((name,i)=>name+" "+f(ends[i])+" s").join("  /  ");
+ ctx.lineWidth=1;ctx.font="12px system-ui";ctx.fillStyle="#546476";ctx.strokeStyle="#dce4ec";ctx.textAlign="right";
+ ctx.fillText(suffix,left-9,11);
+ for(let i=0;i<5;i++){
+  const yy=top+h-i*h/4;ctx.fillText(f(step*i,unit===1024?0:1),left-9,yy+4);
+  ctx.beginPath();ctx.moveTo(left,yy);ctx.lineTo(left+w,yy);ctx.stroke();
+ }
+ const ticks=width<500?4:8;ctx.textAlign="center";
+ for(let i=0;i<=ticks;i++) ctx.fillText(f(maximum*i/ticks,maximum>=50?0:1),left+w*i/ticks,height-9);
+ const active=Number.isFinite(px);
+ const pos=Math.max(left,Math.min(w+left,px)),time=(pos-left)/w*maximum;
+ if(active){ctx.beginPath();ctx.moveTo(pos,top);ctx.lineTo(pos,top+h);ctx.strokeStyle="#8296ad";ctx.stroke()}
+ tip.hidden=!active;tip.innerHTML=active?f(time)+" s":"";
+ data.forEach((series,i)=>{
+  ctx.strokeStyle=colors[i];ctx.lineWidth=1.8;ctx.beginPath();
+  series.forEach(a=>ctx.lineTo(x(a[0]),y(a[key])));
+  ctx.stroke();
+  if(!active)return;
+  const point=series.reduce((a,b)=>Math.abs(a[0]-time)<Math.abs(b[0]-time)?a:b);
+  const done=time>ends[i];if(!done){
+   ctx.fillStyle=colors[i];ctx.beginPath();ctx.arc(x(point[0]),y(point[key]),4,0,Math.PI*2);ctx.fill();
+  }
+  tip.innerHTML+='<div class="'+tools[i]+'">'+names[i]+" · "+(done?"done":f(point[key]/unit)+" "+suffix)+"</div>";
+ });
+ if(active){tip.style.left=Math.max(0,Math.min(width-tip.offsetWidth,pos<width/2?pos+10:pos-10-tip.offsetWidth))+"px";tip.style.top="8px"}
+}
+canvas.onpointermove=e=>draw(e.clientX-canvas.getBoundingClientRect().left);
+canvas.onpointerdown=canvas.onpointermove;
+canvas.onpointerleave=metric.onchange=run.onchange=window.onresize=()=>draw();
+draw();
+</script></body></html>

@@ -1,0 +1,277 @@
+{
+  "normal": {
+    "before": {
+      "wall_s": {
+        "n": 4,
+        "median": 15.616361972497543,
+        "min": 13.126609553997696,
+        "max": 18.72204530399904
+      },
+      "link_s": {
+        "n": 4,
+        "median": 13.686,
+        "min": 11.63,
+        "max": 15.924
+      },
+      "cpu_s": {
+        "n": 4,
+        "median": 17.8200135,
+        "min": 15.195528999999999,
+        "max": 21.377088
+      },
+      "peak_rss_MiB": {
+        "n": 4,
+        "median": 3397.646484375,
+        "min": 3378.3125,
+        "max": 3410.3359375
+      },
+      "binary_bytes": {
+        "n": 4,
+        "median": 176597496.0,
+        "min": 176597496,
+        "max": 176597496
+      }
+    },
+    "after": {
+      "wall_s": {
+        "n": 4,
+        "median": 12.98381813299784,
+        "min": 10.367805920999672,
+        "max": 15.523314318998018
+      },
+      "link_s": {
+        "n": 4,
+        "median": 10.9625,
+        "min": 8.354,
+        "max": 12.706
+      },
+      "cpu_s": {
+        "n": 4,
+        "median": 18.263559,
+        "min": 14.33582,
+        "max": 20.735461
+      },
+      "peak_rss_MiB": {
+        "n": 4,
+        "median": 3707.87890625,
+        "min": 3621.87890625,
+        "max": 3787.59375
+      },
+      "binary_bytes": {
+        "n": 4,
+        "median": 180058744.0,
+        "min": 180058744,
+        "max": 180058744
+      }
+    },
+    "wins": 4,
+    "delta_pct": {
+      "wall_s": -16.857600023206153,
+      "link_s": -19.899897705684644,
+      "cpu_s": 2.4890301009031113,
+      "peak_rss_MiB": 9.130803434132662,
+      "binary_bytes": 1.9599643700497271
+    }
+  },
+  "fast": {
+    "before": {
+      "wall_s": {
+        "n": 4,
+        "median": 11.467599463001534,
+        "min": 9.0480087620017,
+        "max": 12.915127100997779
+      },
+      "link_s": {
+        "n": 4,
+        "median": 9.6375,
+        "min": 7.192,
+        "max": 10.316
+      },
+      "cpu_s": {
+        "n": 4,
+        "median": 12.582141,
+        "min": 9.891871,
+        "max": 14.306493
+      },
+      "peak_rss_MiB": {
+        "n": 4,
+        "median": 3127.494140625,
+        "min": 3085.55078125,
+        "max": 3159.9140625
+      },
+      "binary_bytes": {
+        "n": 4,
+        "median": 145777848.0,
+        "min": 145777848,
+        "max": 145777848
+      }
+    },
+    "after": {
+      "wall_s": {
+        "n": 4,
+        "median": 10.642672853999102,
+        "min": 8.586374596998212,
+        "max": 11.742466037998383
+      },
+      "link_s": {
+        "n": 4,
+        "median": 9.214,
+        "min": 7.238,
+        "max": 10.223
+      },
+      "cpu_s": {
+        "n": 4,
+        "median": 12.6563555,
+        "min": 10.163377,
+        "max": 13.754506
+      },
+      "peak_rss_MiB": {
+        "n": 4,
+        "median": 3238.259765625,
+        "min": 3237.30078125,
+        "max": 3240.21875
+      },
+      "binary_bytes": {
+        "n": 4,
+        "median": 145878400.0,
+        "min": 145878400,
+        "max": 145878400
+      }
+    },
+    "wins": 3,
+    "delta_pct": {
+      "wall_s": -7.19354222009525,
+      "link_s": -4.394293125810622,
+      "cpu_s": 0.5898399962295686,
+      "peak_rss_MiB": 3.54167330199584,
+      "binary_bytes": 0.06897618628585178
+    }
+  },
+  "tree": {
+    "before": {
+      "wall_s": {
+        "n": 4,
+        "median": 16.156750000000002,
+        "min": 14.9949,
+        "max": 19.6404
+      },
+      "cpu_s": {
+        "n": 4,
+        "median": 18.3475,
+        "min": 16.8762,
+        "max": 22.3085
+      },
+      "peak_pss_MiB": {
+        "n": 4,
+        "median": 3609.58,
+        "min": 3588.28,
+        "max": 3614.11
+      },
+      "manager_peak_MiB": {
+        "n": 4,
+        "median": 186.22,
+        "min": 186.14,
+        "max": 186.35
+      }
+    },
+    "after": {
+      "wall_s": {
+        "n": 4,
+        "median": 11.658999999999999,
+        "min": 10.6205,
+        "max": 12.6474
+      },
+      "cpu_s": {
+        "n": 4,
+        "median": 15.7146,
+        "min": 14.1425,
+        "max": 17.1435
+      },
+      "peak_pss_MiB": {
+        "n": 4,
+        "median": 4248.379999999999,
+        "min": 4205.97,
+        "max": 4293.93
+      },
+      "manager_peak_MiB": {
+        "n": 4,
+        "median": 186.025,
+        "min": 185.82,
+        "max": 186.12
+      }
+    },
+    "bazel": {
+      "wall_s": {
+        "n": 3,
+        "median": 15.6565,
+        "min": 14.4235,
+        "max": 17.199
+      },
+      "cpu_s": {
+        "n": 3,
+        "median": 21.5363,
+        "min": 19.6899,
+        "max": 23.5101
+      },
+      "peak_pss_MiB": {
+        "n": 3,
+        "median": 6935.88,
+        "min": 6406.66,
+        "max": 6950.28
+      },
+      "manager_peak_MiB": {
+        "n": 3,
+        "median": 3329.78,
+        "min": 3320.29,
+        "max": 3332.49
+      }
+    }
+  },
+  "build": {
+    "cold": {
+      "wall": 382.92018913399806,
+      "cpu": 1442.172395,
+      "actions": 3766,
+      "hits": 0,
+      "link": 13.348,
+      "version": "Agent 7.88.0-localbuild - Commit: dev - Serialization version: v5.0.218 - Go version: go1.27.5",
+      "path": "/example/scratch/dd/link/after-cache/daf1788c24f1400ef5351ead907bf13860c7118a29d1148f31e5f1e0319efb3f/out"
+    },
+    "warm1": {
+      "wall": 0.2816343269951176,
+      "cpu": 0.2806989999999132,
+      "actions": 0,
+      "hits": 3766,
+      "link": null,
+      "version": "Agent 7.88.0-localbuild - Commit: dev - Serialization version: v5.0.218 - Go version: go1.27.5",
+      "path": "/example/scratch/dd/link/after-cache/daf1788c24f1400ef5351ead907bf13860c7118a29d1148f31e5f1e0319efb3f/out"
+    },
+    "warm2": {
+      "wall": 0.7948308800041559,
+      "cpu": 0.7884109999999964,
+      "actions": 0,
+      "hits": 3766,
+      "link": null,
+      "version": "Agent 7.88.0-localbuild - Commit: dev - Serialization version: v5.0.218 - Go version: go1.27.5",
+      "path": "/example/scratch/dd/link/after-cache/daf1788c24f1400ef5351ead907bf13860c7118a29d1148f31e5f1e0319efb3f/out"
+    },
+    "fastprime": {
+      "wall": 9.99207341800502,
+      "cpu": 11.917007999999896,
+      "actions": 1,
+      "hits": 3765,
+      "link": 8.611,
+      "version": "Agent 7.88.0-localbuild - Commit: dev - Serialization version: v5.0.218 - Go version: go1.27.5",
+      "path": "/example/scratch/dd/link/after-cache/8c1305e7ecbe47509449ae18c82b2f88f4a90ed9f0fc29168e540a00dbc97c8f/out"
+    },
+    "fastwarm": {
+      "wall": 0.2741690680049942,
+      "cpu": 0.27302499999996144,
+      "actions": 0,
+      "hits": 3766,
+      "link": null,
+      "version": "Agent 7.88.0-localbuild - Commit: dev - Serialization version: v5.0.218 - Go version: go1.27.5",
+      "path": "/example/scratch/dd/link/after-cache/8c1305e7ecbe47509449ae18c82b2f88f4a90ed9f0fc29168e540a00dbc97c8f/out"
+    }
+  }
+}

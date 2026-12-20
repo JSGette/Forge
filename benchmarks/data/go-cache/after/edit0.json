@@ -1,0 +1,9 @@
+{
+  "wall": 12.823702075998881,
+  "cpu": 14.536019999999986,
+  "actions": 3,
+  "hits": 3763,
+  "link": 11.113,
+  "version": "AgentPerf0 7.88.0-localbuild - Commit: dev - Serialization version: v5.0.218 - Go version: go1.27.5",
+  "path": "/example/scratch/dd/opt/after-cache/75b13c40bc3c05931bc93d07e064e487781d09859b07869b5856d29836f01347/out"
+}

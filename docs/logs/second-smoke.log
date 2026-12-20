@@ -1,0 +1,19 @@
+bazel 11.0.0-pre.master-1d29529090d6
+Extracting Bazel installation...
+Build label: 11.0.0-pre.master-1d29529090d6
+//:hello
+INFO: Analyzed target //:hello (5 packages loaded, 8 targets configured).
+INFO: Found 1 target...
+Target //:hello up-to-date:
+  bazel-bin/hello.txt
+INFO: Elapsed time: 1.708s, Critical Path: 0.03s
+INFO: 2 processes: 1 internal, 1 local.
+INFO: Build completed successfully, 2 total actions
+INFO: Analyzed target //:hello (5 packages loaded, 8 targets configured).
+INFO: Found 1 target...
+Target //:hello up-to-date:
+  bazel-bin/hello.txt
+INFO: Elapsed time: 2.046s, Critical Path: 0.04s
+INFO: 2 processes: 1 internal, 1 local.
+INFO: Build completed successfully, 2 total actions
+Bazel smoke test passed

@@ -1,0 +1,3 @@
+# A space marks a blank context line in unified diffs.
+*.patch -whitespace
+*.csv text eol=lf

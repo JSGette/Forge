@@ -1,0 +1,12 @@
+{
+  "name": "edit",
+  "command": [
+    "./run"
+  ],
+  "exit": 0,
+  "seconds": 1.7443,
+  "peak_rss_MiB": 303.75,
+  "peak_pss_MiB": 297.16,
+  "samples": 86,
+  "period": 0.02
+}

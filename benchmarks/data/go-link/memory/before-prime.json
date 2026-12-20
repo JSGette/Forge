@@ -1,0 +1,20 @@
+{
+  "tool": "before",
+  "scenario": "prime",
+  "exit": 0,
+  "wall_s": 9.7744,
+  "cpu_user_s": 4.9482,
+  "cpu_sys_s": 3.4665,
+  "cpu_s": 8.4147,
+  "avg_cores": 0.861,
+  "monitor_cpu_s": 1.0564,
+  "cgroup_cpu_s": 9.9146,
+  "samples": 97,
+  "period_s": 0.1,
+  "server_pid": null,
+  "peak_rss_MiB": 211.7,
+  "peak_pss_MiB": 210.96,
+  "manager_peak_MiB": 210.96,
+  "go_compile_peak_MiB": 0.0,
+  "retained_MiB": 0.0
+}

@@ -1,0 +1,17 @@
+{
+  "name": "edit",
+  "command": [
+    "../../forge/forge",
+    "//src:bazel",
+    "--cache",
+    "cache",
+    "--src",
+    "../clean-query-2"
+  ],
+  "exit": 0,
+  "seconds": 1.7547,
+  "peak_rss_MiB": 294.55,
+  "peak_pss_MiB": 287.88,
+  "samples": 86,
+  "period": 0.02
+}

@@ -1,0 +1,5 @@
+#!/bin/bash
+set -eu
+d=$(dirname "$(realpath "$0")")
+cd "$d/tree"
+exec "$d/bazel-9.3.3-linux-x86_64" --ignore_all_rc_files --output_user_root="$d/catter-root" --host_jvm_args=-Djavax.net.ssl.trustStore=/etc/ssl/certs/java/cacerts --host_jvm_args=-XX:ActiveProcessorCount=4 --host_jvm_args=-Xmx6g --max_idle_secs=600 "$@" --repository_cache="$d/../deps/derived/repository_cache" --jobs=3 --downloader_config=bazel_downloader.cfg --deleted_packages=third_party/remoteapis

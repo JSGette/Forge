@@ -1,0 +1,12 @@
+com.google.auto.value.processor.AutoAnnotationProcessor
+com.google.auto.value.processor.AutoBuilderProcessor
+com.google.auto.value.processor.AutoOneOfProcessor
+com.google.auto.value.processor.AutoValueProcessor
+com.ryanharter.auto.value.gson.factory.AutoValueGsonAdapterFactoryProcessor
+com.google.devtools.common.options.processor.OptionProcessor
+com.google.devtools.common.options.processor.OptionsClassProcessor
+com.google.auto.service.processor.AutoServiceProcessor
+com.google.devtools.build.lib.skyframe.serialization.autocodec.SerializationConstantProcessor
+com.google.devtools.build.lib.skyframe.serialization.autocodec.AutoCodecProcessor
+net.starlark.java.annot.processor.StarlarkMethodProcessor
+com.google.devtools.build.lib.analysis.starlark.annotations.processor.StarlarkConfigurationFieldProcessor

@@ -1,0 +1,4 @@
+#!/bin/bash
+set -eu
+d=$(dirname "$(realpath "$0")")
+exec "$d/../../forge/forge" build -j 3 --src "$d/tree" --cache "$d/fg-cache" "$@"

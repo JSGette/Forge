@@ -1,0 +1,15 @@
+{
+  "name": "isolated-warm-3",
+  "command": [
+    "./fg",
+    "//src:bazel",
+    "--cache",
+    "isolated"
+  ],
+  "exit": 0,
+  "seconds": 11.3311,
+  "peak_rss_MiB": 31.44,
+  "peak_pss_MiB": 29.11,
+  "samples": 113,
+  "period": 0.1
+}

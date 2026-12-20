@@ -1,0 +1,2 @@
+filegroup(name="top", srcs=[":bottom"])
+filegroup(name="bottom",srcs=[])

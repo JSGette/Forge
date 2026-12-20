@@ -1,0 +1,16 @@
+Extracting Bazel installation...
+Starting local Bazel server (11.0.0-pre.master-1d29529090d6) and connecting to it...
+Computing main repo mapping:
+Loading:
+Loading: 0 packages loaded
+Analyzing: target //:hello (5 packages loaded, 6 targets configured)
+Analyzing: target //:hello (5 packages loaded, 6 targets configured)
+
+INFO: Analyzed target //:hello (6 packages loaded, 8 targets configured).
+INFO: Found 1 target...
+Target //:hello up-to-date:
+  bazel-bin/hello.txt
+INFO: Elapsed time: 1.579s, Critical Path: 0.02s
+INFO: 2 processes: 1 internal, 1 local.
+INFO: Build completed successfully, 2 total actions
+Bazel server 9049 handled all requests

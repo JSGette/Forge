@@ -1,0 +1,12 @@
+{
+  "cold": {
+    "binary_bytes": 176597496,
+    "debug_info": true,
+    "sha256": "a9320cf1c5c47c81d4ef4efc4c6808f61c24f66d50dbbdaf75b1fae5e77c1d94"
+  },
+  "fastprime": {
+    "binary_bytes": 145777848,
+    "debug_info": false,
+    "sha256": "6568d068a5d04b9146e5b9215eb125026735b95fde3af07a0e067697861bf5ed"
+  }
+}

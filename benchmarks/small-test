@@ -1,0 +1,20 @@
+#!/bin/bash
+set -euo pipefail
+out=tree/src/tools/simple_catter/simple_catter.cc
+test "$(git -C tree diff --name-only -- src/tools/simple_catter/simple_catter.cc)" = ""
+cp "$out" catter.original
+trap 'cp catter.original "$out"' EXIT
+target=//src/tools/simple_catter:simple_catter
+f() { python3 measure.py --period .02 "forge-cc-$1" ./fg "$target" --cache cc-cache; }
+b() { python3 measure.py --root catter-root --period .02 "bazel-cc-$1" ./small build "$target"; }
+f cold
+b cold
+for t in 1 2 3; do
+    f "warm-$t"
+    b "warm-$t"
+done
+for t in 1 2 3; do
+    echo "// benchmark edit $t" >>"$out"
+    b "edit-$t"
+    f "edit-$t"
+done

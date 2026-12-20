@@ -1,0 +1,12 @@
+{
+  "name": "warm-3",
+  "command": [
+    "./run"
+  ],
+  "exit": 0,
+  "seconds": 0.389,
+  "peak_rss_MiB": 36.02,
+  "peak_pss_MiB": 33.75,
+  "samples": 20,
+  "period": 0.02
+}

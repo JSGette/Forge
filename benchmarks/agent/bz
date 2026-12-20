@@ -1,0 +1,16 @@
+#!/bin/bash
+set -euo pipefail
+p=$(dirname "$(realpath "$0")")
+d=$(dirname "$p")
+cd "$p/src"
+export DD_BAZEL_REMOTE_CACHE=off BAZELISK_HOME="$d/bk" GOMODCACHE="/dev/shm/agent-compare-gomod" GOCACHE="$d/gocache" PATH="$d/bin:$PATH"
+mode=${1:-run}
+startup=(--output_user_root="$d/root" --host_jvm_args=-Djavax.net.ssl.trustStore=/etc/ssl/certs/java/cacerts --host_jvm_args=-XX:ActiveProcessorCount=4 --host_jvm_args=-Xmx6g --max_idle_secs=600)
+flags=(--downloader_config= --config=no-remote-cache --lockfile_mode=error --repo_env=HTTPS_PROXY --repo_env=HTTP_PROXY --repo_env=NO_PROXY --distdir="$d/dist" --jobs=4 --repository_cache="$d/../deps/derived/repository_cache" --repo_contents_cache=)
+case "$mode" in
+  fetch) exec bazelisk --batch "${startup[@]}" build //cmd/agent:agent --nobuild "${flags[@]}" ;;
+  tools) exec bazelisk --batch "${startup[@]}" build @org_golang_google_protobuf//cmd/protoc-gen-go @cpython//:libpython @libseccomp//:libseccomp @rules_go//:stdlib --@rules_go//go/config:tags=netcgo "${flags[@]}" ;;
+  run) exec bazelisk "${startup[@]}" build //cmd/agent:agent "${flags[@]}" ;;
+  shutdown) if [[ -f "$p/extra-series" ]]; then python3 "$p/steady.py" bazel >"$p/steady.log" 2>&1 || echo "steady series failed" > "$p/steady.error"; fi; exec bazelisk "${startup[@]}" shutdown ;;
+  *) exit 2 ;;
+esac

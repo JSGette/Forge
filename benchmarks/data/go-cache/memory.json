@@ -1,0 +1,98 @@
+[
+  {
+    "tool": "before",
+    "iteration": 0,
+    "wall": 17.673334295999666,
+    "cpu": 12.864281,
+    "max_rss_KiB": 193676,
+    "version": "Agent 7.88.0-localbuild - Commit: dev - Serialization version: v5.0.218 - Go version: go1.27.5"
+  },
+  {
+    "tool": "after",
+    "iteration": 0,
+    "wall": 0.4058739339961903,
+    "cpu": 0.405471,
+    "max_rss_KiB": 39428,
+    "version": "Agent 7.88.0-localbuild - Commit: dev - Serialization version: v5.0.218 - Go version: go1.27.5"
+  },
+  {
+    "tool": "before",
+    "iteration": 1,
+    "wall": 1.8802763240018976,
+    "cpu": 1.870652,
+    "max_rss_KiB": 193700,
+    "version": "Agent 7.88.0-localbuild - Commit: dev - Serialization version: v5.0.218 - Go version: go1.27.5"
+  },
+  {
+    "tool": "after",
+    "iteration": 1,
+    "wall": 0.34494481200090377,
+    "cpu": 0.344657,
+    "max_rss_KiB": 39328,
+    "version": "Agent 7.88.0-localbuild - Commit: dev - Serialization version: v5.0.218 - Go version: go1.27.5"
+  },
+  {
+    "tool": "before",
+    "iteration": 2,
+    "wall": 1.6854516370003694,
+    "cpu": 1.6678069999999998,
+    "max_rss_KiB": 193736,
+    "version": "Agent 7.88.0-localbuild - Commit: dev - Serialization version: v5.0.218 - Go version: go1.27.5"
+  },
+  {
+    "tool": "after",
+    "iteration": 2,
+    "wall": 0.2851346850002301,
+    "cpu": 0.284925,
+    "max_rss_KiB": 39492,
+    "version": "Agent 7.88.0-localbuild - Commit: dev - Serialization version: v5.0.218 - Go version: go1.27.5"
+  },
+  {
+    "tool": "before",
+    "iteration": 3,
+    "wall": 1.297310481997556,
+    "cpu": 1.28887,
+    "max_rss_KiB": 193692,
+    "version": "Agent 7.88.0-localbuild - Commit: dev - Serialization version: v5.0.218 - Go version: go1.27.5"
+  },
+  {
+    "tool": "after",
+    "iteration": 3,
+    "wall": 0.30971512499672826,
+    "cpu": 0.30109199999999997,
+    "max_rss_KiB": 39276,
+    "version": "Agent 7.88.0-localbuild - Commit: dev - Serialization version: v5.0.218 - Go version: go1.27.5"
+  },
+  {
+    "tool": "before",
+    "iteration": 4,
+    "wall": 1.5081798369938042,
+    "cpu": 1.4952809999999999,
+    "max_rss_KiB": 193788,
+    "version": "Agent 7.88.0-localbuild - Commit: dev - Serialization version: v5.0.218 - Go version: go1.27.5"
+  },
+  {
+    "tool": "after",
+    "iteration": 4,
+    "wall": 0.24665445600112434,
+    "cpu": 0.24642099999999997,
+    "max_rss_KiB": 39340,
+    "version": "Agent 7.88.0-localbuild - Commit: dev - Serialization version: v5.0.218 - Go version: go1.27.5"
+  },
+  {
+    "tool": "before",
+    "iteration": 5,
+    "wall": 1.3074493300009635,
+    "cpu": 1.294832,
+    "max_rss_KiB": 193700,
+    "version": "Agent 7.88.0-localbuild - Commit: dev - Serialization version: v5.0.218 - Go version: go1.27.5"
+  },
+  {
+    "tool": "after",
+    "iteration": 5,
+    "wall": 0.2429960560039035,
+    "cpu": 0.24187299999999998,
+    "max_rss_KiB": 39364,
+    "version": "Agent 7.88.0-localbuild - Commit: dev - Serialization version: v5.0.218 - Go version: go1.27.5"
+  }
+]

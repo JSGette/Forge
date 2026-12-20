@@ -1,0 +1,12 @@
+{
+  "name": "cold",
+  "command": [
+    "./run"
+  ],
+  "exit": 0,
+  "seconds": 127.6103,
+  "peak_rss_MiB": 3145.73,
+  "peak_pss_MiB": 3139.1,
+  "samples": 1268,
+  "period": 0.1
+}

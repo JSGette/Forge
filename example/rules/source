@@ -1,0 +1,1 @@
+cp "$SRC/message.txt" "$OUT/text"

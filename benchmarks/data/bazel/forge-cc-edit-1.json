@@ -1,0 +1,15 @@
+{
+  "name": "forge-cc-edit-1",
+  "command": [
+    "./fg",
+    "//src/tools/simple_catter:simple_catter",
+    "--cache",
+    "cc-cache"
+  ],
+  "exit": 0,
+  "seconds": 0.5947,
+  "peak_rss_MiB": 92.32,
+  "peak_pss_MiB": 85.31,
+  "samples": 30,
+  "period": 0.02
+}

@@ -1,0 +1,24 @@
+{
+  "name": "after-2",
+  "command": [
+    "/example/forge/forge",
+    "build",
+    "//src:bazel",
+    "--graph",
+    "--verify",
+    "--cache",
+    "/example/scratch/rs/analysis/after-cache",
+    "--tools",
+    "/example/scratch",
+    "--src",
+    "/example/scratch/bazel",
+    "--dump",
+    "/example/scratch/rs/analysis/after-graph.json"
+  ],
+  "exit": 0,
+  "seconds": 0.3038,
+  "peak_rss_MiB": 45.66,
+  "peak_pss_MiB": 44.92,
+  "samples": 31,
+  "period": 0.01
+}

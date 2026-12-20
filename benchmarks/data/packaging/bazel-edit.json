@@ -1,0 +1,14 @@
+{
+  "name": "bazel-edit",
+  "command": [
+    "./bz",
+    "build",
+    "//src:bazel"
+  ],
+  "exit": 0,
+  "seconds": 0.7176,
+  "peak_rss_MiB": 3564.31,
+  "peak_pss_MiB": 3560.42,
+  "samples": 8,
+  "period": 0.1
+}

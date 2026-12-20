@@ -1,0 +1,14 @@
+{
+  "name": "bazel-cc-edit-3",
+  "command": [
+    "./small",
+    "build",
+    "//src/tools/simple_catter:simple_catter"
+  ],
+  "exit": 0,
+  "seconds": 0.3797,
+  "peak_rss_MiB": 503.48,
+  "peak_pss_MiB": 497.3,
+  "samples": 19,
+  "period": 0.02
+}

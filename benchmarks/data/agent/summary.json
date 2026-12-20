@@ -1,0 +1,134 @@
+{
+  "forge": {
+    "cold": {
+      "wall_s": 304.1322,
+      "cpu_s": 1091.0839,
+      "avg_cores": 3.588,
+      "peak_rss_MiB": 9806.28,
+      "peak_pss_MiB": 9699.19,
+      "manager_peak_MiB": 195.84,
+      "go_compile_peak_MiB": 8189.17,
+      "retained_MiB": 0.0,
+      "monitor_cpu_s": 63.4947,
+      "range_s": [
+        304.1322,
+        304.1322
+      ],
+      "count": 1
+    },
+    "warm": {
+      "wall_s": 1.7084,
+      "cpu_s": 1.6817,
+      "avg_cores": 0.984,
+      "peak_rss_MiB": 193.36,
+      "peak_pss_MiB": 192.62,
+      "manager_peak_MiB": 192.62,
+      "go_compile_peak_MiB": 0.0,
+      "retained_MiB": 0.0,
+      "monitor_cpu_s": 0.2339,
+      "range_s": [
+        1.2454,
+        1.8749
+      ],
+      "count": 5
+    },
+    "edit": {
+      "wall_s": 14.9632,
+      "cpu_s": 16.8119,
+      "avg_cores": 1.126,
+      "peak_rss_MiB": 3627.34,
+      "peak_pss_MiB": 3620.27,
+      "manager_peak_MiB": 201.93,
+      "go_compile_peak_MiB": 44.59,
+      "retained_MiB": 0.0,
+      "monitor_cpu_s": 4.9494,
+      "range_s": [
+        13.5983,
+        15.84
+      ],
+      "count": 3
+    },
+    "steady": {
+      "wall_s": 1.6351,
+      "cpu_s": 1.6176,
+      "count": 10,
+      "range_s": [
+        1.2603,
+        2.1433
+      ]
+    },
+    "executable_bytes": 176597496,
+    "outputs_KiB": 4099504,
+    "inputs_KiB": 1025624,
+    "restore_s": 3.3069
+  },
+  "bazel": {
+    "cold": {
+      "wall_s": 480.3383,
+      "cpu_s": 1605.6137,
+      "avg_cores": 3.343,
+      "peak_rss_MiB": 11968.24,
+      "peak_pss_MiB": 11963.45,
+      "manager_peak_MiB": 4571.78,
+      "go_compile_peak_MiB": 8281.16,
+      "retained_MiB": 3609.42,
+      "monitor_cpu_s": 169.4835,
+      "range_s": [
+        480.3383,
+        480.3383
+      ],
+      "count": 1
+    },
+    "warm": {
+      "wall_s": 2.1259,
+      "cpu_s": 3.3784,
+      "avg_cores": 1.84,
+      "peak_rss_MiB": 3319.17,
+      "peak_pss_MiB": 3316.78,
+      "manager_peak_MiB": 3316.78,
+      "go_compile_peak_MiB": 0.0,
+      "retained_MiB": 3298.48,
+      "monitor_cpu_s": 1.8146,
+      "range_s": [
+        1.6628,
+        3.0264
+      ],
+      "count": 5
+    },
+    "edit": {
+      "wall_s": 15.6565,
+      "cpu_s": 21.5363,
+      "avg_cores": 1.367,
+      "peak_rss_MiB": 6942.43,
+      "peak_pss_MiB": 6935.88,
+      "manager_peak_MiB": 3329.78,
+      "go_compile_peak_MiB": 51.16,
+      "retained_MiB": 3304.79,
+      "monitor_cpu_s": 9.8252,
+      "range_s": [
+        14.4235,
+        17.199
+      ],
+      "count": 3
+    },
+    "steady": {
+      "wall_s": 1.54935,
+      "cpu_s": 3.79885,
+      "count": 10,
+      "range_s": [
+        1.1234,
+        2.0534
+      ]
+    },
+    "executable_bytes": 181473024,
+    "outputs_KiB": 5088220,
+    "inputs_KiB": 6271604,
+    "restore_s": 14.6874
+  },
+  "idle_bazel": {
+    "pid": 386481,
+    "delay_s": 10,
+    "pss_MiB": 2791.6025390625,
+    "rss_MiB": 2792.5703125
+  }
+}

@@ -1,0 +1,91 @@
+warning: source repository is shallow, ignoring --local
+warning: --local is ignored
+hit a_auto_annotation_plugin_a08a1491ef
+hit a_auto_builder_plugin_b52df87ebb
+hit a_auto_oneof_plugin_7dbcfab61e
+hit a_auto_value_plugin_569d619e6c
+hit a_auto_value_gson_plugin_634cf2598f
+hit a_rust_ffi_rs_94a8292aeb
+hit a_copy_link_jni_header_4d4d779ebe
+hit a_copy_link_jni_md_header_a7dfe44f2c
+hit a_auto_service_plugin_e86e4a6ca5
+hit a_processor_b2c933ab5a
+hit a_license_e1ae1ca286
+hit a_zipper_d78daf90ad
+hit a_process_wrapper_3c9020ee28
+hit a_linux_sandbox_8c55f13ef1
+hit a_libcpu_profiler_so_c6ba47cbfa
+hit a_xcode_locator_copy_73b8474249
+hit a_platforms_srcs_d78284be33
+hit a_daemonize_db154b9e7c
+hit a_aggregate_ddi_15a39f7a5c
+hit a_generate_modmap_8fdca71429
+hit a_jdk_for_jlink_009b534749
+hit a_package_zipper_97f8b1cf13
+hit a_simple_catter_d60109e033
+hit a_adjust_sfx_de1639f4be
+hit a_options_preprocessor_7bb69697cc
+hit a_options_class_processor_97bf3c7eee
+hit a_rust_ffi_9e9b361c38
+hit a_libunix_jni_so_bf3f818c92
+hit a_serialization_constant_plugin_f6b941cc50
+hit a_annotation_preprocessor_16695bbd1f
+hit a_builtins_bzl_zip_3ad0ff0c04
+hit a_embedded_jdk_minimal_40df8de085
+hit a_autocodec_plugin_b1178fe6de
+hit a_builtins_bzl_zip_ec9d5f3087
+hit a_embedded_tools_jdk_minimal_params_cee6fb93c9
+hit a_BazelServer_fcc54a52f6
+hit a_embedded_tools_jdk_minimal_4f690eda1d
+hit a_jvm_module_options_h_debef4babf
+hit a_client_161bb987dd
+hit a_install_base_key_file_jdk_minimal_623e1e7d42
+hit a_package_zip_jdk_minimal_c44ac1ad2a
+hit a_bazel_bin_e05777dd16
+hit a_auto_annotation_plugin_a08a1491ef
+hit a_auto_builder_plugin_b52df87ebb
+hit a_auto_oneof_plugin_7dbcfab61e
+hit a_auto_value_plugin_569d619e6c
+hit a_auto_value_gson_plugin_634cf2598f
+hit a_rust_ffi_rs_94a8292aeb
+hit a_copy_link_jni_header_4d4d779ebe
+hit a_copy_link_jni_md_header_a7dfe44f2c
+hit a_auto_service_plugin_e86e4a6ca5
+hit a_processor_b2c933ab5a
+hit a_license_e1ae1ca286
+hit a_zipper_d78daf90ad
+hit a_process_wrapper_3c9020ee28
+hit a_linux_sandbox_8c55f13ef1
+hit a_libcpu_profiler_so_c6ba47cbfa
+hit a_xcode_locator_copy_73b8474249
+hit a_platforms_srcs_d78284be33
+hit a_daemonize_db154b9e7c
+hit a_aggregate_ddi_15a39f7a5c
+hit a_generate_modmap_8fdca71429
+hit a_package_zipper_97f8b1cf13
+hit a_simple_catter_d60109e033
+hit a_adjust_sfx_de1639f4be
+hit a_options_preprocessor_7bb69697cc
+hit a_options_class_processor_97bf3c7eee
+hit a_rust_ffi_9e9b361c38
+hit a_libunix_jni_so_bf3f818c92
+hit a_serialization_constant_plugin_f6b941cc50
+hit a_annotation_preprocessor_16695bbd1f
+hit a_builtins_bzl_zip_3ad0ff0c04
+run //src:embedded_tools_nojdk_params 06a2dfe50df0
+Write //src:embedded_tools_nojdk_params
+hit a_autocodec_plugin_b1178fe6de
+hit a_builtins_bzl_zip_ec9d5f3087
+hit a_BazelServer_fcc54a52f6
+hit a_jvm_module_options_h_debef4babf
+hit a_client_161bb987dd
+run //src:embedded_tools_nojdk d814e60b9155
+run //src:install_base_key-file_nojdk 7a05923d32fc
+run //src:package-zip_nojdk 470339eca644
+PackageZip //src:package-zip_nojdk
+run //src:bazel-bin c6b855a63bb2
+ConcatClientAndZip //src:bazel-bin
+AdjustSfx //src:bazel-bin
+_jdk_minimal 42 actions, 107359744 bytes
+_nojdk 40 actions, 83901283 bytes
+Master BUILD mutation test passed

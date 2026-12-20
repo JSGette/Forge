@@ -1,0 +1,20 @@
+{
+  "tool": "after",
+  "scenario": "edit3",
+  "exit": 0,
+  "wall_s": 10.6205,
+  "cpu_user_s": 10.1509,
+  "cpu_sys_s": 3.9916,
+  "cpu_s": 14.1425,
+  "avg_cores": 1.332,
+  "monitor_cpu_s": 3.5329,
+  "cgroup_cpu_s": 17.8419,
+  "samples": 106,
+  "period_s": 0.1,
+  "server_pid": null,
+  "peak_rss_MiB": 4298.69,
+  "peak_pss_MiB": 4288.9,
+  "manager_peak_MiB": 186.08,
+  "go_compile_peak_MiB": 17.19,
+  "retained_MiB": 0.0
+}
