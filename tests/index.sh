@@ -52,7 +52,4 @@ touch -r "$tmp/t" "$out/combined"
 check $'c\nb' hit
 grep -q '^corrupt ' "$tmp/log"
 check $'c\nb' rebuilt --verify
-# If two libraries share a source, selection expands through both of them.
-test "$(printf '@java\n5\n0\n1 2\n0 1\n3 4\n.\n' | ./engine)" = $'0\n1\n2'
-test "$(printf '@java\n12\n0\n0 1 2 3 4\n.\n' | ./engine)" = 'batch'
 echo 'Persistent index tests passed'

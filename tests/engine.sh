@@ -52,30 +52,3 @@ for pattern in 'a b |;b a |' 'a b |' 'a |;a |' 'a b b |;b |' 'a' 'a | |'; do
     grep -q '^forge:' "$tmp/log"
 done
 echo 'engine tests passed'
-# The short prerequisite of a long chain precedes an expensive independent
-# task. Equal costs retain FIFO order, ignoring the unreachable heavy task.
-schedule=$(./engine <<'PLAN'
-root
-1
-timed
-1 root independent chain last |
-10 independent |
-1 chain first |
-10 first |
-10 last |
-999 unused |
-.
-ok
-ok
-ok
-ok
-ok
-ok
-ok
-ok
-ok
-ok
-PLAN
-)
-[[ $(awk '/^probe /{print $2}' <<<"$schedule") == $'first\nindependent\nlast\nchain\nroot' ]]
-echo "Weighted scheduling passed"

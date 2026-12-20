@@ -9,7 +9,6 @@ bench=${2:-$(mktemp -d "$tools/loader.XXXXXXXX")}
 bench=$(realpath "$bench")
 echo "Results in $bench"
 measure=$PWD/benchmarks/measure.py
-cmp "$(dirname "$before")/engine" "$PWD/engine"
 cd "$bench"
 sample() {
     local label=$1 path=$2 n=$3

@@ -1,6 +1,6 @@
 .cache/
 .clean/
-engine
+.self/
 out/
 test.*/
 __pycache__/

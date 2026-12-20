@@ -31,6 +31,7 @@ pub struct Options {
 
 #[derive(Default, Clone)]
 pub struct Resolution {
+    pub rust: Option<std::sync::Arc<J>>,
     pub data: J,
     pub key: String,
     pub roots: BTreeMap<String, PathBuf>,
@@ -131,7 +132,7 @@ fn relative(s: &str) -> Result<PathBuf> {
     );
     Ok(p.into())
 }
-fn file_label(s: &str) -> Result<PathBuf> {
+pub(super) fn file_label(s: &str) -> Result<PathBuf> {
     let (pkg, file) = s
         .strip_prefix("//")
         .and_then(|s| s.split_once(':'))
@@ -257,6 +258,9 @@ pub fn resolve(cfg: &Config) -> Result<Resolution> {
     } else {
         vec![]
     };
+    if rules_rs::applies(&events) {
+        return rules_rs::resolve(cfg, &events);
+    }
     let mut result = Resolution::default();
     let prepared = (opts.native_agent || opts.command.as_deref() != Some("resolve"))
         && (cfg.src.join("deps/go.MODULE.bazel").is_file() && cfg.src.join("go.work").is_file()

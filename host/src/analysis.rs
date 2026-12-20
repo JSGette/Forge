@@ -62,28 +62,112 @@ impl Mapping<'_> {
         r.edge(e).iter().flat_map(|x| self.files(x)).collect()
     }
 }
-pub fn records(l: &Loader, mode: &str) -> String {
-    let mut records = format!("{mode}\n");
-    for (k, r) in &l.nodes {
+pub(super) fn topology(l: &Loader) -> Result<(Vec<Vec<usize>>, Vec<usize>)> {
+    let graph = l
+        .nodes
+        .values()
+        .map(|r| {
+            r.edges
+                .values()
+                .flatten()
+                .map(|dep| {
+                    l.nodes
+                        .get_index_of(dep)
+                        .with_context(|| format!("unknown target {dep}"))
+                })
+                .collect::<Result<Vec<_>>>()
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let labels = l.nodes.keys().map(String::as_str).collect::<Vec<_>>();
+    ensure!(!labels.is_empty(), "expected a buildable target");
+    let order = scheduler::postorder(0, &graph, &labels)?;
+    Ok((graph, order))
+}
+pub fn inspect(l: &Loader) -> Result<Vec<usize>> {
+    Ok(topology(l)?.1)
+}
+
+pub struct Group<'a> {
+    pub root: &'a Rule,
+    pub deps: Vec<&'a Rule>,
+    pub members: Vec<&'a Rule>,
+}
+
+pub fn groups(l: &Loader, go: bool) -> Result<Vec<Group<'_>>> {
+    let (graph, order) = topology(l)?;
+    let mut material = vec![];
+    for r in l.nodes.values() {
         let kind = if r.implementation.is_some() {
             "custom"
         } else {
-            &r.kind
+            r.kind.as_str()
         };
-        records += &format!("{k} {kind}");
-        for dep in r.edges.values().flatten() {
-            records += &format!(" {}", l.nodes.get_index_of(dep).unwrap())
-        }
-        records.push('\n');
+        let action = if go {
+            match kind {
+                "go_binary" | "go_library" | "go_proto_library" | "run_binary" | "custom"
+                | "copy_file" | "ebpf_prog" | "cc_binary" | "cc_shared_library" => true,
+                "alias" | "source" | "external" | "filegroup" | "pkg_files" | "pkg_filegroup"
+                | "py_binary" | "py_library" | "proto_library" | "cc_library" | "cc_import"
+                | "dd_cc_packaged" => false,
+                _ => bail!("unsupported Go dependency {kind}"),
+            }
+        } else {
+            match kind {
+                "alias" | "source" | "filegroup" | "external" | "sh_binary" | "go_library"
+                | "pkg_filegroup" | "pkg_files" | "py_binary" | "py_library" | "proto_library"
+                | "java_library" | "java_grpc_library" | "java_proto_library" | "java_import"
+                | "proguard_jar" | "cc_library" | "cc_grpc_library" | "cc_proto_library"
+                | "rust_library" | "rust_proto_library" => false,
+                "go_binary"
+                | "custom"
+                | "genrule"
+                | "pkg_tar"
+                | "copy_file"
+                | "write_file"
+                | "cc_binary"
+                | "java_binary"
+                | "java_plugin"
+                | "rust_shared_library" => true,
+                _ => bail!("unsupported rule {kind}"),
+            }
+        };
+
+        material.push(action);
     }
-    records += ".\n";
-    records
+    ensure!(material[0], "expected a buildable target");
+    let mut seen = vec![usize::MAX; graph.len()];
+    let mut groups = Vec::new();
+    for root in order.into_iter().filter(|&i| material[i]) {
+        let mut group = Group {
+            root: &l.nodes[root],
+            deps: vec![],
+            members: vec![],
+        };
+        let mut stack = vec![(root, false)];
+        while let Some((i, done)) = stack.pop() {
+            if done {
+                group.members.push(&l.nodes[i]);
+                continue;
+            }
+            if seen[i] == root {
+                continue;
+            }
+            seen[i] = root;
+            if i != root && material[i] {
+                group.deps.push(&l.nodes[i]);
+                continue;
+            }
+            stack.push((i, true));
+            stack.extend(graph[i].iter().rev().map(|&j| (j, false)));
+        }
+        groups.push(group);
+    }
+    Ok(groups)
 }
 pub fn analyze(
     resolved: &bzlmod::Resolution,
     src: &Path,
     target: &str,
-    rt: &Path,
     version: &str,
 ) -> Result<(J, BTreeSet<String>, Vec<String>)> {
     let mut l = Loader::new(src)?;
@@ -101,28 +185,22 @@ pub fn analyze(
             sources.push(filename(k));
         }
     }
-    let plan = engine(rt, &records(&l, "@analyze"))?;
     let mut actions = json!({});
     let mut map = Mapping {
         loader: &l,
         outputs: HashMap::new(),
     };
-    let nodes = |s: &str| -> Result<Vec<&Rule>> {
-        s.split_whitespace()
-            .map(|x| Ok(&l.nodes[x.parse::<usize>()?]))
-            .collect()
-    };
-    for line in plan.lines() {
-        let (decl, members) = line.split_once('|').context("Rattle group")?;
-        let decl = nodes(decl)?;
-        let n = decl[0];
-        let deps = &decl[1..];
-        let group = nodes(members)?;
+    for Group {
+        root: n,
+        deps,
+        members: group,
+    } in groups(&l, false)?
+    {
         let out = output(n)?;
         map.outputs.insert(n.key.clone(), out.clone());
         owners[&out] = pkg(&n.key).into();
         let mut depmap = json!({});
-        for dep in deps {
+        for dep in &deps {
             depmap[id(dep)] = map.outputs[&dep.key].clone().into();
         }
         let mut inputs = json!({});

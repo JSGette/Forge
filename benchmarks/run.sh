@@ -2,7 +2,7 @@
 # Run from a standalone Forge checkout after setup.sh. Results stay in the new directory.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-test -x ./engine
+test -x ./forge-host
 python3 -c 'import psutil'
 mkdir -p ../scratch
 bench=$(mktemp -d ../scratch/comparison.XXXXXXXX)

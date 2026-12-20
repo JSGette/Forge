@@ -29,22 +29,13 @@ fn strings(v: &J) -> Vec<String> {
 fn sha(b: impl AsRef<[u8]>) -> String {
     format!("{:x}", Sha256::digest(b))
 }
-fn engine(path: &Path, input: &str) -> Result<String> {
-    let mut child = Command::new(path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let write = child.stdin.take().unwrap().write_all(input.as_bytes());
-    let out = child.wait_with_output()?;
-    ensure!(out.status.success(), "Rattle failed");
-    write?;
-    Ok(String::from_utf8(out.stdout)?)
-}
 mod analysis;
 mod archives;
 mod execute;
 mod history;
 mod java;
+mod rules_rs;
+mod scheduler;
 mod state;
 use history::{Java, Package};
 use state::{Index, publish, read};
@@ -72,7 +63,6 @@ struct Config {
     modules: bzlmod::Options,
     resolved: bzlmod::Resolution,
     host: PathBuf,
-    engine: PathBuf,
     root: PathBuf,
     src: PathBuf,
     cache: PathBuf,
@@ -104,7 +94,6 @@ impl Config {
         let root = host.parent().unwrap().to_owned();
         let mut cfg = Self {
             host,
-            engine: root.join("engine"),
             tools: root.join("../scratch"),
             src: root.join("../scratch/bazel"),
             cache: root.join(".cache"),
@@ -114,6 +103,8 @@ impl Config {
         };
         #[cfg(feature = "standalone")]
         bzlmod::linux::defaults(&mut cfg);
+        let mut explicit_src = false;
+        let mut explicit_cache = false;
         let mut args = env::args().skip(1).flat_map(|x| {
             if x.starts_with("--") && x.contains('=') {
                 x.splitn(2, '=').map(str::to_owned).collect()
@@ -183,8 +174,14 @@ impl Config {
                 "--build-event-binary-file" | "--build_event_binary_file" => {
                     cfg.telemetry.binary = Some(value()?.into())
                 }
-                "--src" => cfg.src = value()?.into(),
-                "--cache" => cfg.cache = value()?.into(),
+                "--src" => {
+                    cfg.src = value()?.into();
+                    explicit_src = true;
+                }
+                "--cache" => {
+                    cfg.cache = value()?.into();
+                    explicit_cache = true;
+                }
                 "--tools" => cfg.tools = value()?.into(),
                 "--plan" => cfg.plan = Some(value()?.into()),
                 "--dump" => cfg.dump = Some(value()?.into()),
@@ -207,13 +204,30 @@ impl Config {
                         std::process::exit(0)
                     }
                     println!(
-                        "forge mod graph|resolve|show_repo [@name] --src DIR [--registry URL] [--lockfile_mode read|error|off] [--offline]\nforge toolchains --src DIR [--extra_toolchains LABELS] [--extra_execution_platforms LABELS] [--platforms LABEL]\nforge inspect //pkg:target --src DIR > targets.json\nforge [build] [//pkg:target] [-j N] [--src DIR] [--tools DIR] [--prepared-go] [--cache DIR] [--graph] [--fast-link] [--go-linker auto|system|lld] [--dump FILE] [--verify] [--worker | --stop-worker] [--plan FILE]\nTelemetry: [--trace FILE] [--log-json FILE] [--profile FILE] [--otel-endpoint URL]\n           [--build_event_json_file FILE] [--build_event_binary_file FILE] [--bes_backend URL] [--bes_project_id ID]"
+                        "forge build //:forge | //:forge-standalone | //:forge-tests (from the Forge checkout)\nforge mod graph|resolve|show_repo [@name] --src DIR [--registry URL] [--lockfile_mode read|error|off] [--offline]\nforge toolchains --src DIR [--extra_toolchains LABELS] [--extra_execution_platforms LABELS] [--platforms LABEL]\nforge inspect //pkg:target --src DIR > targets.json\nforge [build] [//pkg:target] [-j N] [--src DIR] [--tools DIR] [--prepared-go] [--cache DIR] [--graph] [--fast-link] [--go-linker auto|system|lld] [--dump FILE] [--verify] [--worker | --stop-worker] [--plan FILE]\nTelemetry: [--trace FILE] [--log-json FILE] [--profile FILE] [--otel-endpoint URL]\n           [--build_event_json_file FILE] [--build_event_binary_file FILE] [--bes_backend URL] [--bes_project_id ID]"
                     );
                     std::process::exit(0)
                 }
                 a if !a.starts_with('-') && cfg.target.is_empty() => cfg.target = a.into(),
                 _ => bail!("unexpected argument {arg}"),
             }
+        }
+        if !cfg!(feature = "standalone")
+            && !explicit_src
+            && cfg.target.starts_with("//:")
+            && Path::new("BUILD.bazel").is_file()
+        {
+            cfg.src = env::current_dir()?;
+        }
+        if !cfg!(feature = "standalone")
+            && !explicit_cache
+            && matches!(
+                cfg.target.as_str(),
+                "//:forge" | "//:forge-standalone" | "//:forge-tests"
+            )
+            && cfg.src.join("host/Cargo.toml").is_file()
+        {
+            cfg.cache = cfg.src.join(".self/cache");
         }
         ensure!(cfg.jobs > 0, "jobs must be positive");
         let default_target = cfg.target.is_empty();
@@ -307,28 +321,38 @@ struct Store<'a> {
     running: HashMap<String, Running>,
 }
 impl Store<'_> {
-    fn probe(&mut self, query: &str) -> Result<(String, String)> {
+    fn probe(
+        &mut self,
+        name: &str,
+        deps: IndexMap<String, String>,
+        extra: &[String],
+    ) -> Result<Option<String>> {
         let cfg = self.cfg;
-        let (action, extra) = query.split_once(" |").context("probe")?;
-        let mut parts = action.split_whitespace();
-        let name = parts.next().unwrap();
         ensure!(
             name.chars().all(|c| c == '_' || c.is_ascii_alphanumeric()),
             "invalid action {name}"
         );
-        let deps: IndexMap<String, String> = parts
-            .map(|t| {
-                let (k, v) = t.split_once('=').unwrap();
-                (k.to_string(), v.to_string())
-            })
-            .collect();
-        let mut record = format!("{} {query}", self.system);
-        let mut paths = vec![cfg.host.clone(), cfg.engine.clone()];
+        let mut record = format!("{} {name}", self.system);
+        for (dep, digest) in &deps {
+            record += &format!(" {dep}={digest}");
+        }
+        record += " |";
+        for input in extra {
+            record.push(' ');
+            record += input;
+        }
+        let mut paths = if self.actions[name]["adapter"] == "rules_rs" {
+            // Cache rustc actions across bootstrap generations by executor implementation.
+            record += &sha(include_str!("rules_rs/rustc.rs"));
+            vec![]
+        } else {
+            vec![cfg.host.clone()]
+        };
         let mut package = None;
         if let Some(plan) = &cfg.plan {
             let dir = plan.parent().unwrap();
             paths.push(dir.join("rules").join(name));
-            for x in extra.split_whitespace() {
+            for x in extra {
                 paths.push(if let Some(p) = x.strip_prefix('@') {
                     cfg.tools.join(p)
                 } else if let Some(p) = x.strip_prefix('+') {
@@ -398,22 +422,21 @@ impl Store<'_> {
             }
         }
         if !out.is_dir() {
-            return Ok(("-".into(), "-".into()));
+            return Ok(None);
         }
         if let Some(w) = &mut self.index.watches {
             w.path(&entry.join("digest"))?;
         }
-        let expected = fs::read_to_string(entry.join("digest"))
-            .ok()
-            .filter(|v| v.len() == 64 && v.bytes().all(|c| c.is_ascii_hexdigit()))
-            .unwrap_or_else(|| "-".into());
         let actual = self.index.digest(std::slice::from_ref(&out), "")?;
-        if expected == actual {
-            self.pending.remove(name);
-            telemetry::action(name, &self.actions[name], true);
+        if fs::read_to_string(entry.join("digest")).ok().as_deref() != Some(&actual) {
+            eprintln!("corrupt {name}");
+            return Ok(None);
         }
+        self.pending.remove(name);
+        telemetry::action(name, &self.actions[name], true);
         self.results.insert(name.into(), out);
-        Ok((expected, actual))
+        eprintln!("hit {name}");
+        Ok(Some(actual))
     }
     fn start(&mut self, name: &str) -> Result<Command> {
         let job = self.pending.remove(name).context("unknown action")?;
@@ -434,7 +457,7 @@ impl Store<'_> {
             telemetry::report("scheduler", format_args!("run {name} {}", &job.key[..12]));
             let mut cmd = Command::new("bash");
             cmd.args(["-euo", "pipefail"])
-                .arg(&job.paths[2])
+                .arg(&job.paths[1])
                 .env("PLAN", plan.parent().unwrap());
             cmd
         } else {
@@ -653,13 +676,10 @@ fn build(mut cfg: Config) -> Result<()> {
         let mut loader = loader::Loader::new(&cfg.src)?;
         loader.resolution = cfg.resolved.clone();
         loader.visit(&cfg.target)?;
-        let order = engine(&cfg.engine, &analysis::records(&loader, "@inspect"))?;
+        let order = analysis::inspect(&loader)?;
         let mut graph = IndexMap::new();
-        for index in order.lines() {
-            let (key, rule) = loader
-                .nodes
-                .get_index(index.parse()?)
-                .context("invalid node ID")?;
+        for index in order {
+            let (key, rule) = loader.nodes.get_index(index).context("invalid node ID")?;
             graph.insert(
                 key,
                 json!({"kind":rule.kind,"attrs":rule.attrs,"edges":rule.edges}),
@@ -721,17 +741,13 @@ fn build(mut cfg: Config) -> Result<()> {
     let timed = go.is_some() && !cfg.graph && !costs.as_object().unwrap().is_empty();
     let mut target = cfg.target.clone();
     let mut actions = J::Null;
-    let mut lines = String::new();
+    let mut tasks = scheduler::Tasks::new();
     if let Some(plan) = &cfg.plan {
-        for line in fs::read_to_string(plan)?.lines() {
-            let l = line.split('#').next().unwrap().trim();
-            if !l.is_empty() {
-                lines += l;
-                lines.push('\n')
-            }
-        }
+        tasks = scheduler::parse_plan(&fs::read_to_string(plan)?)?;
     } else {
-        let mut graph = if let Some(cache) = &go {
+        let mut graph = if cfg.resolved.rust.is_some() {
+            rules_rs::graph(&cfg, &mut index)?
+        } else if let Some(cache) = &go {
             let mut graph = go::analyze(&cfg, &mut index, cache)?;
             toolchains::go(&cfg, &mut graph, &mut index)?;
             go_link::configure(&cfg, &mut graph);
@@ -758,49 +774,44 @@ fn build(mut cfg: Config) -> Result<()> {
             if a["label"] == graph["root"] {
                 target = k.clone()
             }
-            if timed {
-                let ms = costs[k].as_u64().unwrap_or(1).min(86_400_000);
-                lines += &format!("{ms} ");
-            }
-            lines += &format!(
-                "{k} {} |\n",
-                a["deps"]
-                    .as_object()
-                    .unwrap()
-                    .keys()
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(" ")
+            tasks.insert(
+                k.clone(),
+                scheduler::Task {
+                    deps: a["deps"]
+                        .as_object()
+                        .context("missing action deps")?
+                        .keys()
+                        .cloned()
+                        .collect(),
+                    inputs: Vec::new(),
+                    cost: if timed {
+                        costs[k].as_u64().unwrap_or(1).min(86_400_000)
+                    } else {
+                        0
+                    },
+                },
             );
         }
     }
-    let input = format!(
-        "{target}\n{}\n{}\n{lines}.\n",
-        cfg.jobs,
-        if cfg.graph {
-            "plan"
-        } else if timed {
-            "timed"
-        } else {
-            "build"
-        }
-    );
+    let mut queue = scheduler::Scheduler::new(tasks, &target)?;
     if cfg.graph {
-        let output = engine(&cfg.engine, &input)?;
-        if cfg.plan.is_some() {
-            print!("{output}")
-        } else {
-            for line in output.lines() {
+        for &i in &queue.order {
+            let task = &queue.tasks[i];
+            let name = queue.name(i);
+            let keys = std::iter::once(name).chain(task.deps.iter().map(String::as_str));
+            if cfg.plan.is_some() {
+                print!("{} |", keys.collect::<Vec<_>>().join(" "));
+                for p in &task.inputs {
+                    print!(" {p}");
+                }
+                println!();
+            } else {
                 println!(
                     "{}",
-                    line.split('|')
-                        .next()
-                        .unwrap()
-                        .split_whitespace()
-                        .map(|k| s(&actions[k]["label"]))
+                    keys.map(|k| s(&actions[k]["label"]))
                         .collect::<Vec<_>>()
                         .join(" ")
-                )
+                );
             }
         }
         return Ok(());
@@ -818,74 +829,60 @@ fn build(mut cfg: Config) -> Result<()> {
         pending: HashMap::new(),
         running: HashMap::new(),
     };
-    let mut child = Command::new(&cfg.engine)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let mut pipe = child.stdin.take().unwrap();
-    pipe.write_all(input.as_bytes())?;
-    let reader = BufReader::new(child.stdout.take().unwrap());
     let (tx, rx) = std::sync::mpsc::channel();
-    let result = std::thread::scope(|scope| -> Result<()> {
-        for line in reader.lines() {
-            let line = line?;
-            let (op, data) = line.split_once(' ').unwrap_or((&line, ""));
-            match op {
-                "probe" => {
-                    let (x, y) = store.probe(data)?;
-                    writeln!(pipe, "{x}\n{y}")?;
+    std::thread::scope(|scope| -> Result<()> {
+        loop {
+            while store.running.len() < cfg.jobs {
+                let Some(i) = queue.pop() else {
+                    break;
+                };
+                let name = queue.name(i);
+                if let Some(hash) = store.probe(name, queue.inputs(i), &queue.tasks[i].inputs)? {
+                    queue.complete(i, hash);
+                    continue;
                 }
-                "start" => {
-                    telemetry::action(data, &store.actions[data], false);
-                    let mut cmd = store.start(data)?;
-                    let name = data.to_owned();
-                    let tx = tx.clone();
-                    scope.spawn(move || {
-                        let outcome = telemetry::execute(&name, &mut cmd);
-                        let _ = tx.send((name, outcome));
-                    });
-                }
-                "wait" => {
-                    let (name, status) = rx.recv()?;
-                    let status = status.and_then(|_| store.finish(&name));
-                    telemetry::complete(&name, status.as_ref().err().map(|e| format!("{e:#}")));
-                    let digest = status.unwrap_or_else(|e| {
-                        eprintln!("forge: failed {name}: {e:#}");
-                        "-".into()
-                    });
-                    writeln!(pipe, "{name}\n{digest}")?;
-                }
-                "done" => {
-                    ensure!(child.wait()?.success(), "planner failed");
-                    store.index.save()?;
-                    if let Some(cache) = &go {
-                        if store.changed_costs {
-                            publish(&cache.costs, &store.costs)?;
-                        }
-                        if let Some(watches) = store.index.watches.take() {
-                            cache.remember(watches, &store.results, data, &store.actions)?;
-                        }
-                    }
-                    println!("{}", cfg.output(&store.results[data]).display());
-                    return Ok(());
-                }
-                _ => bail!("unknown planner command {line}"),
+                telemetry::action(name, &store.actions[name], false);
+                let mut cmd = store.start(name)?;
+                let name = name.to_owned();
+                let tx = tx.clone();
+                scope.spawn(move || {
+                    let result = telemetry::execute(&name, &mut cmd);
+                    let _ = tx.send((i, result));
+                });
             }
+            if store.running.is_empty() {
+                break;
+            }
+            let (i, outcome) = rx.recv()?;
+            let name = queue.name(i);
+            let status = outcome.and_then(|_| store.finish(name));
+            telemetry::complete(name, status.as_ref().err().map(|e| format!("{e:#}")));
+            queue.complete(i, status.with_context(|| format!("failed {name}"))?);
         }
-        bail!("planner failed")
-    });
-    drop(pipe);
-    let _ = child.wait();
-    result
+        Ok(())
+    })?;
+    store.index.save()?;
+    if let Some(cache) = &go {
+        if store.changed_costs {
+            publish(&cache.costs, &store.costs)?;
+        }
+        if let Some(watches) = store.index.watches.take() {
+            cache.remember(watches, &store.results, &target, &store.actions)?;
+        }
+    }
+    println!(
+        "{}",
+        cfg.output(store.results.get(&target).context("incomplete schedule")?)
+            .display()
+    );
+    Ok(())
 }
 fn dispatch() -> Result<()> {
     match env::args().nth(1).as_deref() {
+        Some("__replay") => scheduler::replay(),
         Some("__execute") => execute::execute(),
         Some("__seed") => {
-            archives::seed(
-                Path::new(&env::args().nth(2).context("missing ZIP")?),
-                &env::current_exe()?.with_file_name("engine"),
-            )?;
+            archives::seed(Path::new(&env::args().nth(2).context("missing ZIP")?))?;
             Ok(())
         }
         _ => {

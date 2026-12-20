@@ -1,11 +1,9 @@
 //! Native Bzlmod bootstrap for the self-contained Linux Agent distribution.
 use super::*;
-use std::os::unix::fs::PermissionsExt;
 mod fetch;
 pub mod sandbox;
 const MODULE: &str = include_str!("MODULE.bazel");
 const LOCK: &str = include_str!("debian.lock");
-const ENGINE: &[u8] = include_bytes!("../../../../engine");
 
 pub fn defaults(cfg: &mut Config) {
     cfg.cache = ".forge/cache".into();
@@ -149,15 +147,6 @@ pub fn enter(cfg: &mut Config) -> Result<()> {
         fs::read(sys.join("debian.lock"))? == LOCK.as_bytes(),
         "corrupted sysroot lock"
     );
-    let engine = root.join(sha(ENGINE));
-    if !engine.exists() {
-        let mut tmp = tempfile::NamedTempFile::new_in(&root)?;
-        tmp.write_all(ENGINE)?;
-        tmp.as_file()
-            .set_permissions(fs::Permissions::from_mode(0o755))?;
-        tmp.persist(&engine)?;
-    }
-    ensure!(fs::read(&engine)? == ENGINE, "corrupted Rattle engine");
     let mut origin = json!({"local":true});
     if cfg.src.as_os_str().is_empty() {
         let archive = &events
@@ -193,9 +182,8 @@ pub fn enter(cfg: &mut Config) -> Result<()> {
         "extension": tag,
         "packages": packages,
         "source": origin,
-        "engine_sha256": sha(ENGINE)
     });
     drop(downloads);
     drop(guard);
-    sandbox::enter(cfg, &root, &sys, &engine, pem)
+    sandbox::enter(cfg, &root, &sys, pem)
 }

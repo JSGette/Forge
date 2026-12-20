@@ -11,7 +11,7 @@ use std::cell::RefCell;
 const OPAQUE: &str = "dd_cc_packaged.bzl dd_collect_dependencies.bzl ebpf.bzl platform_install.bzl verify.bzl runtime_compilation.bzl cgo_godefs.bzl release_archive.bzl rust_bootstrap.bzl rule_size_test.bzl windows_llvm_alias.bzl win_res.bzl winsdk_toolchain.bzl bazel_cc_build_info.bzl bazel_java_build_info.bzl xcode_version_flag.bzl proguard.bzl";
 const NATIVE: &str = "forge_toolchain alias filegroup genrule genquery config_setting package_group platform toolchain_type constraint_setting constraint_value toolchain test_suite environment";
 const EDGES: &str = "src srcs deps hdrs textual_hdrs implementation_deps runtime_deps resources exports tools actual data plugins exported_plugins jars proto embed embedsrcs tool cdeps input shared_library dynamic_deps";
-const ATTR: &str = "out outs cmd main_class processor_class linkshared linkopts copts conlyopts defines content is_executable crate_root strip_import_prefix import_prefix strip_prefix executable resource_strip_prefix includes local_defines dev_build importpath importmap gotags gc_linkopts gc_goopts x_defs cgo basename args main cppopts cxxopts clinkopts importpath_aliases shared_lib_name core toolchain toolchain_type target_settings exec_compatible_with target_compatible_with constraint_values parents constraint_setting exec_properties toolchains executables";
+const ATTR: &str = "compile_data crate_features crate_name edition rustc_flags out outs cmd main_class processor_class linkshared linkopts copts conlyopts defines content is_executable crate_root strip_import_prefix import_prefix strip_prefix executable resource_strip_prefix includes local_defines dev_build importpath importmap gotags gc_linkopts gc_goopts x_defs cgo basename args main cppopts cxxopts clinkopts importpath_aliases shared_lib_name core toolchain toolchain_type target_settings exec_compatible_with target_compatible_with constraint_values parents constraint_setting exec_properties toolchains executables";
 pub fn label(pkg: &str, n: &str) -> String {
     let n = n
         .strip_prefix("@io_bazel//")
@@ -69,6 +69,10 @@ impl Rule {
                 .map(|(k, _)| k.as_str())
                 .collect()
         };
+        let mut fields = fields;
+        if matches!(self.kind.as_str(), "rust_binary" | "rust_test") {
+            fields.push("compile_data");
+        }
         fields
             .into_iter()
             .filter_map(|f| {
@@ -408,6 +412,28 @@ impl Loader {
         for l in ast.loads() {
             let spec = l.module_id;
             let k = self.resolution.remap(p, &label(p, spec))?;
+            if self.resolution.rust.is_some()
+                && (k == "@rules_rs//rs:rust_binary.bzl"
+                    || k == "@rules_rs//rs:rust_test.bzl"
+                    || k == self.resolution.data["data_label"])
+            {
+                let mut rules = HashMap::new();
+                for (path, source) in rules_rs::modules(&self.resolution) {
+                    let module = evaluate(
+                        parse(path, source)?,
+                        &self.globals,
+                        Some(&self.base),
+                        &rules,
+                        &Default::default(),
+                    )?;
+                    rules.insert(path.to_owned(), module);
+                }
+                imports.insert(
+                    spec.into(),
+                    rules.remove(&k).context("missing rules_rs module")?,
+                );
+                continue;
+            }
             if self.declarations_only
                 || k.starts_with('@')
                 || OPAQUE

@@ -90,7 +90,6 @@ impl Cache {
             &cfg.resolved.key,
             &cfg.tools,
             &cfg.host,
-            &cfg.engine,
             &cfg.cache,
             &cfg.target,
         ))

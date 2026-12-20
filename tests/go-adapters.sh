@@ -105,7 +105,7 @@ echo 'Go snapshot and link profile tests passed'
 grep -q '^Go: snapshot hit' "$tmp/log"
 # The packaged linker is optional. Its absence must not break legacy kits.
 mkdir "$tmp/standalone"
-cp ./engine ./forge-host "$tmp/standalone/"
+cp ./forge-host "$tmp/standalone/"
 standalone() {
     "$tmp/standalone/forge-host" build //cmd:demo --src "$tmp" --tools "$tools" \
         --cache "$tmp/cache" "$@" 2>"$tmp/standalone.log"

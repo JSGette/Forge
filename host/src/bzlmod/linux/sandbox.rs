@@ -152,13 +152,7 @@ fn hosts(offline: bool) -> String {
     text
 }
 
-pub fn enter(
-    cfg: &mut Config,
-    path: &Path,
-    sys: &Path,
-    engine: &Path,
-    pem: Option<&[u8]>,
-) -> Result<()> {
+pub fn enter(cfg: &mut Config, path: &Path, sys: &Path, pem: Option<&[u8]>) -> Result<()> {
     let root = path.join("mount");
     fs::create_dir_all(&root)?;
     mount(
@@ -215,7 +209,6 @@ pub fn enter(
     }
     symlink("certs/ca-certificates.crt", root.join("etc/ssl/cert.pem"))?;
     bind(&cfg.host, &root.join("opt/forge/forge-host"), true)?;
-    bind(engine, &root.join("opt/forge/engine"), true)?;
     bind(&cfg.src, &root.join("src"), true)?;
     bind(&cfg.tools, &root.join("tools"), false)?;
     bind(&cfg.cache, &root.join("cache"), false)?;
@@ -231,7 +224,6 @@ pub fn enter(
     cfg.src = "/src".into();
     cfg.tools = "/tools".into();
     cfg.root = "/opt/forge".into();
-    cfg.engine = cfg.root.join("engine");
     cfg.host = cfg.root.join("forge-host");
     let o = &mut cfg.telemetry;
     for (i, p) in [

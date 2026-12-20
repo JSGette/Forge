@@ -196,12 +196,7 @@ pub fn graph(cfg: &Config) -> Result<J> {
         "graph-{}",
         sha(format!("{}\0{}", cfg.src.display(), cfg.target))
     ));
-    let profile = json!([
-        cfg.resolved.key,
-        version,
-        stamp(&cfg.host.metadata()?),
-        stamp(&cfg.engine.metadata()?)
-    ]);
+    let profile = json!([cfg.resolved.key, version, stamp(&cfg.host.metadata()?)]);
     if !cfg.verify {
         let mut old = read(&file);
         if old["profile"] == profile
@@ -217,8 +212,7 @@ pub fn graph(cfg: &Config) -> Result<J> {
             return Ok(old["graph"].take());
         }
     }
-    let (g, watches, sources) =
-        analysis::analyze(&cfg.resolved, &cfg.src, &cfg.target, &cfg.engine, &version)?;
+    let (g, watches, sources) = analysis::analyze(&cfg.resolved, &cfg.src, &cfg.target, &version)?;
     let mut watch = json!({});
     for k in watches {
         watch[&k] = snapshot(&cfg.resolved.path(&cfg.src, &k))?

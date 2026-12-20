@@ -270,35 +270,27 @@ impl Directory {
         writer.flush()?;
         Ok(())
     }
-    fn plan(&self, rt: &Path, changes: Option<&Edits>) -> Result<Vec<[usize; 3]>> {
-        let dirty = changes
-            .map(|ed| {
-                ed.keys()
-                    .map(usize::to_string)
-                    .collect::<Vec<_>>()
-                    .join(" ")
+    fn plan(&self, changes: Option<&Edits>) -> Result<Vec<[usize; 3]>> {
+        let count = self.positions.len();
+        ensure!((1..65535).contains(&count), "unsupported ZIP record count");
+        const WIDTH: usize = 128;
+        let mut blocks = (0..count)
+            .step_by(WIDTH)
+            .map(|start| {
+                [
+                    start,
+                    (start + WIDTH).min(count),
+                    usize::from(changes.is_none()),
+                ]
             })
-            .unwrap_or_else(|| "all".into());
-        let plan = engine(rt, &format!("@pack\n{}\n{dirty}\n", self.positions.len()))?;
-        let mut groups = vec![];
-        let mut at = 0;
-        for row in plan.lines() {
-            let vals = row
-                .split_whitespace()
-                .map(str::parse::<usize>)
-                .collect::<Result<Vec<_>, _>>()?;
-            let [first, end, write] = vals[..] else {
-                bail!("invalid compression plan")
-            };
-            ensure!(
-                first == at && end > at && end <= self.positions.len() && write <= 1,
-                "invalid ZIP boundary"
-            );
-            groups.push([first, end, write]);
-            at = end;
+            .collect::<Vec<_>>();
+        if let Some(changes) = changes {
+            for &i in changes.keys() {
+                ensure!(i < count, "invalid ZIP entry {i}");
+                blocks[i / WIDTH][2] = 1;
+            }
         }
-        ensure!(at == self.positions.len(), "incomplete compression plan");
-        Ok(groups)
+        Ok(blocks)
     }
 }
 pub fn patch_jars(prev: &Path, work: &Path, out: &Path) -> Result<Vec<String>> {
@@ -368,7 +360,7 @@ fn block(raw: &[u8], last: bool) -> Result<(Vec<u8>, Meta)> {
     ];
     Ok((b, meta))
 }
-pub fn seed(package: &Path, rt: &Path) -> Result<J> {
+pub fn seed(package: &Path) -> Result<J> {
     let src = fs::read(package)?;
     let outer = Directory::parse(&src, false)?;
     let id = outer.id(SERVER)?;
@@ -378,7 +370,7 @@ pub fn seed(package: &Path, rt: &Path) -> Result<J> {
     );
     let raw = outer.extract(&src, SERVER)?;
     let d = Directory::parse(&raw, false)?;
-    let groups = d.plan(rt, None)?;
+    let groups = d.plan(None)?;
     let mut stream = Stream::default();
     let compress = |[i, j, _]: [usize; 3]| block(&raw[d.offsets[i]..d.offsets[j]], false);
     std::thread::scope(|scope| -> Result<()> {
@@ -401,7 +393,7 @@ pub fn seed(package: &Path, rt: &Path) -> Result<J> {
     eprintln!("package: indexed {} server blocks", groups.len());
     Ok(index)
 }
-pub fn patch_package(dest: &Path, a: &J, rt: &Path) -> Result<J> {
+pub fn patch_package(dest: &Path, a: &J) -> Result<J> {
     let opts = &a["package"];
     let inputs = &a["inputs"];
     let prev = fs::read(s(&opts["previous"]))?;
@@ -432,7 +424,7 @@ pub fn patch_package(dest: &Path, a: &J, rt: &Path) -> Result<J> {
         }
     }
     ensure!(!edits.is_empty(), "empty class delta");
-    let groups = d.plan(rt, Some(&edits))?;
+    let groups = d.plan(Some(&edits))?;
     ensure!(groups.len() + 1 == index.len(), "different block layout");
     let mut offset = 0;
     let mut changed = 0;
@@ -476,7 +468,6 @@ mod tests {
     #[test]
     fn repeated_updates_across_boundaries() -> Result<()> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let rt = root.join("engine");
         let folder = tempfile::tempdir()?;
         let dir = folder.path();
         run(Command::new("python3")
@@ -486,7 +477,7 @@ mod tests {
         let actual = dir.join("patched.zip");
         let key = dir.join("key");
         fs::write(&key, (0..32u8).collect::<Vec<_>>())?;
-        let mut blocks = seed(&base, &rt)?;
+        let mut blocks = seed(&base)?;
         assert_eq!(list(&blocks).len(), 5);
         for i in 0..3 {
             let jar = dir.join(format!("jar{i}"));
@@ -499,13 +490,13 @@ mod tests {
             if i == 0 {
                 let mut bad = action.clone();
                 bad["package"]["blocks"][0][2] = 123.into();
-                assert!(patch_package(&actual, &bad, &rt).is_err());
+                assert!(patch_package(&actual, &bad).is_err());
                 action["package"]["blocks"].as_array_mut().unwrap().pop();
-                assert!(patch_package(&actual, &action, &rt).is_err());
+                assert!(patch_package(&actual, &action).is_err());
                 action["package"]["blocks"] = blocks;
             }
-            blocks = patch_package(&actual, &action, &rt)?;
-            assert_eq!(blocks, seed(&expected, &rt)?);
+            blocks = patch_package(&actual, &action)?;
+            assert_eq!(blocks, seed(&expected)?);
             assert_eq!(fs::read(&actual)?, fs::read(&expected)?);
             fs::rename(&actual, &base)?;
         }

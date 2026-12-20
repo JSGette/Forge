@@ -24,14 +24,9 @@ checkout() {
     [[ $(git -C "$dest" rev-parse HEAD) == "$sha" ]] || { echo "Expected $dest at $sha" >&2; exit 1; }
 }
 case "${1:-}" in
-    ""|--agent|--standalone) ;;
-    *) echo "Usage: ./setup.sh [--agent|--standalone]" >&2; exit 2 ;;
+    ""|--forge|--agent|--standalone) ;;
+    *) echo "Usage: ./setup.sh [--forge|--agent|--standalone]" >&2; exit 2 ;;
 esac
-checkout rtc 5617600602efc855e43d0bbc60d62620fadb9f15 dvelkow/rattle-prebuilt
-(cd "$t/rtc" && bash setup.sh)
-if [[ ${1:-} != --standalone ]]; then
-    "$t/rtc/bin/rattlec" src/main.rt -o engine
-fi
 if [[ ! -x $t/rust/bin/cargo ]]; then
     while read -r sha name; do
         file=$name-1.100.1-x86_64-unknown-linux-gnu
@@ -48,7 +43,7 @@ export PATH="$t/rust/bin:$PATH" CARGO_HOME="$t/cargo"
 if [[ ${1:-} == --standalone ]]; then
     exec ./build-standalone.sh
 fi
-if [[ ${1:-} == --agent ]]; then
+if [[ ${1:-} == --agent || ${1:-} == --forge ]]; then
     exec ./build-host.sh
 fi
 # Native JNI dependency and the Bash runfiles library.

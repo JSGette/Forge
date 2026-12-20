@@ -1,0 +1,23 @@
+module(name = "forge", version = "0.1.0")
+bazel_dep(name = "rules_rs", version = "0.2.7")
+
+rust = use_extension("@rules_rs//rs/toolchains:module_extension.bzl", "toolchains")
+rust.toolchain(
+    name = "rs",
+    edition = "2024",
+    version = "1.100.1",
+    use_rust_redist = False,
+)
+use_repo(rust, "rs")
+register_toolchains("@rs//...")
+
+crate = use_extension("@rules_rs//rs:extensions.bzl", "crate")
+crate.from_cargo(
+    name = "crates",
+    cargo_toml = "//:host/Cargo.toml",
+    cargo_lock = "//:host/Cargo.lock",
+    platform_triples = ["x86_64-unknown-linux-gnu"],
+    incompatible_no_root_alias_targets = True,
+    incompatible_no_root_crate_data = True,
+)
+use_repo(crate, "crates")

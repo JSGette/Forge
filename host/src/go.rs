@@ -1,5 +1,4 @@
-// Plan individual Go packages, generators and native prerequisites. Rattle
-// computes the closed groups in dependency order, including forwarding rules.
+// Plan individual Go packages, generators and native prerequisites.
 use super::*;
 use loader::*;
 
@@ -46,7 +45,6 @@ pub fn analyze(cfg: &Config, index: &mut Index, cache: &go_cache::Cache) -> Resu
     let mut watches = go_cache::Watches::default();
     for p in [
         &cfg.host,
-        &cfg.engine,
         &cfg.src.join("go.work"),
         &cfg.src.join("deps/go.MODULE.bazel"),
     ] {
@@ -102,25 +100,20 @@ pub fn analyze(cfg: &Config, index: &mut Index, cache: &go_cache::Cache) -> Resu
     let main = &binary.edge("embed")[0];
     let tags = strings(&binary.attrs["gotags"]).join(",");
     watches.extend(std::mem::take(&mut l.go_inputs));
-    let order = engine(&cfg.engine, &analysis::records(&l, "@go"))?;
-    let parse = |line: &str| -> Result<Vec<&Rule>> {
-        line.split_whitespace()
-            .map(|n| Ok(&l.nodes[n.parse::<usize>()?]))
-            .collect()
-    };
     let mut actions = json!({});
     let mut link = json!({});
     let mut defs = json!({});
-    for line in order.lines() {
-        let (head, body) = line.split_once('|').context("Go action")?;
-        let head = parse(head)?;
-        let r = head[0];
-        let group = parse(body)?;
+    for analysis::Group {
+        root: r,
+        members: group,
+        deps: direct_deps,
+    } in analysis::groups(&l, true)?
+    {
         let mut deps = json!({});
-        for dep in &head[1..] {
+        for dep in &direct_deps {
             deps[id(&dep.key)] = descriptor(dep);
         }
-        for proto in head[1..].iter().filter(|d| d.kind == "go_proto_library") {
+        for proto in direct_deps.iter().filter(|d| d.kind == "go_proto_library") {
             for k in proto.edge("deps") {
                 deps[id(k)] = descriptor(&l.nodes[k]);
             }

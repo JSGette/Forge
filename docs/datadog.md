@@ -1,10 +1,10 @@
 # Building Datadog Agent with Forge
 
-The supported profile targets [DataDog/datadog-agent c5aebd27aec2](https://github.com/DataDog/datadog-agent/tree/c5aebd27aec2f3175bfa467ec20d1110291465c5) on Linux amd64. Rust loads local Starlark rules and external Gazelle BUILD files. Rattle checks cycles, groups inputs and schedules work. Forge runs package compilers and generators. The build needs no existing Agent, compiled project libraries, exported aquery data or handwritten action graph.
+The supported profile targets [DataDog/datadog-agent c5aebd27aec2](https://github.com/DataDog/datadog-agent/tree/c5aebd27aec2f3175bfa467ec20d1110291465c5) on Linux amd64. Rust loads local Starlark rules and external Gazelle BUILD files. The Rust scheduler checks cycles, groups inputs and schedules work. Forge runs package compilers and generators. The build needs no existing Agent, compiled project libraries, exported aquery data or handwritten action graph.
 
 ## Standalone Forge
 
-The Linux x86-64 distribution is one statically linked executable with the Rattle engine embedded. Copy `dist/forge` to an empty working directory on an executable filesystem. It fetches the pinned Agent sources when `--src` is absent. The command prints the host path of the result directory to stdout. Keep `lib/` beside `agent` when copying the output.
+The Linux x86-64 distribution is one statically linked executable. Copy `dist/forge` to an empty working directory on an executable filesystem. It fetches the pinned Agent sources when `--src` is absent. The command prints the host path of the result directory to stdout. Keep `lib/` beside `agent` when copying the output.
 
 ```bash
 result=$(./forge build //cmd/agent:agent -j4 --dump graph.json --trace trace.json)
@@ -34,7 +34,7 @@ The standalone distribution targets the pinned Agent configuration. The Bazel bo
 
 Use a trusted checkout and private build directories on Linux x86-64. The tested host used Debian 13 with AVX2, 4 CPUs and 16 GiB RAM. Allow 10 GiB of working space for tools, downloads, actions and temporary files in addition to the source trees and Forge setup. Choose paths without spaces or commas. Install Bash, Git, curl, GNU coreutils, findutils, make, GCC, G++, binutils, glibc development headers and static libraries, Linux headers, zlib and libffi development files, pkg-config, /usr/bin/python3 with python3-yaml, zstd, tar, gzip, xz, unzip, zip and patch.
 
-Start in the Forge checkout. The Agent setup builds the Rattle engine and Rust host in isolation from the Bazel bootstrap. The first build needs network access to the module registry, upstream archives and the Go module proxy. It requires no Bazel installation, Bazelisk, Bazel output base, system Go SDK, Gazelle or protoc.
+Start in the Forge checkout. The Agent setup builds Forge through its own Rust target in isolation from the Bazel bootstrap. The first build needs network access to the module registry, upstream archives and the Go module proxy. It requires no Bazel installation, Bazelisk, Bazel output base, system Go SDK, Gazelle or protoc.
 
 ```bash
 ./setup.sh --agent
@@ -65,7 +65,7 @@ Registry data and downloaded archives live under `--cache`. The SDK, compiled to
 
 ## Repeated builds
 
-Use the same cache directory between builds. Forge saves the graph, observations of inputs and outputs, and action timings. An unchanged build checks files, directories, symlinks, digest markers and previously absent paths. A `Go: snapshot hit` skips BUILD evaluation and Rattle traversal. Forge still checks the module graph and workspace fingerprint. Changes to BUILD files, modules, glob membership or tools may trigger analysis. After an ordinary source edit `Go: analysis hit` indicates reuse of the saved graph.
+Use the same cache directory between builds. Forge saves the graph, observations of inputs and outputs, and action timings. An unchanged build checks files, directories, symlinks, digest markers and previously absent paths. A `Go: snapshot hit` skips BUILD evaluation and graph traversal. Forge still checks the module graph and workspace fingerprint. Changes to BUILD files, modules, glob membership or tools may trigger analysis. After an ordinary source edit `Go: analysis hit` indicates reuse of the saved graph.
 
 This assumes trusted local storage with reliable inode numbers and ctime. `--verify` repeats analysis and content hashing while retaining valid action results. `--graph` and `--dump` request fresh analysis.
 
@@ -97,7 +97,7 @@ Link concurrency is capped at the smaller of `-j` and four. Only the final actio
 
 ## Scheduling
 
-Rattle indexes names and prioritizes ready actions by the estimated cost of the longest remaining path to the target. Ties use arrival order, which also applies without history. The Rust host records successful Go action durations in milliseconds. The first estimate is the measured time. Subsequent estimates weight the latest observation by one quarter. Priorities do not enter action keys. CPU contention and cache hits affect prediction quality.
+The scheduler indexes names and prioritizes ready actions by the estimated cost of the longest remaining path to the target. Ties use arrival order, which also applies without history. The Rust host records successful Go action durations in milliseconds. The first estimate is the measured time. Subsequent estimates weight the latest observation by one quarter. Priorities do not enter action keys. CPU contention and cache hits affect prediction quality.
 
 ```bash
 ./forge build //cmd/agent:agent --src ../datadog-agent --tools ../agent-tools \
@@ -105,7 +105,7 @@ Rattle indexes names and prioritizes ready actions by the estimated cost of the 
 python3 benchmarks/go-schedule.py actions.json cold.log -j4
 ```
 
-Use an empty cache to capture the trace. The replay exercises the actual Rattle scheduler at fixed action durations and assumes all actions run. Measure wall time in separate builds to evaluate a scheduling change.
+Use an empty cache to capture the trace. The replay exercises the in-process Rust scheduler at fixed action durations and assumes all actions run. Measure wall time in separate builds to evaluate a scheduling change.
 
 ## Graph and integration checks
 

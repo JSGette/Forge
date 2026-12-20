@@ -1,0 +1,36 @@
+load("@crates//forge-host:data.bzl", "all_crate_deps")
+load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+load("@rules_rs//rs:rust_test.bzl", "rust_test")
+
+SOURCES = glob(["host/src/**/*.rs"])
+DATA = glob(["host/src/**"], exclude = ["host/src/**/*.rs"])
+DEPS = all_crate_deps(normal = True)
+
+rust_binary(
+    name = "forge",
+    crate_name = "forge_host",
+    crate_root = "host/src/main.rs",
+    srcs = SOURCES,
+    compile_data = DATA,
+    deps = DEPS,
+)
+
+rust_binary(
+    name = "forge-standalone",
+    crate_name = "forge_host",
+    crate_root = "host/src/main.rs",
+    srcs = SOURCES,
+    compile_data = DATA,
+    crate_features = ["standalone"],
+    rustc_flags = ["-Ctarget-feature=+crt-static", "-Cstrip=symbols"],
+    deps = DEPS,
+)
+
+rust_test(
+    name = "forge-tests",
+    crate_name = "forge_tests",
+    crate_root = "host/src/main.rs",
+    srcs = SOURCES,
+    compile_data = DATA,
+    deps = DEPS,
+)

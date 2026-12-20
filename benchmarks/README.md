@@ -41,7 +41,7 @@ Run `./benchmarks/run.sh`. It downloads the [official Bazel 9.3.3](https://relea
 - `*-cc-*` measures `//src/tools/simple_catter:simple_catter`, one C++ source with no third-party BUILD dependencies. Bazel uses `--ignore_all_rc_files` to select the system compiler. Three edited builds append different comments. Both tools' outputs are checked on identical data.
 - [measure.py](measure.py) records monotonic wall time, PSS and RSS samples in KiB and peaks in MiB. PSS apportions shared pages. The monitor deduplicates processes across the client tree and the detached Bazel server, including JVMs, compilers and workers. It excludes the monitor, kernel memory and unassigned OS cache. Sampling typically runs at 100 ms and at 20 ms for short C++ tests and Bazel repeats. Very short processes and peaks can be missed.
 
-Dependencies, execution strategies, toolchains, flags, validation, packaging and version labels differ. An action can group multiple compilations in Forge. Neither action counts nor total runtime isolate the cost of the Rattle language.
+Dependencies, execution strategies, toolchains, flags, validation, packaging and version labels differ. An action can group multiple compilations in Forge. Neither action counts nor total runtime isolate the cost of a programming language.
 
 ### Java incremental builds and archive validation
 
@@ -53,7 +53,7 @@ In the full comparison [body](body) changes `Bazel.main` three times per builder
 
 ### Comparing loaders
 
-Run `./benchmarks/loader.sh /path/to/old/forge`. This historical comparison requires the old host's Python modules and Starlark interpreter in the shared tool directory. The script verifies identical Rattle binaries, runs each host three times with `--graph --verify --dump` and compares JSON with sorted object keys. Timing includes process startup and JSON writing, excluding compiler execution.
+Run `./benchmarks/loader.sh /path/to/old/forge`. This historical comparison requires the old host's Python modules and Starlark interpreter in the shared tool directory. The script runs each host three times with `--graph --verify --dump` and compares JSON with sorted object keys. Timing includes process startup and JSON writing, excluding compiler execution.
 
 ## Datadog Agent and Bazel
 
@@ -86,7 +86,7 @@ The [Bazel launcher](agent/bz) disables the remote cache and configured download
 
 ### Comparing Go linkers
 
-Use two prepared Forge executables, the same dedicated Agent checkout, identical tools and one cache per version. Allow at least 12 GiB free beyond sources and tools for the two caches and edits. The archived comparison used the previous incremental release and the LLD release. To compare two current builds, put the LLD kit beside only one executable and use the same host and engine bytes. That tests the linker choice alone. Both variants of each executable must be warm before measurement.
+Use two prepared Forge executables, the same dedicated Agent checkout, identical tools and one cache per version. Allow at least 12 GiB free beyond sources and tools for the two caches and edits. The archived comparison used the previous incremental release and the LLD release. To compare two current builds, put the LLD kit beside only one executable and use the same Forge executable. That tests the linker choice alone. Both variants of each executable must be warm before measurement.
 
 ```bash
 before=/path/to/previous/forge

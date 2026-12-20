@@ -8,7 +8,6 @@ pub struct Action {
     pub work: PathBuf,
     pub src: PathBuf,
     pub out: PathBuf,
-    pub engine: PathBuf,
 }
 pub fn files(dir: &Path, suffix: &str) -> Result<Vec<String>> {
     let mut files = vec![];
@@ -136,7 +135,7 @@ impl Action {
         let opts = &self.a["package"];
         let now = Instant::now();
         if opts["previous"].is_string() {
-            match archives::patch_package(&self.out, &self.a, &self.engine) {
+            match archives::patch_package(&self.out, &self.a) {
                 Ok(blocks) => {
                     fs::write(self.work.join("blocks"), serde_json::to_vec(&blocks)?)?;
                     eprintln!("package delta: {:.3}s", now.elapsed().as_secs_f64());
@@ -151,7 +150,7 @@ impl Action {
         self.custom()?;
         eprintln!("package upstream: {:.3}s", now.elapsed().as_secs_f64());
         let start = Instant::now();
-        match archives::seed(&self.out, &self.engine) {
+        match archives::seed(&self.out) {
             Ok(blocks) => {
                 fs::write(self.work.join("blocks"), serde_json::to_vec(&blocks)?)?;
                 eprintln!("package index: {:.3}s", start.elapsed().as_secs_f64())
@@ -179,7 +178,7 @@ impl Action {
             };
             let dir = self.work.join("proto");
             fs::create_dir(&dir)?;
-            let ffi = self.engine.parent().unwrap().join("ffi");
+            let ffi = env::current_exe()?.with_file_name("ffi");
             fs::copy(ffi.join("Cargo.lock"), dir.join("Cargo.lock"))?;
             fs::write(
                 dir.join("Cargo.toml"),
@@ -410,6 +409,9 @@ impl Action {
 }
 pub fn execute() -> Result<()> {
     let a: J = serde_json::from_slice(&fs::read("action.json")?)?;
+    if a["adapter"] == "rules_rs" {
+        return rules_rs::execute(&a).with_context(|| s(&a["label"]).to_owned());
+    }
     if a["adapter"] == "go" {
         return go_exec::execute(&a).with_context(|| s(&a["label"]).to_owned());
     }
@@ -418,7 +420,6 @@ pub fn execute() -> Result<()> {
         src: env::var("SRC")?.into(),
         work: env::current_dir()?,
         out: s(&a["out"]).into(),
-        engine: env::current_exe()?.with_file_name("engine"),
         a,
     };
     ctx.setup()?;

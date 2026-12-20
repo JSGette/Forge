@@ -67,7 +67,7 @@ impl Java {
             hashes[p] = index.digest(std::slice::from_ref(&f), "")?.into();
             let changed = hashes[p] != old["hashes"][p];
             if changed {
-                dirty.push(i.to_string());
+                dirty.push(i);
             }
             if known
                 && if changed {
@@ -90,24 +90,14 @@ impl Java {
                 .enumerate()
                 .map(|(i, p)| (p.as_str(), i))
                 .collect();
-            let mut input = format!("@java\n{}\n{}\n", sources.len(), dirty.join(" "));
-            for group in a["libraries"].as_object().unwrap().values() {
-                if !list(group).is_empty() {
-                    input += &list(group)
-                        .iter()
-                        .map(|v| ids[s(v)].to_string())
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    input.push('\n')
-                }
-            }
-            input += ".\n";
-            let res = engine(&cfg.engine, &input)?;
-            if res.trim() != "batch" {
-                let selected: Vec<_> = res
-                    .split_whitespace()
-                    .map(|i| Ok(sources[i.parse::<usize>()?].clone()))
-                    .collect::<Result<_>>()?;
+            let groups = a["libraries"]
+                .as_object()
+                .unwrap()
+                .values()
+                .map(|group| list(group).iter().map(|v| ids[s(v)]).collect::<Vec<_>>())
+                .collect::<Vec<_>>();
+            if let Some(selected) = java_selection(sources.len(), &dirty, &groups) {
+                let selected: Vec<_> = selected.into_iter().map(|i| sources[i].clone()).collect();
                 let prev = cfg.cache.join(s(&old["key"]));
                 if !selected.is_empty()
                     && selected
@@ -285,4 +275,39 @@ fn package_profile_requires_the_known_invocation() {
         .unwrap()
         .insert(1, "--fast".into());
     assert!(Package::profile(&a, &tools).is_none());
+}
+
+fn java_selection(count: usize, dirty: &[usize], groups: &[Vec<usize>]) -> Option<Vec<usize>> {
+    let mut by_source = vec![vec![]; count];
+    for group in groups {
+        for &i in group {
+            by_source[i].push(group);
+        }
+    }
+    let mut pending = dirty.to_vec();
+    let mut selected = BTreeSet::new();
+    while let Some(i) = pending.pop() {
+        if !selected.insert(i) {
+            continue;
+        }
+        if by_source[i].is_empty()
+            || selected.len() > 64
+            || (count > 8 && selected.len() * 3 > count)
+        {
+            return None;
+        }
+        for group in &by_source[i] {
+            pending.extend(*group);
+        }
+    }
+    (!selected.is_empty()).then(|| selected.into_iter().collect())
+}
+#[test]
+fn java_closure() {
+    assert_eq!(
+        java_selection(5, &[0], &[vec![1, 2], vec![0, 1], vec![3, 4]]),
+        Some(vec![0, 1, 2])
+    );
+    assert_eq!(java_selection(12, &[0], &[vec![0, 1, 2, 3, 4]]), None);
+    assert_eq!(java_selection(4, &[1], &[vec![0, 2]]), None);
 }

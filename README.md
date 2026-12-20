@@ -1,11 +1,12 @@
 # Forge
 
-Forge is an experimental local build system for Linux x86-64. It reads the original BUILD files for two pinned projects, builds an action graph and runs compilers and generators. [Rattle](src/main.rt) groups and schedules work. The [Rust host](host/src/main.rs) evaluates Starlark, manages the cache and implements the language adapters.
+Forge is an experimental local build system for Linux x86-64. The [Rust driver](host/src/main.rs) evaluates Starlark, resolves modules, constructs the action graph and runs compilers. The [scheduler](host/src/scheduler.rs) runs in the same process. Forge builds itself from [BUILD.bazel](BUILD.bazel) and [MODULE.bazel](MODULE.bazel) using the supported subset of [rules_rs](docs/self-hosting.md).
 
 ## What works
 
 | Target or feature | Verified behavior |
 | --- | --- |
+| [Forge itself](docs/self-hosting.md) | Builds the development binary, the static Agent distribution and the Rust test binary with per-crate caching and direct `rustc` actions. |
 | [Bazel upstream at 1d29529090d6](https://github.com/bazelbuild/bazel/tree/1d29529090d6bd00f701a6b752df43e5868f3a63) | Builds `//src:bazel` from BUILD files without an installed Bazel, Bazelisk, `aquery` export or `compile.sh`. The resulting Bazel passed batch and server smoke tests. |
 | [Datadog Agent at c5aebd27aec2](https://github.com/DataDog/datadog-agent/tree/c5aebd27aec2f3175bfa467ec20d1110291465c5) | The [standalone binary](docs/datadog.md#standalone-forge) can fetch the checkout, provision the Linux toolchain through Bzlmod and run 3,766 actions without host programs, Bazel or Bazelisk. |
 | Local builds | Target-driven package loading, dependency ordering, cycle detection, parallel execution, content-based reuse, corruption checks and atomic publication. |
@@ -18,8 +19,9 @@ Forge is an experimental local build system for Linux x86-64. It reads the origi
 
 - **Bzlmod and toolchains.** Native projects support repository mappings, a subset of Starlark extensions and toolchain providers, and platform constraints. The Agent profile implements the extension tags needed for this target and checks registry pins by default. The Bazel bootstrap uses prepared dependencies and supports opt-in transitive checks with `--lockfile_mode=error`. [Scope and examples](docs/modules.md).
 - **Telemetry.** Export happens when the command ends. The profile measures elapsed spans. BES sends the build tool stream with a subset of Bazel events.
-- **Starlark and rules.** Forge implements the subset of macros, attributes, `select` branches, providers and `ctx.actions` signatures exercised by the two profiles. Some unrelated rules only register names. External labels can be leaves in `inspect`. An unsupported configuration can produce an incorrect graph.
+- **Starlark and rules.** Forge implements the subset of macros, attributes, `select` branches, providers and `ctx.actions` signatures exercised by the supported profiles. Some unrelated rules only register names. External labels can be leaves in `inspect`. An unsupported configuration can produce an incorrect graph.
 - **Bazel bootstrap.** The Java adapter groups libraries into a shared compilation and uses pinned dependencies. This reduces compiler launches and weakens strict dependency checks. ABI changes and unsupported edits fall back to full Java compilation. Incremental packaging requires a compatible ZIP32 layout.
+- **Rust self-build.** The [rules_rs adapter](docs/self-hosting.md) covers a single Cargo package and one Linux GNU toolchain. It still needs host development tools and Cargo metadata.
 - **Go bootstrap.** The standalone Agent binary needs network access on the first build and Linux user, PID and mount namespaces. The development launcher uses host tools. Forge supports the pinned Linux amd64 configuration with Go 1.27.5. Keep both the tools directory and the cache to rebuild offline. The binary needs its adjacent `lib/` directory. The daemon and integrations have not been tested.
 - **Linking.** GCC uses the system linker by default when the optional LLD kit is absent. `./install-lld.sh` enables local LLD detection. `--fast-link` drops Go DWARF data and limits debugging.
 - **Reproducibility.** The measurements apply to the pinned commits and the tested toolchains. Separate environments have produced different native library bytes. Other upstream revisions need validation.
@@ -30,7 +32,20 @@ Forge is an experimental local build system for Linux x86-64. It reads the origi
 - A general `bazel test` or `bazel query` replacement, building Bazel's entire test suite, or producing Datadog release packages and installing a service.
 - macOS, Windows, cross-compilation, remote execution, shared remote caches, automatic cache eviction and sandboxing.
 
-**Use a trusted checkout and a private cache.** The standalone Agent build isolates its toolchain and source tree. It can write to the specified cache, tools and report locations and access the network in online mode. Development builds use the host filesystem. The pinned [community Rattle compiler](https://github.com/dvelkow/rattle-prebuilt/tree/5617600602efc855e43d0bbc60d62620fadb9f15) uses `--unproved`. Formal proofs are disabled.
+**Use a trusted checkout and a private cache.** The standalone Agent build isolates its toolchain and source tree. It can write to the specified cache, tools and report locations and access the network in online mode. Development builds use the host filesystem.
+
+## Build Forge
+
+On Linux x86-64 install Git, Bash, curl, tar, xz, a C/C++ toolchain, binutils, pkg-config, make and zlib development headers. Run these commands from a Forge checkout.
+
+```bash
+./setup.sh --forge
+./forge build //:forge --offline
+./tests/host.sh
+./build-standalone.sh --offline
+```
+
+Setup provisions Rust 1.100.1 in the sibling `scratch/` directory. When no development Forge is installed, Cargo builds the initial seed. Set `FORGE_BOOTSTRAP` to an existing compatible Forge to skip that step. Forge schedules the actual [workspace targets](docs/self-hosting.md). Cargo metadata supplies the locked dependency graph. Run `./build-host.sh` after source edits to atomically replace `forge-host`. These steps require no Bazel installation.
 
 ## Build Bazel from source
 
@@ -49,7 +64,7 @@ result=$(./forge build //src:bazel --dump graph.json)
 ./tests/daemon.sh "$result/bazel"
 ```
 
-[Setup](setup.sh) fetches the [pinned checkout](revision), verifies tool archives, builds the Rattle engine and compiles the Rust host. Cargo uses crates.io and the [lockfile](host/Cargo.lock). After setup, Forge can build locally. The first invocation of the resulting Bazel may contact the module registry. Python is used by upstream generators, tests and measurements. The Starlark loader runs in Rust.
+[Setup](setup.sh) fetches the [pinned checkout](revision), verifies tool archives and builds Forge through its own Rust targets. Cargo uses crates.io and the [lockfile](host/Cargo.lock). After setup, Forge can build locally. The first invocation of the resulting Bazel may contact the module registry. Python is used by upstream generators, tests and measurements. The Starlark loader runs in Rust.
 
 With no target, Forge builds `//src:bazel`. The result directory goes to stdout and progress goes to stderr. Use `--src` to override `../scratch/bazel`, `--cache` with a fresh directory for a full rebuild and `-j N` to limit parallel actions (default 3). Compilers may use additional threads.
 
@@ -90,13 +105,14 @@ See [module resolution and toolchain selection](docs/modules.md) for registry ca
 ## Develop and test
 
 ```bash
-../scratch/rtc/bin/rattlec src/main.rt -o engine
 ./build-host.sh
 ./tests/engine.sh
 ./tests/frontend.sh
 ./tests/index.sh
 ./tests/incremental.sh
 ./tests/host.sh
+./tests/self-host.sh
+python3 tests/rules-rs.py
 ./tests/rust-host.sh
 python3 tests/bzlmod.py
 python3 tests/extensions.py
@@ -111,7 +127,7 @@ For small Java edits use `./forge build //src:bazel --worker`. The JVM starts on
 
 ## Results and design
 
-For [Datadog Agent on four CPUs](docs/standalone-benchmarks.md), preparation plus the first full build took 9 min 36 s with standalone Forge and 18 min 29 s with Bazel 9.4.0, summing measured phases. Bazel's compilation ran after a clean retry due to disk limits. Peak process PSS was 9.85 and 11.61 GiB respectively. The median time after a small version edit was similar at 13.94 and 14.26 s.
+In the pre-migration measurements for [Datadog Agent on four CPUs](docs/standalone-benchmarks.md), preparation plus the first full build took 9 min 36 s with standalone Forge and 18 min 29 s with Bazel 9.4.0, summing measured phases. Bazel's compilation ran after a clean retry due to disk limits. Peak process PSS was 9.85 and 11.61 GiB respectively. The median time after a small version edit was similar at 13.94 and 14.26 s.
 
 - [Benchmark guide and datasets](benchmarks/README.md) · [Standalone Forge vs Bazel on Agent](docs/standalone-benchmarks.md) · [Earlier Agent experiments](docs/agent-benchmarks.md) · [Forge vs Zabel](docs/zabel.md)
 - [Architecture and design decisions](docs/architecture.md) · [Rust migration](docs/rust.md) · [Initial verification](docs/verification.md)

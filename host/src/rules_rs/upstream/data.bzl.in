@@ -1,0 +1,23 @@
+load("@rules_rs//rs/private:all_crate_deps.bzl", _all_crate_deps = "all_crate_deps")
+
+_CRATE_DATA = {crate_data}
+
+def crate_data():
+    return _CRATE_DATA
+
+def aliases():
+    return _CRATE_DATA["aliases"]
+
+def all_crate_deps(
+        normal = False,
+        normal_dev = False,
+        build = False,
+        cargo_only = False):
+    return _all_crate_deps(
+        _CRATE_DATA,
+        platforms = _CRATE_DATA["platforms"],
+        normal = normal,
+        normal_dev = normal_dev,
+        build = build,
+        filter_prefix = {this_repo} if cargo_only else None,
+    )

@@ -2,15 +2,17 @@
 
 The migration test built `//src:bazel` from the original BUILD files at [Bazel master 1d29529090d6](https://github.com/bazelbuild/bazel/tree/1d29529090d6bd00f701a6b752df43e5868f3a63) on Linux x86-64 with 4 CPUs and 16 GiB. The old graph served only as a comparison after analysis.
 
+See [self-hosting](self-hosting.md) for the current Rust-only implementation. The measurements below describe the earlier host migration.
+
 ## Rust components
 
 - [bzlmod](../host/src/bzlmod/mod.rs) evaluates module files and resolves registry dependencies, overrides, repository mappings and simple extensions. [toolchains.rs](../host/src/toolchains.rs) selects compatible registrations and adapter executables.
 - [telemetry](../host/src/telemetry/mod.rs) records invocation, phase and action spans and exports correlated logs, profiles, OTLP and build events.
 
 - [loader.rs](../host/src/loader.rs) loads packages and frozen modules through starlark-rust 0.14.3. [prelude.star](../host/src/prelude.star) defines the supported `native`, `attr`, `rule`, `select` and `ctx.actions` interfaces for macros and local rules.
-- [analysis.rs](../host/src/analysis.rs) passes dependencies to the [Rattle engine](../src/analysis.rt), constructs actions and calls .bzl implementations to record commands.
-- [main.rs](../host/src/main.rs) serves the CLI and scheduler protocol. [state.rs](../host/src/state.rs) manages analysis snapshots, hashes and metadata publication. [history.rs](../host/src/history.rs) selects verified Java and ZIP baselines.
-- [execute.rs](../host/src/execute.rs) and [java.rs](../host/src/java.rs) implement adapters for C/C++, Rust, Java, Protobuf, gRPC, genrule and packaging. [archives.rs](../host/src/archives.rs) updates JAR and ZIP files with compression boundaries chosen by [Rattle](../src/pack.rt).
+- [analysis.rs](../host/src/analysis.rs) groups dependencies in memory, constructs actions and calls .bzl implementations to record commands.
+- [main.rs](../host/src/main.rs) serves the CLI and drives the [Rust scheduler](../host/src/scheduler.rs). [state.rs](../host/src/state.rs) manages analysis snapshots, hashes and metadata publication. [history.rs](../host/src/history.rs) selects verified Java and ZIP baselines.
+- [execute.rs](../host/src/execute.rs) and [java.rs](../host/src/java.rs) implement adapters for C/C++, Rust, Java, Protobuf, gRPC, genrule and packaging. [archives.rs](../host/src/archives.rs) updates JAR and ZIP files with compression boundaries selected in Rust.
 
 The old Python host has been removed. `./forge` launches `forge-host`. JavaDelta remains a Java helper for javac. Python runs some upstream Bazel commands, independent archive checks and benchmarks. Host dependencies are pinned in [Cargo.lock](../host/Cargo.lock). Run `./build-host.sh` to recompile after setup.
 
