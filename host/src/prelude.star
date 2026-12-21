@@ -7,10 +7,25 @@ visibility = ignore
 exports_files = ignore
 licenses = ignore
 distribs = ignore
-DefaultInfo = ignore
+def DefaultInfo(**fields):
+    return struct(_forge_provider = DefaultInfo, **fields)
 
-def depset(direct):
-    return direct
+def transition(implementation, inputs, outputs):
+    def apply(attr):
+        settings = {"//command_line_option:platforms": [forge_platform()]}
+        changed = implementation({key: settings[key] for key in inputs}, attr)
+        if type(changed) != "dict" or sorted(changed.keys()) != sorted(outputs):
+            fail("transition must return one configuration with the declared outputs")
+        if outputs != ["//command_line_option:platforms"]:
+            fail("only platform transitions are supported")
+        value = changed[outputs[0]]
+        if type(value) != "list" or len(value) != 1:
+            fail("expected one target platform")
+        return value[0]
+    return apply
+
+def depset(direct = [], transitive = [], **kwargs):
+    return direct + [x for dep in transitive for x in dep]
 
 def builtin(kind):
     def register(*args, **kwargs):
@@ -33,6 +48,8 @@ def rule(implementation, attrs = {}, **kwargs):
         values.update(kw)
         if kwargs.get("toolchains"):
             values["toolchains"] = kwargs["toolchains"]
+        if kwargs.get("cfg") != None:
+            values["_forge_platform"] = kwargs["cfg"](struct(**values))
         forge_record(kind, values, schema, (origin, func))
     return register
 
@@ -77,13 +94,15 @@ def _provider_field(v):
 def _provider(values):
     return struct(**{k: _provider_field(v) for k, v in values.items()})
 
-def record_commands(impl, schema, values, inputs, out, pkg, owners, bindings):
+def record_commands(impl, schema, values, inputs, out, pkg, owners, bindings, edges, label, providers):
     files = {}
     single = {}
     attrs = {}
     for k, kind in schema.items():
         if kind in ["label", "label_list"]:
             files[k] = [file(p, owners[p]) for p in inputs.get(k, [])]
+            targets = [providers.get(key, {}) for key in edges.get(k, [])]
+            attrs[k] = targets if kind == "label_list" else (targets[0] if targets else None)
             if kind == "label" and files[k]:
                 single[k] = files[k][0]
         else:
@@ -104,15 +123,32 @@ def record_commands(impl, schema, values, inputs, out, pkg, owners, bindings):
     def declare_file(name):
         return file(out.rsplit("/", 1)[0] + "/" + name, pkg)
     actions = struct(run = run, run_shell = run_shell, write = write, args = make_args, declare_file = declare_file)
-    impl(struct(toolchains = {k: _provider(v) for k, v in bindings.items()}, actions = actions, files = struct(**files), file = struct(**single), executable = struct(**single), attr = struct(**attrs), outputs = struct(out = file(out, pkg))))
+    result = impl(struct(toolchains = {k: _provider(v) for k, v in bindings.items()}, actions = actions, files = struct(**files), file = struct(**single), executable = struct(**single), attr = struct(**attrs), outputs = struct(out = file(out, pkg))))
+    provided = {}
+    for value in (result or []):
+        if not hasattr(value, "_forge_provider"):
+            continue
+        key = value._forge_provider
+        if key in provided:
+            fail("duplicate provider on " + label)
+        provided[key] = value
+    if DefaultInfo not in provided:
+        provided[DefaultInfo] = DefaultInfo(files = depset([file(out, pkg)]))
+    providers[label] = provided
     if not any([out in cmd["outputs"] for cmd in commands]):
         fail("missing declared output " + out)
     return commands
 platform_common = struct(ToolchainInfo = struct)
 
-def provider(doc = None, **kwargs):
+def provider(doc = None, fields = None, **kwargs):
+    factory = []
     def make(**values):
-        return struct(**values)
+        if fields != None:
+            for field in values:
+                if field not in fields:
+                    fail("undeclared provider field " + field)
+        return struct(_forge_provider = factory[0], **values)
+    factory.append(make)
     return make
 
 def package_name():

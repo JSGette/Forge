@@ -129,7 +129,13 @@ fn matches(l: &Loader, r: &Rule, field: &str, values: &Constraints) -> Result<bo
     Ok(true)
 }
 fn select(l: &mut Loader, from: &str, types: &[String]) -> Result<J> {
-    let target = l.resolution.target.clone().unwrap_or_else(|| HOST.into());
+    let target = l
+        .nodes
+        .get(from)
+        .and_then(|r| r.attrs["_forge_platform"].as_str())
+        .map(str::to_owned)
+        .or_else(|| l.resolution.target.clone())
+        .unwrap_or_else(|| HOST.into());
     let t = if target == HOST {
         target.clone()
     } else {
@@ -153,6 +159,22 @@ fn select(l: &mut Loader, from: &str, types: &[String]) -> Result<J> {
             if !matches(l, &r, "target_compatible_with", &constraints)? {
                 continue;
             }
+            let mut compatible = true;
+            for setting in strings(&r.attrs["target_settings"]) {
+                let setting = key(l, &r.key, &setting)?;
+                let config = get(l, &setting)?;
+                ensure!(
+                    config.kind == "config_setting"
+                        && ["values", "define_values", "flag_values"]
+                            .iter()
+                            .all(|k| config.attrs[*k].as_object().is_none_or(|v| v.is_empty())),
+                    "unsupported target setting {setting}"
+                );
+                compatible &= matches(l, &config, "constraint_values", &constraints)?;
+            }
+            if !compatible {
+                continue;
+            }
             let ty = key(l, &r.key, s(&r.attrs["toolchain_type"]))?;
             candidates.push((ty, r));
         }
@@ -164,11 +186,6 @@ fn select(l: &mut Loader, from: &str, types: &[String]) -> Result<J> {
             let requested = key(l, from, ty)?;
             for (candidate, rule) in &candidates {
                 if *candidate == requested && matches(l, rule, "exec_compatible_with", &exec)? {
-                    ensure!(
-                        list(&rule.attrs["target_settings"]).is_empty(),
-                        "unsupported target_settings on {}",
-                        rule.key
-                    );
                     let implementation = key(
                         l,
                         &rule.key,

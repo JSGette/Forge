@@ -12,7 +12,7 @@ const OPAQUE: &str = "dd_cc_packaged.bzl dd_collect_dependencies.bzl ebpf.bzl pl
 const NATIVE: &str = "forge_toolchain alias filegroup genrule genquery config_setting package_group platform toolchain_type constraint_setting constraint_value toolchain test_suite environment";
 const EDGES: &str = "src srcs deps hdrs textual_hdrs implementation_deps runtime_deps resources exports tools actual data plugins exported_plugins jars proto embed embedsrcs tool cdeps input shared_library dynamic_deps";
 const RUST_ATTR: &str = "crate proc_macro_deps rustc_env_files rustc_env aliases build_script_env build_script_env_files links version use_libtest_harness";
-const ATTR: &str = "compile_data crate_features crate_name edition rustc_flags out outs cmd main_class processor_class linkshared linkopts copts conlyopts defines content is_executable crate_root strip_import_prefix import_prefix strip_prefix executable resource_strip_prefix includes local_defines dev_build importpath importmap gotags gc_linkopts gc_goopts x_defs cgo basename args main cppopts cxxopts clinkopts importpath_aliases shared_lib_name core toolchain toolchain_type target_settings exec_compatible_with target_compatible_with constraint_values parents constraint_setting exec_properties toolchains executables";
+const ATTR: &str = "_forge_platform values flag_values define_values compile_data crate_features crate_name edition rustc_flags out outs cmd main_class processor_class linkshared linkopts copts conlyopts defines content is_executable crate_root strip_import_prefix import_prefix strip_prefix executable resource_strip_prefix includes local_defines dev_build importpath importmap gotags gc_linkopts gc_goopts x_defs cgo basename args main cppopts cxxopts clinkopts importpath_aliases shared_lib_name core toolchain toolchain_type target_settings exec_compatible_with target_compatible_with constraint_values parents constraint_setting exec_properties toolchains executables";
 pub fn label(pkg: &str, n: &str) -> String {
     let n = n
         .strip_prefix("@io_bazel//")
@@ -104,6 +104,7 @@ impl Rule {
 }
 #[derive(ProvidesStaticType, Default)]
 struct ContextData {
+    platform: String,
     declarations_only: bool,
     src: PathBuf,
     pkg: String,
@@ -130,6 +131,9 @@ fn bindings(builder: &mut GlobalsBuilder) {
             n.into(),
             base.strip_suffix("_impl").unwrap_or(base).into(),
         ])
+    }
+    fn forge_platform(eval: &mut Evaluator) -> anyhow::Result<String> {
+        Ok(context(eval).platform.clone())
     }
     fn forge_label(value: &str, eval: &mut Evaluator) -> anyhow::Result<String> {
         Ok(label(&context(eval).pkg, value))
@@ -470,6 +474,11 @@ impl Loader {
             imports.insert(spec.into(), self.modules[&k].clone());
         }
         let cx = ContextData {
+            platform: self
+                .resolution
+                .target
+                .clone()
+                .unwrap_or_else(|| "@local_config_platform//:host".into()),
             declarations_only: self.declarations_only,
             src: self.path(p),
             pkg: p.into(),
@@ -647,7 +656,16 @@ impl Loader {
                 .to_json_value()
         })
     }
-    pub fn commands(&self, r: &Rule, inputs: &J, out: &str, owners: &J, selected: &J) -> Result<J> {
+    pub fn commands<'v>(
+        &self,
+        module: &Module<'v>,
+        providers: Value<'v>,
+        r: &Rule,
+        inputs: &J,
+        out: &str,
+        owners: &J,
+        selected: &J,
+    ) -> Result<J> {
         let (path, func) = r.implementation.as_ref().unwrap();
         let m = self
             .modules
@@ -657,9 +675,9 @@ impl Loader {
             .1;
         let imp = m.get_any_visibility(func)?.0;
         let run = self.base.get("record_commands")?;
-        Module::with_temp_heap(|module| {
+        {
             let h = module.heap();
-            let mut ev = Evaluator::new(&module);
+            let mut ev = Evaluator::new(module);
             let args = [
                 h.access_owned_frozen_value(&imp),
                 h.alloc(json!(r.schema)),
@@ -676,10 +694,13 @@ impl Loader {
                         .map(|(k, v)| (k.clone(), v["provider"].clone()))
                         .collect::<J>(),
                 ),
+                h.alloc(json!(r.edges)),
+                h.alloc(&r.key),
+                providers,
             ];
             ev.eval_function(h.access_owned_frozen_value(&run), &args, &[])
                 .map_err(|e| anyhow!("{e}"))?
                 .to_json_value()
-        })
+        }
     }
 }

@@ -190,160 +190,176 @@ pub fn analyze(
         loader: &l,
         outputs: HashMap::new(),
     };
-    for Group {
-        root: n,
-        deps,
-        members: group,
-    } in groups(&l, false)?
-    {
-        let out = output(n)?;
-        map.outputs.insert(n.key.clone(), out.clone());
-        owners[&out] = pkg(&n.key).into();
-        let mut depmap = json!({});
-        for dep in &deps {
-            depmap[id(dep)] = map.outputs[&dep.key].clone().into();
-        }
-        let mut inputs = json!({});
-        for field in n.edges.keys() {
-            inputs[field] = json!(map.expand(n, field).into_iter().collect::<IndexSet<_>>());
-        }
-        let mut srcs: Vec<_> = group
-            .iter()
-            .filter(|x| x.kind == "source")
-            .map(|x| filename(&x.key))
-            .collect();
-        let mut ext: Vec<_> = group
-            .iter()
-            .filter(|x| x.kind == "external")
-            .map(|x| x.key.as_str())
-            .collect();
-        ext.sort();
-        let mut tools: BTreeSet<_> = ext.iter().filter_map(|x| external(x)).collect();
-        let mut a = json!({"label":n.key,"kind":n.kind,"out":out,"deps":depmap,"inputs":inputs,"attrs":n.attrs,"externals":ext});
-        if n.implementation.is_some() {
-            a["commands"] = l
-                .commands(n, &inputs, &out, &owners, &bindings[&n.key])
-                .with_context(|| n.key.clone())?;
-        }
-        match n.kind.as_str() {
-            "genrule" => {
-                let mut loc = json!({});
-                for k in n.refs().values().flatten() {
-                    let key = l.resolution.remap(pkg(&n.key), k)?;
-                    loc[k] = json!(map.files(l.outputs.get(&key).unwrap_or(&key)))
-                }
-                a["locations"] = loc;
+    // Keep provider objects on the same heap across the topological traversal.
+    starlark::environment::Module::with_temp_heap(|module| -> Result<()> {
+        let providers = module.heap().alloc(json!({}));
+        for Group {
+            root: n,
+            deps,
+            members: group,
+        } in groups(&l, false)?
+        {
+            let out = output(n)?;
+            map.outputs.insert(n.key.clone(), out.clone());
+            owners[&out] = pkg(&n.key).into();
+            let mut depmap = json!({});
+            for dep in &deps {
+                depmap[id(dep)] = map.outputs[&dep.key].clone().into();
             }
-            "pkg_tar" => {
-                ensure!(
-                    ext == ["@platforms//:srcs"],
-                    "unbound pkg_tar inputs: {ext:?}"
-                );
-                tools.insert("platforms");
+            let mut inputs = json!({});
+            for field in n.edges.keys() {
+                inputs[field] = json!(map.expand(n, field).into_iter().collect::<IndexSet<_>>());
             }
-            "java_binary" | "java_plugin" => {
-                tools.extend([
-                    "jdk",
-                    "deps/derived/jars",
-                    "deps/derived/maven",
-                    "grpc-core.jar",
-                ]);
-                let mut plugins = json!({});
-                for x in deps.iter().filter(|x| x.kind == "java_plugin") {
-                    plugins[&map.outputs[&x.key]] = x.attrs["processor_class"].clone()
+            let mut srcs: Vec<_> = group
+                .iter()
+                .filter(|x| x.kind == "source")
+                .map(|x| filename(&x.key))
+                .collect();
+            let mut ext: Vec<_> = group
+                .iter()
+                .filter(|x| x.kind == "external")
+                .map(|x| x.key.as_str())
+                .collect();
+            ext.sort();
+            let mut tools: BTreeSet<_> = ext.iter().filter_map(|x| external(x)).collect();
+            let mut a = json!({"label":n.key,"kind":n.kind,"out":out,"deps":depmap,"inputs":inputs,"attrs":n.attrs,"externals":ext});
+            if n.implementation.is_some() {
+                a["commands"] = l
+                    .commands(
+                        &module,
+                        providers,
+                        n,
+                        &inputs,
+                        &out,
+                        &owners,
+                        &bindings[&n.key],
+                    )
+                    .with_context(|| n.key.clone())?;
+            }
+            match n.kind.as_str() {
+                "genrule" => {
+                    let mut loc = json!({});
+                    for k in n.refs().values().flatten() {
+                        let key = l.resolution.remap(pkg(&n.key), k)?;
+                        loc[k] = json!(map.files(l.outputs.get(&key).unwrap_or(&key)))
+                    }
+                    a["locations"] = loc;
                 }
-                a["plugins"] = plugins;
-                a["resources"] = json!(
-                    group
-                        .iter()
-                        .flat_map(|x| map.expand(x, "resources"))
-                        .collect::<Vec<_>>()
-                );
-                a["version"] = version.into();
-                if n.kind == "java_binary" {
-                    let mut libs = json!({});
-                    for x in group
-                        .iter()
-                        .filter(|x| matches!(x.kind.as_str(), "java_binary" | "java_library"))
-                    {
-                        libs[&x.key] = json!(
+                "pkg_tar" => {
+                    ensure!(
+                        ext == ["@platforms//:srcs"],
+                        "unbound pkg_tar inputs: {ext:?}"
+                    );
+                    tools.insert("platforms");
+                }
+                "java_binary" | "java_plugin" => {
+                    tools.extend([
+                        "jdk",
+                        "deps/derived/jars",
+                        "deps/derived/maven",
+                        "grpc-core.jar",
+                    ]);
+                    let mut plugins = json!({});
+                    for x in deps.iter().filter(|x| x.kind == "java_plugin") {
+                        plugins[&map.outputs[&x.key]] = x.attrs["processor_class"].clone()
+                    }
+                    a["plugins"] = plugins;
+                    a["resources"] = json!(
+                        group
+                            .iter()
+                            .flat_map(|x| map.expand(x, "resources"))
+                            .collect::<Vec<_>>()
+                    );
+                    a["version"] = version.into();
+                    if n.kind == "java_binary" {
+                        let mut libs = json!({});
+                        for x in group
+                            .iter()
+                            .filter(|x| matches!(x.kind.as_str(), "java_binary" | "java_library"))
+                        {
+                            libs[&x.key] = json!(
                             x.edge("srcs")
                                 .iter()
                                 .filter(|y| y.ends_with(".java") && l.nodes[*y].kind == "source")
                                 .map(|y| filename(y))
                                 .collect::<Vec<_>>()
                         );
+                        }
+                        a["libraries"] = libs;
                     }
-                    a["libraries"] = libs;
-                }
-                if srcs.iter().any(|x| x.ends_with(".proto")) {
-                    tools.extend(["api", "proto"]);
-                    if ext.contains(&"@googleapis//google/devtools/build/v1:build_java_proto") {
-                        srcs.push("third_party/googleapis.patch".into())
+                    if srcs.iter().any(|x| x.ends_with(".proto")) {
+                        tools.extend(["api", "proto"]);
+                        if ext.contains(&"@googleapis//google/devtools/build/v1:build_java_proto") {
+                            srcs.push("third_party/googleapis.patch".into())
+                        }
                     }
                 }
-            }
-            "cc_binary" => {
-                tools.extend(["sysroot", "jdk/include"]);
-                if ext.contains(&"@blake3") {
-                    tools.insert("BLAKE3-1.8.2/c");
+                "cc_binary" => {
+                    tools.extend(["sysroot", "jdk/include"]);
+                    if ext.contains(&"@blake3") {
+                        tools.insert("BLAKE3-1.8.2/c");
+                    }
+                    a["cc"]=json!(group.iter().filter(|x|matches!(x.kind.as_str(),"cc_binary"|"cc_library")).map(|x|json!({"srcs":map.expand(x,"srcs"),"pkg":pkg(&x.key),"attrs":x.attrs})).collect::<Vec<_>>());
                 }
-                a["cc"]=json!(group.iter().filter(|x|matches!(x.kind.as_str(),"cc_binary"|"cc_library")).map(|x|json!({"srcs":map.expand(x,"srcs"),"pkg":pkg(&x.key),"attrs":x.attrs})).collect::<Vec<_>>());
+                "rust_shared_library" => {
+                    tools.extend(["proto", "vendor"]);
+                    let schemas: Vec<_> = group
+                        .iter()
+                        .filter(|x| x.kind == "rust_proto_library")
+                        .collect();
+                    ensure!(schemas.len() == 1, "expected one proto crate");
+                    a["proto_crate"] = name(&schemas[0].key).into();
+                }
+                _ => {}
             }
-            "rust_shared_library" => {
-                tools.extend(["proto", "vendor"]);
-                let schemas: Vec<_> = group
+            if matches!(n.kind.as_str(), "cc_binary" | "java_binary" | "java_plugin") {
+                a["grpc"] = json!(
+                    group
+                        .iter()
+                        .filter(|x| matches!(
+                            x.kind.as_str(),
+                            "cc_grpc_library" | "java_grpc_library"
+                        ))
+                        .flat_map(|x| map.expand(x, "srcs"))
+                        .collect::<Vec<_>>()
+                );
+            }
+            let mut rust = vec![];
+            for x in group.iter().filter(|x| x.kind == "rust_library") {
+                let src = x.attrs["crate_root"]
+                    .as_str()
+                    .unwrap_or(s(&x.attrs["srcs"][0]));
+                let deps: Vec<_> = x
+                    .edge("deps")
                     .iter()
-                    .filter(|x| x.kind == "rust_proto_library")
+                    .filter(|y| {
+                        matches!(
+                            l.nodes[*y].kind.as_str(),
+                            "rust_library" | "rust_proto_library"
+                        )
+                    })
+                    .map(|y| name(y))
                     .collect();
-                ensure!(schemas.len() == 1, "expected one proto crate");
-                a["proto_crate"] = name(&schemas[0].key).into();
-            }
-            _ => {}
-        }
-        if matches!(n.kind.as_str(), "cc_binary" | "java_binary" | "java_plugin") {
-            a["grpc"] = json!(
-                group
-                    .iter()
-                    .filter(|x| matches!(x.kind.as_str(), "cc_grpc_library" | "java_grpc_library"))
-                    .flat_map(|x| map.expand(x, "srcs"))
-                    .collect::<Vec<_>>()
-            );
-        }
-        let mut rust = vec![];
-        for x in group.iter().filter(|x| x.kind == "rust_library") {
-            let src = x.attrs["crate_root"]
-                .as_str()
-                .unwrap_or(s(&x.attrs["srcs"][0]));
-            let deps: Vec<_> = x
-                .edge("deps")
-                .iter()
-                .filter(|y| {
-                    matches!(
-                        l.nodes[*y].kind.as_str(),
-                        "rust_library" | "rust_proto_library"
-                    )
-                })
-                .map(|y| name(y))
-                .collect();
-            rust.push(
+                rust.push(
                 json!({"name":name(&x.key),"src":filename(&label(pkg(&x.key),src)),"deps":deps}),
             );
+            }
+            if !rust.is_empty() {
+                tools.extend(["rust/bin", "rust/lib"]);
+                a["rust"] = rust.into()
+            }
+            a["tools"] = json!(tools);
+            if let Some(selected) = bindings.get(&n.key) {
+                a["toolchains"] = selected.clone();
+                srcs.extend(strings(&selected["files"]));
+                srcs.sort();
+                srcs.dedup();
+            }
+            a["sources"] = json!(srcs);
+            actions[id(n)] = a;
         }
-        if !rust.is_empty() {
-            tools.extend(["rust/bin", "rust/lib"]);
-            a["rust"] = rust.into()
-        }
-        a["tools"] = json!(tools);
-        if let Some(selected) = bindings.get(&n.key) {
-            a["toolchains"] = selected.clone();
-            srcs.extend(strings(&selected["files"]));
-            srcs.sort();
-            srcs.dedup();
-        }
-        a["sources"] = json!(srcs);
-        actions[id(n)] = a;
-    }
+        Ok(())
+    })?;
     Ok((
         json!({"root":root,"toolchains":bindings,"packages":l.packages,"modules":l.modules.keys().collect::<Vec<_>>(),"targets":targets,"actions":actions}),
         l.watches,
