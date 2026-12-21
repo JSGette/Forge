@@ -252,7 +252,7 @@ pub fn analyze(cfg: &Config, index: &mut Index, cache: &go_cache::Cache) -> Resu
                         &selected,
                     )
                 })?;
-                a["commands"] = commands;
+                a["commands"] = commands["commands"].clone();
                 a["kind"] = json!("zstd_compress");
             }
             _ => bail!("unsupported rule {} {}", r.kind, r.key),

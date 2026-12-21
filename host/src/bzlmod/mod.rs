@@ -36,6 +36,7 @@ pub struct Options {
 
 #[derive(Default, Clone)]
 pub struct Resolution {
+    pub settings: loader::Settings,
     pub adapters: Adapters,
     pub rust: Option<std::sync::Arc<J>>,
     pub data: J,

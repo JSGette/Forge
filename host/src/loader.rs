@@ -11,9 +11,9 @@ use starlark::{
 };
 use std::cell::RefCell;
 const NATIVE: &str = "sh_binary sh_test forge_toolchain alias filegroup genrule genquery config_setting package_group platform toolchain_type constraint_setting constraint_value toolchain test_suite environment";
-const EDGES: &str = "src srcs deps hdrs textual_hdrs implementation_deps runtime_deps resources exports tools actual data plugins exported_plugins jars proto embed embedsrcs tool cdeps input shared_library dynamic_deps";
+const EDGES: &str = "tests src srcs deps hdrs textual_hdrs implementation_deps runtime_deps resources exports tools actual data plugins exported_plugins jars proto embed embedsrcs tool cdeps input shared_library dynamic_deps";
 const RUST_ATTR: &str = "crate proc_macro_deps rustc_env_files rustc_env aliases build_script_env build_script_env_files links version use_libtest_harness";
-const ATTR: &str = "_forge_platform values flag_values define_values compile_data crate_features crate_name edition rustc_flags out outs cmd main_class processor_class linkshared linkopts copts conlyopts defines content is_executable crate_root strip_import_prefix import_prefix strip_prefix executable resource_strip_prefix includes local_defines dev_build importpath importmap gotags gc_linkopts gc_goopts x_defs cgo basename args main cppopts cxxopts clinkopts importpath_aliases shared_lib_name core toolchain toolchain_type target_settings exec_compatible_with target_compatible_with constraint_values parents constraint_setting exec_properties toolchains executables";
+const ATTR: &str = "tags size _forge_platform values flag_values define_values compile_data crate_features crate_name edition rustc_flags out outs cmd cmd_bash main_class processor_class linkshared linkopts copts conlyopts defines content is_executable crate_root strip_import_prefix import_prefix strip_prefix executable resource_strip_prefix includes local_defines dev_build importpath importmap gotags gc_linkopts gc_goopts x_defs cgo basename args main cppopts cxxopts clinkopts importpath_aliases shared_lib_name core toolchain toolchain_type target_settings exec_compatible_with target_compatible_with constraint_values parents constraint_setting exec_properties toolchains executables";
 pub fn label(pkg: &str, n: &str) -> String {
     if n.starts_with('@') || n.starts_with("//") && n.contains(':') {
         n.to_owned()
@@ -95,8 +95,57 @@ impl Rule {
         self.edges.get(k).map(Vec::as_slice).unwrap_or_default()
     }
 }
+#[derive(Default, Clone, serde::Serialize, ProvidesStaticType)]
+pub struct Settings {
+    pub mode: Option<String>,
+    pub defines: std::collections::BTreeMap<String, String>,
+}
+
+impl Settings {
+    pub fn mode(&self) -> &str {
+        self.mode.as_deref().unwrap_or("fastbuild")
+    }
+
+    // Only conditions with known semantics can match. Keep the tests as a set
+    // so a strict specialization wins independent of declaration order.
+    pub fn predicates(&self, attrs: &J) -> Option<BTreeSet<String>> {
+        let mut matched = BTreeSet::new();
+        if attrs["flag_values"]
+            .as_object()
+            .is_some_and(|v| !v.is_empty())
+        {
+            return None;
+        }
+        for (k, v) in attrs["values"].as_object().into_iter().flatten() {
+            let value = v.as_str()?;
+            match k.as_str() {
+                "compilation_mode" if value == self.mode() => {
+                    matched.insert(format!("mode:{value}"));
+                }
+                "define" => {
+                    let (key, expected) = value.split_once('=')?;
+                    if self.defines.get(key)? != expected {
+                        return None;
+                    }
+                    matched.insert(format!("define:{value}"));
+                }
+                _ => return None,
+            }
+        }
+        for (k, v) in attrs["define_values"].as_object().into_iter().flatten() {
+            let value = v.as_str()?;
+            if self.defines.get(k)? != value {
+                return None;
+            }
+            matched.insert(format!("define:{k}={value}"));
+        }
+        Some(matched)
+    }
+}
 #[derive(ProvidesStaticType, Default)]
 struct ContextData {
+    settings: Settings,
+    project_conditions: bool,
     platform: String,
     declarations_only: bool,
     src: PathBuf,
@@ -124,6 +173,45 @@ fn bindings(builder: &mut GlobalsBuilder) {
             n.into(),
             base.strip_suffix("_impl").unwrap_or(base).into(),
         ])
+    }
+    fn forge_select(keys: Value, eval: &mut Evaluator) -> anyhow::Result<Vec<String>> {
+        let cx = context(eval);
+        let rules = cx.rules.borrow();
+        let mut matches: Vec<(String, BTreeSet<String>)> = vec![];
+        let host = platform::conditions();
+        for key in strings(&keys.to_json_value()?) {
+            let absolute = label(&cx.pkg, &key);
+            if let Some(rule) = rules
+                .iter()
+                .find(|r| r.kind == "config_setting" && r.key == absolute)
+            {
+                let Some(mut tests) = cx.settings.predicates(&rule.attrs) else {
+                    continue;
+                };
+                let constraints = strings(&rule.attrs["constraint_values"]);
+                if !constraints.iter().all(|c| host.contains(c)) {
+                    continue;
+                }
+                tests.extend(constraints);
+                if !tests.is_empty() {
+                    matches.push((key, tests));
+                }
+            } else if host.contains(&key)
+                && (cx.project_conditions || !key.starts_with("//src/conditions:"))
+            {
+                matches.push((key.clone(), BTreeSet::from([key])));
+            }
+        }
+        let mut selected = vec![];
+        for (key, tests) in &matches {
+            if !matches
+                .iter()
+                .any(|(_, other)| other.len() > tests.len() && other.is_superset(tests))
+            {
+                selected.push(key.clone());
+            }
+        }
+        Ok(selected)
     }
     fn forge_platform(eval: &mut Evaluator) -> anyhow::Result<String> {
         Ok(context(eval).platform.clone())
@@ -343,11 +431,7 @@ impl Loader {
         ])
         .with(bindings)
         .build();
-        let mut prelude = format!(
-            "_HOST_CONDITIONS = {}\n{}",
-            json!(platform::conditions()),
-            include_str!("prelude.star")
-        );
+        let mut prelude = include_str!("prelude.star").to_owned();
         for k in NATIVE.split_whitespace() {
             prelude += &format!("{k} = builtin('{k}')\n")
         }
@@ -456,6 +540,8 @@ impl Loader {
             imports.insert(spec.into(), self.modules[&k].clone());
         }
         let cx = ContextData {
+            settings: self.resolution.settings.clone(),
+            project_conditions: self.resolution.adapters.bazel,
             platform: self
                 .resolution
                 .target
@@ -533,6 +619,25 @@ impl Loader {
             }
         }
         Ok(())
+    }
+    pub fn unalias(&mut self, key: &str) -> Result<String> {
+        let mut current = key.to_owned();
+        let mut seen = HashSet::new();
+        loop {
+            self.package(&current)?;
+            let Some(rule) = self.rules.get(&current).filter(|r| r.kind == "alias") else {
+                return Ok(current);
+            };
+            ensure!(
+                seen.insert(current.clone()),
+                "alias cycle through {current}"
+            );
+            let actual = rule.attrs["actual"]
+                .as_str()
+                .context("alias requires actual")?;
+            let p = pkg(&current);
+            current = self.resolution.remap(p, &label(p, actual))?;
+        }
     }
     pub fn visit(&mut self, key: &str) -> Result<String> {
         let resolved = self.resolve_module(key)?;
@@ -648,6 +753,7 @@ impl Loader {
                 h.alloc(json!(r.edges)),
                 h.alloc(&r.key),
                 providers,
+                h.alloc(json!(self.resolution.settings.defines)),
             ];
             ev.eval_function(h.access_owned_frozen_value(&run), &args, &[])
                 .map_err(|e| anyhow!("{e}"))?

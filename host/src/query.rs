@@ -7,6 +7,8 @@ pub struct Query {
     pub command: String,
     pub output: String,
     depth: usize,
+    pub tests: bool,
+    attrs: Vec<(String, regex::Regex)>,
     filters: Vec<(bool, regex::Regex)>,
 }
 impl Query {
@@ -19,6 +21,27 @@ impl Query {
                 .context("expected closing parenthesis")?
                 .trim();
             rest = match function.trim() {
+                "tests" => {
+                    ensure!(
+                        self.command == "query" && !inner.contains('(') && self.depth == 0,
+                        "tests() expects a query label or pattern"
+                    );
+                    self.tests = true;
+                    inner
+                }
+                "attr" => {
+                    let (field, rest) = inner
+                        .split_once(',')
+                        .context("attr expects name, pattern, expression")?;
+                    let (pattern, root) = rest
+                        .split_once(',')
+                        .context("attr expects name, pattern, expression")?;
+                    self.attrs.push((
+                        field.trim().trim_matches(['\'', '"']).into(),
+                        regex::Regex::new(pattern.trim().trim_matches(['\'', '"']))?,
+                    ));
+                    root.trim()
+                }
                 "deps" => {
                     if let Some((root, depth)) = inner.rsplit_once(',') {
                         self.depth = depth.trim().parse()?;
@@ -45,6 +68,17 @@ impl Query {
             "expected --output=label, label_kind or json"
         );
         Ok(rest.into())
+    }
+    pub fn show_tests(&self, l: &mut loader::Loader, targets: IndexSet<String>) -> Result<()> {
+        let mut nodes = json!({});
+        for key in &targets {
+            let rule = &l.rules[key];
+            nodes[key] = json!({"kind":rule.kind,"attrs":rule.attrs});
+        }
+        self.show(
+            &json!({"targets":nodes}),
+            &targets.into_iter().collect::<Vec<_>>(),
+        )
     }
     pub fn loaded(&self, loader: &mut loader::Loader, target: &str) -> Result<()> {
         let mut roots = vec![];
@@ -110,6 +144,21 @@ impl Query {
                 .filters
                 .iter()
                 .all(|(by_kind, re)| re.is_match(if *by_kind { kind } else { label }))
+                && self.attrs.iter().all(|(name, re)| {
+                    if name == "name" {
+                        return re.is_match(loader::name(label));
+                    }
+                    let value = &node["attrs"][name];
+                    !value.is_null()
+                        && match value {
+                            J::String(v) => re.is_match(v),
+                            J::Array(values) => re.is_match(&format!(
+                                "[{}]",
+                                values.iter().map(s).collect::<Vec<_>>().join(", ")
+                            )),
+                            _ => re.is_match(&value.to_string()),
+                        }
+                })
             {
                 let mut row = node.clone();
                 row["label"] = json!(label);

@@ -21,7 +21,8 @@ fn output(n: &Rule) -> Result<String> {
         _ if a["out"].is_string() => s(&a["out"]).into(),
         _ if a["outs"].is_array() => {
             ensure!(
-                list(&a["outs"]).len() == 1,
+                list(&a["outs"]).len() == 1
+                    || (n.kind == "genrule" && !list(&a["outs"]).is_empty()),
                 "expected one output for {}",
                 n.key
             );
@@ -41,9 +42,13 @@ fn id(r: &Rule) -> String {
 struct Mapping<'a> {
     loader: &'a Loader,
     outputs: HashMap<String, String>,
+    multi: HashMap<String, Vec<String>>,
 }
 impl Mapping<'_> {
     fn files(&self, k: &str) -> Vec<String> {
+        if let Some(paths) = self.multi.get(k) {
+            return paths.clone();
+        }
         if let Some(o) = self.outputs.get(k) {
             return vec![o.clone()];
         }
@@ -54,12 +59,29 @@ impl Mapping<'_> {
                 .into_iter()
                 .map(|x| format!("external/{x}"))
                 .collect(),
-            "alias" => self.files(&n.edge("actual")[0]),
+            "alias" => self.expand(n, "actual"),
             _ => self.expand(n, "srcs"),
         }
     }
     fn expand(&self, r: &Rule, e: &str) -> Vec<String> {
-        r.edge(e).iter().flat_map(|x| self.files(x)).collect()
+        if !r.edge(e).iter().any(|key| self.multi.contains_key(key)) {
+            return r.edge(e).iter().flat_map(|x| self.files(x)).collect();
+        }
+        // Edges identify producers. Preserve the requested file for :output labels.
+        let refs = r.refs();
+        r.edge(e)
+            .iter()
+            .zip(&refs[e])
+            .flat_map(|(key, raw)| {
+                if self.multi.contains_key(key)
+                    && let Ok(label) = self.loader.resolution.remap(pkg(&r.key), raw)
+                    && self.loader.outputs.contains_key(&label)
+                {
+                    return vec![format!("{BIN}{}", filename(&label))];
+                }
+                self.files(key)
+            })
+            .collect()
     }
 }
 pub(super) fn topology(l: &Loader) -> Result<(Vec<Vec<usize>>, Vec<usize>)> {
@@ -155,7 +177,8 @@ pub fn analyze(
 ) -> Result<(J, BTreeSet<String>, Vec<String>)> {
     let mut l = Loader::new(src)?;
     l.resolution = resolved.clone();
-    let root = l.visit(target)?;
+    let actual = l.unalias(target)?;
+    let root = l.visit(&actual)?;
     let bindings = toolchains::bind(&mut l)?;
     let mut owners = json!({});
     let mut targets = json!({});
@@ -172,6 +195,7 @@ pub fn analyze(
     let mut map = Mapping {
         loader: &l,
         outputs: HashMap::new(),
+        multi: HashMap::new(),
     };
     // Keep provider objects on the same heap across the topological traversal.
     starlark::environment::Module::with_temp_heap(|module| -> Result<()> {
@@ -183,9 +207,36 @@ pub fn analyze(
             let out = output(n)?;
             map.outputs.insert(n.key.clone(), out.clone());
             owners[&out] = pkg(&n.key).into();
+            if n.kind == "genrule" {
+                let outs = strings(&n.attrs["outs"]);
+                ensure!(!outs.is_empty(), "{} requires outs", n.key);
+                if outs.len() > 1 {
+                    ensure!(
+                        n.attrs["executable"] != true && n.attrs["executable"] != 1,
+                        "executable genrule requires one output"
+                    );
+                    let mut paths = Vec::new();
+                    for output in outs {
+                        ensure!(
+                            !output.contains(':')
+                                && !output.starts_with('@')
+                                && output.split('/').all(|c| !matches!(c, "" | "." | "..")),
+                            "invalid genrule output {output}"
+                        );
+                        let path = format!("{BIN}{}", filename(&label(pkg(&n.key), &output)));
+                        owners[&path] = pkg(&n.key).into();
+                        paths.push(path);
+                    }
+                    map.multi.insert(n.key.clone(), paths);
+                }
+            }
             let mut depmap = json!({});
             for dep in deps {
-                depmap[id(dep)] = map.outputs[&dep.key].clone().into();
+                depmap[id(dep)] = if let Some(paths) = map.multi.get(&dep.key) {
+                    json!(paths)
+                } else {
+                    map.outputs[&dep.key].clone().into()
+                };
             }
             let mut inputs = json!({});
             for field in n.edges.keys() {
@@ -205,7 +256,7 @@ pub fn analyze(
             let mut tools: BTreeSet<_> = ext.iter().filter_map(|x| external(&l, x)).collect();
             let mut a = json!({"label":n.key,"kind":n.kind,"out":out,"deps":depmap,"inputs":inputs,"attrs":n.attrs,"externals":ext});
             if n.implementation.is_some() {
-                a["commands"] = l
+                let mut recorded = l
                     .commands(
                         &module,
                         providers,
@@ -216,13 +267,53 @@ pub fn analyze(
                         &bindings[&n.key],
                     )
                     .with_context(|| n.key.clone())?;
+                let output = recorded["output"]
+                    .as_str()
+                    .context("missing action output")?;
+                if output != out {
+                    ensure!(
+                        output.starts_with(BIN)
+                            && !output
+                                .split('/')
+                                .any(|part| matches!(part, "" | "." | "..")),
+                        "invalid declared output {output}"
+                    );
+                    map.outputs.insert(n.key.clone(), output.to_owned());
+                    owners[output] = pkg(&n.key).into();
+                    a["out"] = output.into();
+                }
+                a["commands"] = recorded["commands"].take();
             }
             match n.kind.as_str() {
                 "genrule" => {
                     let mut loc = json!({});
+                    if let Some(paths) = map.multi.get(&n.key) {
+                        a["outputs"] = json!(paths);
+                    }
+                    for file in strings(&n.attrs["outs"]) {
+                        let key = label(pkg(&n.key), &file);
+                        loc[&key] = json!([format!("{BIN}{}", filename(&key))]);
+                    }
                     for k in n.refs().values().flatten() {
                         let key = l.resolution.remap(pkg(&n.key), k)?;
-                        loc[k] = json!(map.files(l.outputs.get(&key).unwrap_or(&key)))
+                        loc[k] = if l
+                            .outputs
+                            .get(&key)
+                            .is_some_and(|producer| map.multi.contains_key(producer))
+                        {
+                            json!([format!("{BIN}{}", filename(&key))])
+                        } else {
+                            json!(map.files(l.outputs.get(&key).unwrap_or(&key)))
+                        }
+                    }
+                    if resolved.adapters.bazel
+                        && loc
+                            .as_object()
+                            .unwrap()
+                            .values()
+                            .any(|paths| list(paths).iter().any(|p| s(p).ends_with(".py")))
+                    {
+                        a["python_locations"] = true.into();
                     }
                     a["locations"] = loc;
                 }

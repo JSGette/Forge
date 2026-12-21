@@ -63,11 +63,14 @@ impl Action {
             self.source(&p)?
         }
         for (k, v) in a["deps"].as_object().unwrap() {
-            let p = s(v);
-            link(
-                Path::new(p),
-                &PathBuf::from(env::var(format!("DEP_{k}"))?).join(basename(p)),
-            )?
+            let dir = PathBuf::from(env::var(format!("DEP_{k}"))?);
+            if v.is_array() {
+                for p in strings(v) {
+                    link(Path::new(&p), &dir.join(output_relative(&p)?))?;
+                }
+            } else {
+                link(Path::new(s(v)), &dir.join(basename(s(v))))?;
+            }
         }
         for p in strings(&a["tools"]) {
             link(&Path::new("external").join(&p), &self.t.join(&p))?;
@@ -77,6 +80,9 @@ impl Action {
                     &self.t.join(p),
                 )?
             }
+        }
+        for path in strings(&a["outputs"]) {
+            ensure_parent(Path::new(&path))?;
         }
         ensure_parent(&self.out)
     }
@@ -139,19 +145,38 @@ pub fn execute() -> Result<()> {
             .arg("platforms"))?,
         k => bail!("unhandled rule {k}"),
     }
-    ensure!(
-        out.is_file() && !out.is_symlink(),
-        "missing regular file {}",
-        out.display()
-    );
-    if executable(a) {
-        fs::set_permissions(out, fs::Permissions::from_mode(0o755))?
+    let destination = PathBuf::from(env::var("OUT")?);
+    let multiple = a["outputs"].is_array();
+    for path in output_paths(a) {
+        let file = Path::new(&path);
+        ensure!(
+            file.is_file() && !file.is_symlink(),
+            "missing regular file {path}"
+        );
+        if executable(a) {
+            fs::set_permissions(file, fs::Permissions::from_mode(0o755))?;
+        }
+        let dest = destination.join(if multiple {
+            output_relative(&path)?
+        } else {
+            basename(&path)
+        });
+        ensure_parent(&dest)?;
+        fs::rename(file, dest)?;
     }
-    fs::rename(
-        out,
-        PathBuf::from(env::var("OUT")?).join(out.file_name().unwrap()),
-    )?;
     Ok(())
+}
+
+fn output_relative(path: &str) -> Result<&str> {
+    path.strip_prefix(analysis::BIN)
+        .context("invalid generated file")
+}
+fn output_paths(a: &J) -> Vec<String> {
+    if a["outputs"].is_array() {
+        strings(&a["outputs"])
+    } else {
+        vec![s(&a["out"]).into()]
+    }
 }
 
 pub fn executable(a: &J) -> bool {
@@ -163,35 +188,91 @@ pub fn executable(a: &J) -> bool {
 
 pub fn genrule_script(a: &J) -> Result<String> {
     let pkg = loader::pkg(s(&a["label"]));
-    let mut script = s(&a["attrs"]["cmd"]).to_string();
-    let re = regex::Regex::new(r"\$\(location ([^)]+)\)")?;
-    for cap in re.captures_iter(s(&a["attrs"]["cmd"])) {
-        let key = loader::label(pkg, &cap[1]);
-        let path = one(&a["locations"][&key]).with_context(|| key.clone())?;
-        let prefix = if path.ends_with(".py") {
-            "python3 "
-        } else {
-            ""
+    let script = a["attrs"]["cmd_bash"]
+        .as_str()
+        .or_else(|| a["attrs"]["cmd"].as_str())
+        .context("genrule requires cmd or cmd_bash")?;
+    let outputs = output_paths(a);
+    let sources = strings(&a["inputs"]["srcs"]);
+    let bin = analysis::BIN.trim_end_matches('/');
+    let rule_dir = Path::new(bin).join(pkg);
+    let mut expanded = String::new();
+    let mut offset = 0;
+    // Scan once so an escaped dollar or a dollar in a filename isn't expanded twice.
+    let re = regex::Regex::new(
+        r"\$(?:[$@<]|\((?:OUTS|SRCS|@D|RULEDIR|BINDIR|GENDIR|(?:locations?|execpaths?|rootpaths?)\s+[^)]+)\))",
+    )?;
+    for token in re.find_iter(script) {
+        expanded.push_str(&script[offset..token.start()]);
+        offset = token.end();
+        let value = match token.as_str() {
+            "$$" => "$".to_owned(),
+            "$@" => {
+                ensure!(outputs.len() == 1, "$@ requires one output");
+                outputs[0].clone()
+            }
+            "$<" => {
+                ensure!(sources.len() == 1, "$< requires one source");
+                sources[0].clone()
+            }
+            "$(SRCS)" => shlex::try_join(sources.iter().map(String::as_str))?,
+            "$(OUTS)" => shlex::try_join(outputs.iter().map(String::as_str))?,
+            "$(@D)" if outputs.len() == 1 => Path::new(&outputs[0])
+                .parent()
+                .context("missing output directory")?
+                .display()
+                .to_string(),
+            "$(@D)" | "$(RULEDIR)" => rule_dir.display().to_string(),
+            "$(BINDIR)" | "$(GENDIR)" => bin.to_owned(),
+            expression => {
+                let (mode, spec) = expression[2..expression.len() - 1]
+                    .split_once(char::is_whitespace)
+                    .context("invalid location")?;
+                let key = loader::label(pkg, spec.trim());
+                let locations = &a["locations"][&key];
+                ensure!(locations.is_array(), "undeclared location {key}");
+                let paths = strings(locations);
+                ensure!(
+                    mode.ends_with('s') || paths.len() == 1,
+                    "{mode} requires one file for {key}"
+                );
+                let mut value = shlex::try_join(paths.iter().map(|p| {
+                    if mode.starts_with("rootpath") {
+                        p.strip_prefix(analysis::BIN).unwrap_or(p)
+                    } else {
+                        p.as_str()
+                    }
+                }))?;
+                if mode == "location" && a["python_locations"] == true && paths[0].ends_with(".py")
+                {
+                    value.insert_str(0, "python3 ");
+                }
+                value
+            }
         };
-        script = script.replace(&cap[0], &format!("{prefix}{}", shlex::try_quote(path)?));
+        expanded.push_str(&value);
     }
-    let out = s(&a["out"]);
-    let srcs = strings(&a["inputs"]["srcs"]);
-    let args = shlex::try_join(srcs.iter().map(String::as_str))?;
-    script = script
-        .replace("$(OUTS)", out)
-        .replace("$@", out)
-        .replace("$(SRCS)", &args);
-    Ok(script)
+    expanded.push_str(&script[offset..]);
+    Ok(expanded)
 }
 
 pub fn run_steps(a: &J) -> Result<()> {
     for step in list(&a["commands"]) {
         eprintln!("{} {}", s(&step["mnemonic"]), s(&a["label"]));
+        for output in strings(&step["outputs"]) {
+            ensure_parent(Path::new(&output))?;
+        }
         if let Some(text) = step["text"].as_str() {
-            fs::write(one(&step["outputs"])?, text)?
+            let output = one(&step["outputs"])?;
+            fs::write(output, text)?;
+            if step["executable"] == true {
+                fs::set_permissions(output, fs::Permissions::from_mode(0o755))?;
+            }
         } else if let Some(script) = step["shell"].as_str() {
             let mut cmd = shell(script);
+            if step["arguments"].is_array() {
+                cmd.arg("").args(strings(&step["arguments"]));
+            }
             for (k, v) in step["env"].as_object().context("command environment")? {
                 cmd.env(k, s(v));
             }
@@ -206,11 +287,19 @@ pub fn run_steps(a: &J) -> Result<()> {
             } else {
                 program.as_str()
             };
-            if program.ends_with(".jar") {
-                run(Command::new("java").args(["-Xmx4g", "-jar"]).args(argv))?
+            let mut cmd = if program.ends_with(".jar") {
+                let mut cmd = Command::new("java");
+                cmd.args(["-Xmx4g", "-jar"]).args(&argv);
+                cmd
             } else {
-                run(Command::new(program).args(&argv[1..]))?
+                let mut cmd = Command::new(program);
+                cmd.args(&argv[1..]);
+                cmd
+            };
+            for (key, value) in step["env"].as_object().into_iter().flatten() {
+                cmd.env(key, s(value));
             }
+            run(&mut cmd)?
         }
         for p in strings(&step["outputs"]) {
             ensure!(Path::new(&p).is_file(), "missing declared output {p}");

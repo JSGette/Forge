@@ -37,7 +37,7 @@ def attribute(kind):
         return (kind, default)
     return make
 
-attr = struct(**{k: attribute(k) for k in ["label", "label_list", "output", "output_list", "string", "bool", "int", "string_list"]})
+attr = struct(**{k: attribute(k) for k in ["label", "label_list", "output", "output_list", "string", "bool", "int", "string_list", "int_list", "string_dict", "string_list_dict"]})
 
 def rule(implementation, attrs = {}, **kwargs):
     origin, func, kind = forge_definition(implementation)
@@ -53,16 +53,21 @@ def rule(implementation, attrs = {}, **kwargs):
         forge_record(kind, values, schema, (origin, func))
     return register
 
-def select(options, **kwargs):
-    for k in options:
-        if k in _HOST_CONDITIONS:
-            return options[k]
+def select(options, no_match_error = ""):
+    keys = forge_select(options.keys())
+    if keys:
+        if any([options[k] != options[keys[0]] for k in keys[1:]]):
+            fail("ambiguous select: " + str(keys))
+        return options[keys[0]]
     if "//conditions:default" in options:
         return options["//conditions:default"]
-    fail("no host selection in " + str(options.keys()))
+    fail(no_match_error or ("no host selection in " + str(options.keys())))
 
-def glob(include, exclude = [], **kwargs):
-    return forge_glob(include, exclude)
+def glob(include, exclude = [], allow_empty = True, **kwargs):
+    result = forge_glob(include, exclude)
+    if not result and not allow_empty:
+        fail("glob matched no files: " + str(include))
+    return result
 
 def Label(x):
     if x.startswith("@") and "//" not in x:
@@ -94,7 +99,7 @@ def _provider_field(v):
 def _provider(values):
     return struct(**{k: _provider_field(v) for k, v in values.items()})
 
-def record_commands(impl, schema, values, inputs, out, pkg, owners, bindings, edges, label, providers):
+def record_commands(impl, schema, values, inputs, out, pkg, owners, bindings, edges, label, providers, variables):
     files = {}
     single = {}
     attrs = {}
@@ -108,22 +113,31 @@ def record_commands(impl, schema, values, inputs, out, pkg, owners, bindings, ed
         else:
             attrs[k] = values.get(k)
     commands = []
-    def run(executable, arguments = [], outputs = [], mnemonic = "Run", **kwargs):
-        argv = [path(executable)]
+    def flatten(arguments):
+        argv = []
         for arg in arguments:
             if hasattr(arg, "items"):
                 argv.extend([path(x) for x in arg.items])
             else:
                 argv.append(path(arg))
-        commands.append(dict(mnemonic = mnemonic, argv = argv, outputs = [path(p) for p in outputs]))
-    def run_shell(command, outputs, env = {}, mnemonic = "RunShell", **kwargs):
-        commands.append(dict(mnemonic = mnemonic, shell = command, env = env, outputs = [path(p) for p in outputs]))
-    def write(output, content):
-        commands.append(dict(mnemonic = "Write", text = content, outputs = [path(output)]))
-    def declare_file(name):
-        return file(out.rsplit("/", 1)[0] + "/" + name, pkg)
+        return argv
+    def run(executable, arguments = [], outputs = [], mnemonic = "Run", env = {}, **kwargs):
+        commands.append(dict(mnemonic = mnemonic, argv = [path(executable)] + flatten(arguments), env = env, outputs = [path(p) for p in outputs]))
+    def run_shell(command, outputs, env = {}, mnemonic = "RunShell", arguments = [], **kwargs):
+        commands.append(dict(mnemonic = mnemonic, shell = command, arguments = flatten(arguments), env = env, outputs = [path(p) for p in outputs]))
+    def write(output, content, is_executable = False):
+        commands.append(dict(mnemonic = "Write", text = content, executable = is_executable, outputs = [path(output)]))
+    declared = []
+    def declare_file(name, sibling = None):
+        if any([part in ["", ".", ".."] for part in name.split("/")]):
+            fail("invalid output name " + name)
+        directory = sibling.path.rsplit("/", 1)[0] if sibling != None else "bazel-out/forge/bin" + ("/" + pkg if pkg else "")
+        result = file(directory + "/" + name, pkg)
+        declared.append(result)
+        return result
     actions = struct(run = run, run_shell = run_shell, write = write, args = make_args, declare_file = declare_file)
-    result = impl(struct(toolchains = {k: _provider(v) for k, v in bindings.items()}, actions = actions, files = struct(**files), file = struct(**single), executable = struct(**single), attr = struct(**attrs), outputs = struct(out = file(out, pkg))))
+    target = struct(name = label.rsplit(":", 1)[1], package = pkg)
+    result = impl(struct(label = target, var = variables, toolchains = {k: _provider(v) for k, v in bindings.items()}, actions = actions, files = struct(**files), file = struct(**single), executable = struct(**single), attr = struct(**attrs), outputs = struct(out = file(out, pkg))))
     provided = {}
     for value in (result or []):
         if not hasattr(value, "_forge_provider"):
@@ -132,12 +146,17 @@ def record_commands(impl, schema, values, inputs, out, pkg, owners, bindings, ed
         if key in provided:
             fail("duplicate provider on " + label)
         provided[key] = value
+    if "out" not in values and "outs" not in values and declared:
+        defaults = getattr(provided.get(DefaultInfo), "files", declared)
+        if len(defaults) != 1 or defaults[0].path not in [f.path for f in declared]:
+            fail("expected one declared default output for " + label)
+        out = defaults[0].path
     if DefaultInfo not in provided:
         provided[DefaultInfo] = DefaultInfo(files = depset([file(out, pkg)]))
     providers[label] = provided
     if not any([out in cmd["outputs"] for cmd in commands]):
         fail("missing declared output " + out)
-    return commands
+    return dict(commands = commands, output = out)
 platform_common = struct(ToolchainInfo = struct)
 
 def provider(doc = None, fields = None, **kwargs):

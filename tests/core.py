@@ -1,0 +1,126 @@
+"""Small workspaces that use no Forge project adapters or network access."""
+from pathlib import Path
+import tempfile
+import subprocess
+
+forge = Path(__file__).resolve().parents[1] / "forge"
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    def cli(*args, ok=True):
+        p = subprocess.run([forge, "--src", src, "--cache", src / ".cache",
+                            "--offline", "--adapters=none", *args],
+                           text=True, capture_output=True, timeout=30)
+        assert (p.returncode == 0) == ok, p
+        return p.stdout.strip() if ok else p.stderr
+
+    pkg = src / "pkg"
+    pkg.mkdir()
+    (pkg / "input").write_text("first\n")
+    (pkg / "BUILD").write_text("""
+genrule(name="pair", srcs=["input"], outs=["a/item", "b/item"],
+        cmd_bash="cp $< $(location :a/item) && echo second > $(location :b/item)")
+filegroup(name="pick", srcs=[":b/item"])
+genrule(name="join", srcs=[":pair"], outs=["both"],
+        cmd="cat $(locations :pair) > $@ && test $(@D) = $(RULEDIR)")
+genrule(name="single", srcs=[":pick"], outs=["one"],
+        cmd="cat $(execpath :pick) > $@ && echo $(rootpath :pick) >> $@")
+alias(name="pkg", actual=":join")
+genrule(name="ambiguous", srcs=[":pair"], outs=["bad"], cmd="cat $< > $@")
+genrule(name="incomplete", outs=["x","y"], cmd="touch $(location :x)")
+genrule(name="shell", outs=["escaped"], cmd="echo $$(echo ok) > $@")
+""")
+    pair = Path(cli("build", "//pkg:pair"))
+    assert (pair / "pkg/a/item").read_text() == "first\n"
+    assert (pair / "pkg/b/item").read_text() == "second\n"
+    assert (Path(cli("build", "//pkg")) / "both").read_text() == "first\nsecond\n"
+    assert (Path(cli("//pkg:single")) / "one").read_text() == "second\npkg/b/item\n"
+    (pkg / "input").write_text("updated\n")
+    assert (Path(cli("//pkg:join", "--sandbox")) / "both").read_text() == "updated\nsecond\n"
+    assert (Path(cli("//pkg:shell")) / "escaped").read_text() == "ok\n"
+    assert "requires one source" in cli("//pkg:ambiguous", ok=False)
+    assert "missing regular file" in cli("//pkg:incomplete", ok=False)
+
+    (src / "rules.bzl").write_text("""
+def _upper(ctx):
+    f = ctx.actions.declare_file(ctx.label.name + ".txt")
+    args = ctx.actions.args()
+    args.add_all([ctx.file.src, f])
+    ctx.actions.run_shell(inputs=[ctx.file.src], outputs=[f], arguments=[args],
+                          command='tr a-z A-Z < "$1" > "$2"')
+    return [DefaultInfo(files=depset([f]))]
+upper = rule(implementation=_upper, attrs={"src": attr.label(allow_single_file=True)})
+
+def _generate(ctx):
+    f = ctx.actions.declare_file("sub/start")
+    ctx.actions.write(f, "#!/bin/sh\\necho executable\\n", is_executable=True)
+generate = rule(implementation=_generate)
+""")
+    (src / "BUILD").write_text("""
+load(":rules.bzl", "upper", "generate")
+upper(name="hello", src="//pkg:input")
+genrule(name="consume", srcs=[":hello"], outs=["final"], cmd="cat $< > $@")
+generate(name="script")
+""")
+    assert (Path(cli("//:consume")) / "final").read_text() == "UPDATED\n"
+    assert cli("run", "//:script") == "executable"
+
+    (src / "test.sh").write_text('#!/bin/sh\necho "$TEST_TARGET=${VALUE:-none}"\n')
+    with (src / "BUILD").open("a") as out:
+        out.write("""
+sh_test(name="fast",srcs=["test.sh"],size="small",tags=["unit"])
+sh_test(name="slow",srcs=["test.sh"],tags=["integration"])
+sh_test(name="hidden",srcs=["test.sh"],tags=["manual"])
+test_suite(name="quick", tags=["unit","small","-slow"])
+test_suite(name="all_tests",tests=[":quick",":slow",":fast"])
+test_suite(name="explicit",tests=[":hidden"],tags=["manual"])
+""")
+    assert cli("test","//:quick") == "//:fast=none"
+    assert cli("test","//:quick","//:all_tests","--test_env=VALUE=ok").splitlines() == [
+        "//:fast=ok", "//:slow=ok"]
+    assert cli("test","//:all","--test_tag_filters=unit,-integration") == "//:fast=none"
+    assert cli("test","//:explicit") == "//:hidden=none"
+    assert cli("test","//:fast","--incompatible_new_actions_api",
+               "--noincompatible_enable_cc_toolchain_resolution", "--host_compiler", "old",
+               "--java_toolchain=unused") == "//:fast=none"
+    assert "unexpected argument" in cli("//:consume","--incompatible_unknown",ok=False)
+    with (src / "BUILD").open("a") as out:
+        out.write('test_suite(name="loop",tests=[":loop"])\n')
+    assert "test_suite cycle" in cli("test","//:loop",ok=False)
+
+    with (src / "BUILD").open("a") as out:
+        out.write("""
+config_setting(name="debug", values={"compilation_mode":"dbg"})
+config_setting(name="special", values={"compilation_mode":"dbg"},define_values={"kind":"new"})
+genrule(name="choose",outs=["config"],cmd=select({
+    ":debug":"echo debug > $@",
+    ":special":"echo special > $@",
+    "//conditions:default":"echo default > $@",
+}))
+""")
+    def configured(*args):
+        return (Path(cli("build", "//:choose", *args)) / "config").read_text().strip()
+    assert configured() == "default"
+    assert configured("-c", "dbg") == "debug"
+    assert configured("--compilation_mode=dbg", "--define=kind=new") == "special"
+    assert configured("--define", "kind=old", "-c", "dbg") == "debug"
+    assert configured() == "default"
+    with (src / "BUILD").open("a") as out:
+        out.write("""
+config_setting(name="other",define_values={"other":"1"})
+genrule(name="amb",outs=["a"],cmd=select({
+    ":debug":"echo debug > $@",
+    ":other":"echo other > $@",
+    "//conditions:default":"echo default > $@",
+}))
+""")
+    assert "ambiguous select" in cli("//:amb","-c","dbg","--define=other=1",ok=False)
+    assert cli("query", 'attr("tags", "unit", tests(//:all_tests))') == "//:fast"
+    assert cli("query", "tests(//:all_tests)").splitlines() == ["//:fast", "//:slow"]
+    built = cli("build", "//pkg:join", "//pkg:single", "//pkg:join").splitlines()
+    assert len(built) == 2 and (Path(built[1]) / "one").exists()
+    assert "failed targets: //pkg:ambiguous" in cli(
+        "build", "-k", "//pkg:ambiguous", "//pkg:single", ok=False)
+    (src / "empty").mkdir()
+    (src / "empty/BUILD").write_text('filegroup(name="empty",srcs=glob(["*.in"],allow_empty=False))')
+    assert "glob matched no files" in cli("query", "//empty", ok=False)
+print("Core tests passed")

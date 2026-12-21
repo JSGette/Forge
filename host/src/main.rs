@@ -19,6 +19,7 @@ mod platform;
 mod query;
 mod remote;
 mod telemetry;
+mod test_suite;
 mod toolchains;
 fn list(v: &J) -> &[J] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
@@ -83,6 +84,7 @@ fn run(cmd: &mut Command) -> Result<()> {
 }
 #[derive(Default)]
 struct Config {
+    settings: loader::Settings,
     adapters: Adapters,
     telemetry: telemetry::Options,
     credentials: credentials::Options,
@@ -110,11 +112,30 @@ struct Config {
     graph: bool,
     inspect: bool,
     test: bool,
+    more_targets: Vec<String>,
+    keep_going: Option<bool>,
+    test_tags: Vec<String>,
+    test_env: IndexMap<String, String>,
     run: bool,
     args: Vec<String>,
     query: query::Query,
     stop: bool,
     jobs: usize,
+}
+// BazelRulesModule at 1d29529090d6, options marked both DEPRECATED and NO_OP.
+// A trailing '=' denotes an option that consumes one value, even if it starts with '-'.
+fn obsolete(arg: &str) -> Option<bool> {
+    let key = arg.strip_prefix("--")?;
+    for entry in include_str!("obsolete_flags.txt").lines() {
+        if let Some(name) = entry.strip_suffix('=') {
+            if name == key {
+                return Some(true);
+            }
+        } else if key == entry || key.strip_prefix("no") == Some(entry) {
+            return Some(false);
+        }
+    }
+    None
 }
 impl Config {
     fn tool_bins(&self) -> [PathBuf; 3] {
@@ -170,6 +191,12 @@ impl Config {
                     .or_else(|| args.next())
                     .with_context(|| format!("missing value for {arg}"))
             };
+            if let Some(takes_value) = obsolete(arg) {
+                if takes_value {
+                    value()?;
+                }
+                continue;
+            }
             match arg {
                 "build" if cfg.target.is_empty() => {}
                 "test" if cfg.target.is_empty() => cfg.test = true,
@@ -178,7 +205,41 @@ impl Config {
                     cfg.inspect = arg == "query";
                     cfg.query.command = arg.to_owned();
                 }
+                "-k" | "--keep_going" => cfg.keep_going = Some(true),
+                "--nokeep_going" => cfg.keep_going = Some(false),
+                "--define" => {
+                    let pair = value()?;
+                    let (name, v) = pair
+                        .split_once('=')
+                        .context("--define requires NAME=VALUE")?;
+                    ensure!(!name.is_empty(), "missing define name");
+                    cfg.settings.defines.insert(name.to_owned(), v.to_owned());
+                }
+                "-c" | "--compilation_mode" => {
+                    let mode = value()?;
+                    ensure!(
+                        matches!(mode.as_str(), "dbg" | "opt" | "fastbuild"),
+                        "expected dbg, opt or fastbuild"
+                    );
+                    cfg.settings.mode = Some(mode);
+                }
                 "--output" => cfg.query.output = value()?,
+                "--test_tag_filters" => {
+                    cfg.test_tags = value()?
+                        .split(',')
+                        .filter(|v| !v.is_empty())
+                        .map(str::to_owned)
+                        .collect()
+                }
+                "--test_env" => {
+                    let spec = value()?;
+                    let (key, v) = spec
+                        .split_once('=')
+                        .map(|(k, v)| (k, v.to_owned()))
+                        .unwrap_or_else(|| (&spec, env::var(&spec).unwrap_or_default()));
+                    ensure!(!key.is_empty(), "missing test environment variable name");
+                    cfg.test_env.insert(key.into(), v);
+                }
                 "--test_arg" | "--test_filter" => cfg.args.push(value()?),
                 "inspect" if cfg.target.is_empty() => cfg.inspect = true,
                 "mod" => {
@@ -279,7 +340,7 @@ impl Config {
                 a if a.starts_with("-j") => cfg.jobs = a[2..].parse()?,
                 "-h" | "--help" => {
                     println!(
-                        "forge query|cquery|aquery EXPR [--output label|label_kind|json]\nforge run|test LABEL [-- ARGS...]\nProject adapters: --adapters=bazel,datadog (default) or --adapters=none\nUse --sandbox for per-action filesystem and network isolation.\nRemote services: --remote_cache URL (http, https, grpc, grpcs), --remote_executor URL, --remote_instance_name NAME\nAuthentication: --credential_helper [DOMAIN=]PATH (repeatable), --credential_helper_timeout 10s, --credential_helper_cache_duration 30m"
+                        "forge query|cquery|aquery EXPR [--output label|label_kind|json]\nforge run LABEL [-- ARGS...]\nforge test LABEL... [--test_tag_filters=LIST] [--test_env=NAME=VALUE] [-- ARGS...]\nforge build LABEL... [-k] [-c fastbuild|dbg|opt] [--define NAME=VALUE]\nProject adapters: --adapters=bazel,datadog (default) or --adapters=none\nUse --sandbox for per-action filesystem and network isolation.\nRemote services: --remote_cache URL (http, https, grpc, grpcs), --remote_executor URL, --remote_instance_name NAME\nAuthentication: --credential_helper [DOMAIN=]PATH (repeatable), --credential_helper_timeout 10s, --credential_helper_cache_duration 30m"
                     );
                     if cfg!(feature = "standalone") {
                         println!(
@@ -299,10 +360,21 @@ impl Config {
                     std::process::exit(0)
                 }
                 a if !a.starts_with('-') && cfg.target.is_empty() => cfg.target = a.into(),
+                a if a.starts_with("//") || a.starts_with('@') => cfg.more_targets.push(a.into()),
                 _ => bail!("unexpected argument {arg}"),
             }
             ensure!(inline.is_none(), "unexpected value for {arg}");
         }
+        ensure!(
+            cfg.more_targets.is_empty()
+                || (!cfg.run
+                    && !cfg.inspect
+                    && cfg.query.command.is_empty()
+                    && cfg.plan.is_none()
+                    && cfg.modules.command.is_none()
+                    && !cfg.stop),
+            "multiple targets require build or test"
+        );
         if !cfg.query.command.is_empty() {
             ensure!(
                 !cfg.test && !cfg.run && cfg.plan.is_none() && cfg.modules.command.is_none(),
@@ -315,11 +387,15 @@ impl Config {
                 && (cfg.test || cfg.run || (tail.is_empty() && cfg.args.is_empty())),
             "arguments require test or run"
         );
+        ensure!(
+            cfg.test || (cfg.test_tags.is_empty() && cfg.test_env.is_empty()),
+            "test options require test"
+        );
         cfg.args.extend(tail);
         if !cfg!(feature = "standalone")
             && !explicit_src
-            && cfg.target.starts_with("//:")
-            && Path::new("BUILD.bazel").is_file()
+            && ((cfg.target.starts_with("//:") && Path::new("BUILD.bazel").is_file())
+                || (!cfg.adapters.bazel && !cfg.adapters.datadog))
         {
             cfg.src = env::current_dir()?;
         }
@@ -441,6 +517,14 @@ impl Config {
                     if cfg.modules.lock.is_empty() {
                         cfg.modules.lock = "error".into();
                     }
+                }
+                if !cfg.adapters.bazel
+                    && !cfg.adapters.datadog
+                    && cfg.tools == cfg.root.join("../scratch")
+                    && !cfg.tools.exists()
+                {
+                    cfg.tools = cfg.cache.join("tools");
+                    fs::create_dir_all(&cfg.tools)?;
                 }
                 cfg.tools = cfg.tools.canonicalize()?;
                 if let Some(p) = cfg.plan.as_mut() {
@@ -566,6 +650,7 @@ impl Store<'_> {
             }
         }
         if !entry.exists()
+            && !self.actions[name]["outputs"].is_array()
             && let Some(cache) = &cfg.remote_cache
         {
             cache.restore(
@@ -766,6 +851,7 @@ impl Store<'_> {
         }
         if let Some(cache) = &self.cfg.remote_cache
             && !reuse
+            && !self.actions[name]["outputs"].is_array()
         {
             cache.upload(&stage.join("out"), &job.key, &self.actions[name])?;
         }
@@ -815,6 +901,11 @@ fn build(mut cfg: Config) -> Result<()> {
     if cfg.plan.is_none() && !cfg.stop {
         telemetry::phase("forge.bzlmod");
         cfg.resolved = bzlmod::resolve(&cfg)?;
+        cfg.resolved.settings = cfg.settings.clone();
+        if !cfg.settings.defines.is_empty() || cfg.settings.mode.is_some() {
+            cfg.resolved.key = sha(serde_json::to_vec(&(&cfg.resolved.key, &cfg.settings))?);
+            cfg.resolved.data["digest"] = json!(cfg.resolved.key);
+        }
         #[cfg(not(feature = "standalone"))]
         if cfg.modules.native_agent {
             // Pin the compiler in the cache key before the adapter installs it.
@@ -853,6 +944,9 @@ fn build(mut cfg: Config) -> Result<()> {
         }
         telemetry::info("bzlmod", &cfg.resolved.key);
         telemetry::phase("forge.analysis");
+        if cfg.target.starts_with("//") && !query::pattern(&cfg.target) {
+            cfg.target = loader::label("", &cfg.target);
+        }
         cfg.target = cfg.resolved.remap("", &cfg.target)?;
     }
     if cfg.query.command == "query"
@@ -860,26 +954,48 @@ fn build(mut cfg: Config) -> Result<()> {
     {
         let mut loader = loader::Loader::new(&cfg.src)?;
         loader.resolution = cfg.resolved.clone();
+        if cfg.query.tests {
+            let targets = test_suite::expand(&mut loader, &cfg)?;
+            return cfg.query.show_tests(&mut loader, targets);
+        }
         return cfg.query.loaded(&mut loader, &cfg.target);
     }
-    if cfg.test && query::pattern(&cfg.target) {
-        ensure!(cfg.dump.is_none(), "--dump requires an individual test");
-        let mut loader = loader::Loader::new(&cfg.src)?;
-        loader.resolution = cfg.resolved.clone();
-        let tests = toolchains::expand(&mut loader, &cfg.target, "*")?
-            .into_iter()
-            .filter(|r| matches!(r.kind.as_str(), "rust_test" | "sh_test"))
-            .collect::<Vec<_>>();
-        ensure!(!tests.is_empty(), "no supported tests under {}", cfg.target);
+    if cfg.test || !cfg.more_targets.is_empty() {
+        ensure!(
+            !cfg.modules.native_agent || cfg.more_targets.is_empty(),
+            "native Agent builds require one root"
+        );
+        for t in &mut cfg.more_targets {
+            if t.starts_with("//") && !query::pattern(t) {
+                *t = loader::label("", t);
+            }
+            *t = cfg.resolved.remap("", t)?;
+        }
+        let targets = if cfg.test {
+            let mut l = loader::Loader::new(&cfg.src)?;
+            l.resolution = cfg.resolved.clone();
+            test_suite::expand(&mut l, &cfg)?
+        } else {
+            std::iter::once(cfg.target.clone())
+                .chain(cfg.more_targets.drain(..))
+                .collect()
+        };
+        ensure!(
+            cfg.dump.is_none() || targets.len() == 1,
+            "--dump requires an individual target"
+        );
         let mut failed = vec![];
-        for test in tests {
-            cfg.target = test.key;
+        for target in targets {
+            cfg.target = target;
             if let Err(e) = build_target(&mut cfg) {
+                if !cfg.keep_going.unwrap_or(cfg.test) {
+                    return Err(e.context(cfg.target));
+                }
                 eprintln!("{} failed: {e:#}", cfg.target);
                 failed.push(cfg.target.clone());
             }
         }
-        ensure!(failed.is_empty(), "failed tests: {}", failed.join(", "));
+        ensure!(failed.is_empty(), "failed targets: {}", failed.join(", "));
         return Ok(());
     }
     build_target(&mut cfg)
@@ -1007,6 +1123,16 @@ fn build_target(cfg: &mut Config) -> Result<()> {
         }
         actions = graph["actions"].take();
         for (k, a) in actions.as_object().unwrap() {
+            if a["outputs"].is_array() {
+                ensure!(
+                    cfg.remote_executor.is_none(),
+                    "remote execution requires single-output actions"
+                );
+                ensure!(
+                    !cfg.run || a["label"] != graph["root"],
+                    "run requires a single output"
+                );
+            }
             if a["label"] == graph["root"] {
                 target = k.clone()
             }
@@ -1196,7 +1322,9 @@ fn build_target(cfg: &mut Config) -> Result<()> {
         };
         cmd.args(args).args(&cfg.args);
         if cfg.test {
-            cmd.env("TEST_SRCDIR", &cfg.src);
+            cmd.envs(&cfg.test_env)
+                .env("TEST_SRCDIR", &cfg.src)
+                .env("TEST_TARGET", &cfg.target);
         }
         // The build is published. Programs and tests may invoke Forge recursively.
         drop(tool_lock);

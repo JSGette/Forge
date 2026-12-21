@@ -168,12 +168,10 @@ fn select(l: &mut Loader, from: &str, types: &[String]) -> Result<J> {
                 let setting = key(l, &r.key, &setting)?;
                 let config = get(l, &setting)?;
                 ensure!(
-                    config.kind == "config_setting"
-                        && ["values", "define_values", "flag_values"]
-                            .iter()
-                            .all(|k| config.attrs[*k].as_object().is_none_or(|v| v.is_empty())),
+                    config.kind == "config_setting",
                     "unsupported target setting {setting}"
                 );
+                compatible &= l.resolution.settings.predicates(&config.attrs).is_some();
                 compatible &= matches(l, &config, "constraint_values", &constraints)?;
             }
             if !compatible {
