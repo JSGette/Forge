@@ -233,6 +233,11 @@ fn bindings(builder: &mut GlobalsBuilder) {
                 selected.push(key.clone());
             }
         }
+        // A later specialization can disambiguate these matches. Let the
+        // second pass compare all matching branches before reporting a tie.
+        if provisional.is_some() {
+            selected.truncate(1);
+        }
         Ok(selected)
     }
     fn forge_platform(eval: &mut Evaluator) -> anyhow::Result<String> {
@@ -306,6 +311,10 @@ fn bindings(builder: &mut GlobalsBuilder) {
     ) -> anyhow::Result<Vec<String>> {
         let cx = context(eval);
         let folder = cx.src.clone();
+        let options = glob::MatchOptions {
+            require_literal_separator: true,
+            ..glob::MatchOptions::new()
+        };
         let excludes = strings(&exclude.to_json_value()?)
             .iter()
             .map(|x| glob::Pattern::new(x))
@@ -363,13 +372,7 @@ fn bindings(builder: &mut GlobalsBuilder) {
                 glob::Pattern::escape(&folder.to_string_lossy()),
                 pattern
             );
-            for f in glob::glob_with(
-                &pat,
-                glob::MatchOptions {
-                    require_literal_separator: true,
-                    ..glob::MatchOptions::new()
-                },
-            )? {
+            for f in glob::glob_with(&pat, options)? {
                 let f = f?;
                 if f.is_symlink() {
                     cx.glob_inputs.borrow_mut().path(&f)?;
@@ -379,7 +382,7 @@ fn bindings(builder: &mut GlobalsBuilder) {
                     continue;
                 }
                 let rel = f.strip_prefix(&folder)?;
-                if excludes.iter().any(|e| e.matches_path(rel)) {
+                if excludes.iter().any(|e| e.matches_path_with(rel, options)) {
                     continue;
                 }
                 if rel

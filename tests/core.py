@@ -133,4 +133,27 @@ config_setting(name="later", values={"define":"FLAVOR=green"})
 """)
     assert (Path(cli("//forward:choose")) / "selected").read_text() == "fallback\n"
     assert (Path(cli("//forward:choose","-c","opt","--define=FLAVOR=green")) / "selected").read_text() == "opt-green\n"
+    with (src / "forward/BUILD").open("a") as out:
+        out.write("""
+config_setting(name="debug", values={"compilation_mode":"dbg"})
+genrule(name="specific", outs=["result"], cmd=select({
+    ":later":"echo green > $@",
+    ":debug":"echo debug > $@",
+    ":both":"echo both > $@",
+    "//conditions:default":"echo fallback > $@",
+}))
+config_setting(name="both", values={"compilation_mode":"dbg"}, define_values={"FLAVOR":"green"})
+""")
+    assert (Path(cli("//forward:specific", "-c", "dbg", "--define=FLAVOR=green")) / "result").read_text() == "both\n"
+    (src / "files/sub").mkdir(parents=True)
+    (src / "files/top.txt").touch()
+    (src / "files/sub/nested.txt").touch()
+    (src / "files/BUILD").write_text("""
+filegroup(name="nested", srcs=glob(["**/*.txt"], exclude=["*.txt"]))
+filegroup(name="empty", srcs=glob(["**/*.txt"], exclude=["**/*.txt"]))
+""")
+    nested = Path(cli("//files:nested"))
+    assert (nested / "files/sub/nested.txt").is_file()
+    assert not (nested / "files/top.txt").exists()
+    assert not list(Path(cli("//files:empty")).iterdir())
 print("Core tests passed")

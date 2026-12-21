@@ -71,9 +71,22 @@ impl Mapping<'_> {
     fn provider_key<'b>(&'b self, mut key: &'b str) -> &'b str {
         // Topology has already ruled out alias cycles.
         while self.loader.nodes[key].kind == "alias" {
-            let Some(dep) = self.loader.nodes[key].edge("actual").first() else {
+            let alias = &self.loader.nodes[key];
+            let Some(dep) = alias.edge("actual").first() else {
                 break;
             };
+            // A file alias has its own DefaultInfo. Looking up the producer's
+            // providers would replace that file with the rule's default set.
+            let p = pkg(key);
+            let actual = label(p, s(&alias.attrs["actual"]));
+            if self
+                .loader
+                .resolution
+                .remap(p, &actual)
+                .is_ok_and(|k| self.loader.outputs.contains_key(&k))
+            {
+                break;
+            }
             key = dep;
         }
         key
@@ -326,6 +339,14 @@ pub fn analyze(
                     .with_context(|| n.key.clone())?;
                 map.record(n, recorded, &mut owners, &mut a)
                     .with_context(|| n.key.clone())?;
+                // visit() maps output labels to their producer. Keep the file
+                // selected by the resolved label, including through aliases.
+                if n.key == root
+                    && l.outputs.contains_key(&actual)
+                    && a["output_groups"].is_object()
+                {
+                    a["default_outputs"] = json!([format!("{BIN}{}", filename(&actual))]);
+                }
             }
             match n.kind.as_str() {
                 _ if n.implementation.is_some() => {}
@@ -408,7 +429,6 @@ pub fn analyze(
         }
         Ok(())
     })?;
-    custom::select_dependencies(&mut actions)?;
     Ok((
         json!({"root":root,"toolchains":bindings,"packages":l.packages,"modules":l.modules.keys().collect::<Vec<_>>(),"targets":targets,"actions":actions}),
         l.watches,

@@ -161,18 +161,18 @@ impl Mapping<'_> {
     }
 }
 
-// Apply command-line group selection to the root only. Other rules still
-// publish their named outputs for filegroups and provider consumers.
+// Keep the cached analysis independent of command-line group selection.
 pub fn select_groups(graph: &mut J, cfg: &Config) -> Result<()> {
     let root = s(&graph["root"]).to_owned();
-    let Some(action) = graph["actions"]
-        .as_object_mut()
-        .context("no actions")?
-        .values_mut()
-        .find(|a| a["label"] == root)
-    else {
+    let actions = graph["actions"].as_object_mut().context("no actions")?;
+    let Some(action) = actions.values_mut().find(|a| a["label"] == root) else {
         return Ok(());
     };
+    select_root(action, &root, cfg)?;
+    select_dependencies(actions)
+}
+
+fn select_root(action: &mut J, root: &str, cfg: &Config) -> Result<()> {
     if action["output_groups"].is_null() {
         ensure!(
             cfg.output_groups
@@ -180,15 +180,6 @@ pub fn select_groups(graph: &mut J, cfg: &Config) -> Result<()> {
                 .all(|v| matches!(v.as_str(), "default" | "+default")),
             "{root} has no named output groups"
         );
-        return Ok(());
-    }
-    if cfg.output_groups.is_empty()
-        && cfg.target != root
-        && list(&action["named_outputs"])
-            .iter()
-            .any(|out| s(out) == format!("{BIN}{}", filename(&cfg.target)))
-    {
-        // Individual predeclared file labels select their producing action.
         return Ok(());
     }
     let mut groups = IndexSet::new();
@@ -237,8 +228,7 @@ pub fn select_groups(graph: &mut J, cfg: &Config) -> Result<()> {
 // A grouped dependency can serve several consumers, each requesting a
 // different subset. Keep their union in its cache directory, but link only
 // the consumer's selected files into each individual execroot.
-pub(super) fn select_dependencies(actions: &mut J) -> Result<()> {
-    let actions = actions.as_object_mut().context("missing actions")?;
+fn select_dependencies(actions: &mut serde_json::Map<String, J>) -> Result<()> {
     let grouped: HashSet<_> = actions
         .iter()
         .filter(|(_, a)| a["output_groups"].is_object() && a["outputs"].is_array())
@@ -248,7 +238,19 @@ pub(super) fn select_dependencies(actions: &mut J) -> Result<()> {
         return Ok(());
     }
     let mut needed: HashMap<String, IndexSet<String>> = HashMap::new();
-    for action in actions.values_mut() {
+    // Analysis inserts producers first and the JSON cache preserves order.
+    // Prune each consumer before propagating its remaining inputs upstream.
+    for (key, action) in actions.iter_mut().rev() {
+        if let Some(selected) = needed.remove(key) {
+            action["outputs"]
+                .as_array_mut()
+                .context("expected multiple dependency outputs")?
+                .retain(|p| selected.contains(s(p)));
+            if let Some(first) = action["outputs"][0].as_str() {
+                action["out"] = first.to_owned().into();
+            }
+            retain_commands(action, selected)?;
+        }
         if !action["deps"]
             .as_object()
             .unwrap()
@@ -257,15 +259,15 @@ pub(super) fn select_dependencies(actions: &mut J) -> Result<()> {
         {
             continue;
         }
-        let mut files: HashSet<_> = action["inputs"]
-            .as_object()
-            .into_iter()
-            .flat_map(|m| m.values())
-            .flat_map(strings)
-            .collect();
-        files.extend(strings(&action["runfiles"]));
-        for step in list(&action["commands"]) {
-            files.extend(strings(&step["inputs"]));
+        let mut files: HashSet<_> = strings(&action["runfiles"]).into_iter().collect();
+        if let Some(commands) = action["commands"].as_array() {
+            // A label attribute can supply just provider metadata. Only the
+            // retained commands declare which artifacts they actually read.
+            for step in commands {
+                files.extend(strings(&step["inputs"]));
+            }
+        } else if let Some(inputs) = action["inputs"].as_object() {
+            files.extend(inputs.values().flat_map(strings));
         }
         for (dep, paths) in action["deps"].as_object_mut().unwrap() {
             if grouped.contains(dep) {
@@ -279,17 +281,6 @@ pub(super) fn select_dependencies(actions: &mut J) -> Result<()> {
                     .extend(paths.iter().map(|p| s(p).to_owned()));
             }
         }
-    }
-    for (key, selected) in needed {
-        let action = &mut actions[&key];
-        action["outputs"]
-            .as_array_mut()
-            .unwrap()
-            .retain(|p| selected.contains(s(p)));
-        if let Some(first) = action["outputs"][0].as_str() {
-            action["out"] = first.to_owned().into();
-        }
-        retain_commands(action, selected)?;
     }
     Ok(())
 }

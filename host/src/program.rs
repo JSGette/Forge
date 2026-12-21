@@ -173,11 +173,14 @@ impl Program<'_> {
                     .env("TEST_SHARD_STATUS_FILE", &status);
             }
         }
-        let outcome = results::execute(&mut cmd, cfg, self.settings.timeout)?;
-        ensure!(
-            count == 1 || status.is_file(),
-            "test did not touch TEST_SHARD_STATUS_FILE"
-        );
+        let mut outcome = results::execute(&mut cmd, cfg, self.settings.timeout)?;
+        if count > 1 && !status.is_file() {
+            // A process may fail before its sharding setup. Let the retry loop
+            // handle that failure, but never cache an unacknowledged shard.
+            ensure!(!outcome.passed, "test did not touch TEST_SHARD_STATUS_FILE");
+            eprintln!("{}: test did not touch TEST_SHARD_STATUS_FILE", cfg.target);
+            outcome.record = None;
+        }
         Ok(outcome)
     }
 }

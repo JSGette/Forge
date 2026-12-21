@@ -19,6 +19,7 @@ sh_test(name="demo", srcs=["demo.sh"], data=[":pick"], deps=[":lib"],
         args=["$(rlocationpath :pick)", "$(location :pick)"], shard_count=2)
 sh_binary(name="script", srcs=["show.sh"], data=[":pick"], args=["$(rootpath :pick)"])
 sh_test(name="flaky", srcs=["retry.sh"], flaky=True)
+sh_test(name="flaky_shards", srcs=["retry.sh"], flaky=True, shard_count=2)
 sh_test(name="unsupported", srcs=["show.sh"], data=[":pick"], args=["$(location :pick)"], shard_count=2)
 sh_test(name="invalid", srcs=["show.sh"], args=["$(rootpath :pick)"])
 """)
@@ -49,7 +50,12 @@ if ! test -f "$MARKER"; then
     echo failed
     exit 2
 fi
-echo passed
+if test -n "${TEST_SHARD_STATUS_FILE:-}"; then
+    touch "$TEST_SHARD_STATUS_FILE"
+    echo "passed $TEST_SHARD_INDEX"
+else
+    echo passed
+fi
 """)
     def cli(*args, ok=True):
         r = subprocess.run([forge, *args, "--src", src, "--cache", src / ".cache",
@@ -66,6 +72,12 @@ echo passed
     assert cli("test", "//pkg:flaky") == ["failed", "passed"]
     (src / "flag").unlink()
     assert "attempt 1" in cli("test", "//pkg:flaky", "--flaky_test_attempts=1", ok=False)
+    (src / "flag").unlink()
+    assert cli("test", "//pkg:flaky_shards") == ["failed", "passed 0", "passed 1"]
+    (src / "flag").unlink()
+    once = ["test", "//pkg:flaky_shards", "--flaky_test_attempts=1", "-t"]
+    assert "TEST_SHARD_STATUS_FILE" in cli(*once, ok=False)
+    assert cli(*once) == ["passed 0", "passed 1"]
     assert "TEST_SHARD_STATUS_FILE" in cli("test", "//pkg:unsupported", ok=False)
     assert "undeclared location" in cli("test", "//pkg:invalid", ok=False)
     assert "positive count" in cli("test", "//pkg:flaky", "--runs_per_test=0", ok=False)
