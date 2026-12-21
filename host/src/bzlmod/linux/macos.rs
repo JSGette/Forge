@@ -3,7 +3,7 @@
 use super::*;
 
 pub static CA: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-pub fn start(offline: bool) -> Result<()> {
+pub fn start(offline: bool, _nested: bool) -> Result<()> {
     if !offline && let Some(file) = env::var_os("SSL_CERT_FILE") {
         CA.set(fs::read(file).context("reading SSL_CERT_FILE")?)
             .map_err(|_| anyhow!("duplicate CA setup"))?;

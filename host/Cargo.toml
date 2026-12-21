@@ -34,11 +34,10 @@ opt-level = 2
 debug = 0
 
 [features]
-standalone = ["dep:libc", "dep:lzma-rust2", "dep:toml"]
+standalone = ["dep:lzma-rust2", "dep:toml"]
 
 [dependencies.libc]
 version = "0.2"
-optional = true
 
 [dependencies.ureq]
 default-features = false

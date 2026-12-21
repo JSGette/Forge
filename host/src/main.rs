@@ -14,7 +14,10 @@ mod go;
 mod go_cache;
 mod go_exec;
 mod go_link;
+mod isolate;
 mod loader;
+#[cfg(target_os = "linux")]
+mod namespace;
 mod platform;
 mod telemetry;
 mod toolchains;
@@ -75,6 +78,7 @@ struct Config {
     dump: Option<PathBuf>,
     target: String,
     worker: bool,
+    sandbox: bool,
     fast_link: bool,
     go_linker: go_link::Linker,
     verify: bool,
@@ -193,6 +197,7 @@ impl Config {
                     cfg.go_linker = go_link::Linker::parse(&a["--go-linker=".len()..])?
                 }
                 "--fast-link" => cfg.fast_link = true,
+                "--sandbox" => cfg.sandbox = true,
                 "--worker" => cfg.worker = true,
                 "--stop-worker" => cfg.stop = true,
                 "--verify" => cfg.verify = true,
@@ -246,6 +251,10 @@ impl Config {
                     && cfg.modules.command.is_none()
                     && cfg.plan.is_none()),
             "test expects a Rust BUILD target"
+        );
+        ensure!(
+            !cfg.sandbox || (!cfg.worker && cfg.plan.is_none()),
+            "--sandbox requires BUILD actions without a persistent worker"
         );
         ensure!(cfg.jobs > 0, "jobs must be positive");
         let default_target = cfg.target.is_empty();
@@ -540,6 +549,29 @@ impl Store<'_> {
         for dep in job.deps.keys() {
             cmd.env(format!("DEP_{dep}"), &self.results[dep]);
         }
+        if cfg.sandbox {
+            let mut reads: BTreeSet<_> = job.paths.iter().cloned().collect();
+            reads.extend(job.deps.keys().map(|k| self.results[k].clone()));
+            reads.extend(prev.iter().cloned());
+            reads.extend(cfg.llvm.iter().cloned());
+            reads.insert(cfg.host.clone());
+            let a = &self.actions[name];
+            if a["adapter"] == "rules_rs" {
+                reads.insert(cfg.tools.join("rust"));
+                if a["local"] != true {
+                    reads.insert(PathBuf::from(s(&a["dir"])));
+                }
+            } else {
+                for sub in ["jdk", "proto", "go-tools"] {
+                    let path = cfg.tools.join(sub);
+                    if path.exists() {
+                        reads.insert(path);
+                    }
+                }
+            }
+            fs::write(tmp.join("sandbox.json"), serde_json::to_vec(&reads)?)?;
+            cmd.arg("--sandbox");
+        }
         self.running.insert(
             name.into(),
             Running {
@@ -763,6 +795,7 @@ fn build(mut cfg: Config) -> Result<()> {
     };
     if let Some(cache) = &go
         && !cfg.verify
+        && !cfg.sandbox
         && !cfg.graph
         && cfg.dump.is_none()
         && let Some(out) = cache.hit()
@@ -875,6 +908,11 @@ fn build(mut cfg: Config) -> Result<()> {
     } else {
         system
     };
+    let system = if cfg.sandbox {
+        sha(format!("sandbox-v1:{system}"))
+    } else {
+        system
+    };
     let mut store = Store {
         cfg: &cfg,
         index,
@@ -919,7 +957,9 @@ fn build(mut cfg: Config) -> Result<()> {
         Ok(())
     })?;
     store.index.save()?;
-    if let Some(cache) = &go {
+    if let Some(cache) = &go
+        && !cfg.sandbox
+    {
         if store.changed_costs {
             publish(&cache.costs, &store.costs)?;
         }
@@ -941,7 +981,12 @@ fn build(mut cfg: Config) -> Result<()> {
 fn dispatch() -> Result<()> {
     match env::args().nth(1).as_deref() {
         Some("__replay") => scheduler::replay(),
-        Some("__execute") => execute::execute(),
+        Some("__execute") => {
+            if env::args().nth(2).as_deref() == Some("--sandbox") {
+                isolate::enter().context("isolating build action")?;
+            }
+            execute::execute()
+        }
         Some("__seed") => {
             archives::seed(Path::new(&env::args().nth(2).context("missing ZIP")?))?;
             Ok(())
@@ -949,7 +994,7 @@ fn dispatch() -> Result<()> {
         _ => {
             let cfg = Config::parse()?;
             #[cfg(feature = "standalone")]
-            bzlmod::bootstrap::sandbox::start(cfg.modules.offline)?;
+            bzlmod::bootstrap::sandbox::start(cfg.modules.offline, cfg.sandbox)?;
             telemetry::start(&cfg)?;
             let result = build(cfg);
             if let Err(e) = telemetry::finish(&result) {
