@@ -42,11 +42,13 @@ Forge rejects responses over 1 MiB, invalid JSON, malformed headers and unsafe t
 | --- | --- |
 | Forge bootstrap, Bzlmod registry requests and repository downloads | Full HTTP(S) URL. Each redirect selects credentials again. HTTPS downgrades are rejected. |
 | HTTP action cache and CAS | Configured cache base URL without a trailing slash. Cache redirects are disabled. |
-| REAPI | `https://AUTHORITY/build.bazel.remote.execution.v2.ContentAddressableStorage` or `https://AUTHORITY/build.bazel.remote.execution.v2.Execution` |
+| gRPC action cache | `https://AUTHORITY/build.bazel.remote.execution.v2.ActionCache` |
+| gRPC CAS and large blob transfers | `https://AUTHORITY/build.bazel.remote.execution.v2.ContentAddressableStorage` and `https://AUTHORITY/google.bytestream.ByteStream` |
+| Remote execution | `https://AUTHORITY/build.bazel.remote.execution.v2.Execution` plus the CAS services above |
 | Build Event Service | `https://AUTHORITY/google.devtools.build.v1.PublishBuildEvent` |
 
 **Use HTTPS and `grpcs://` for secrets.** The gRPC service URI passed to the helper always starts with `https://`, even for a plaintext `grpc://` endpoint. Plaintext connections expose headers on the network. A default helper receives every matching request URI, including redirected destinations. Scope helpers narrowly and check the URI inside the helper.
 
 The standalone Linux driver runs helpers outside the build root. A private socket connects the driver to the host helper process. Remote execution workers can request credentials for the configured authority. Local actions receive no credential socket. This does not isolate a malicious workspace or protect secrets printed by build scripts.
 
-Forge does not read these settings from `.bazelrc`, implement Bazel's other credential providers, inject credentials into external Git, Go or Cargo subprocesses, or apply them to OTLP exports. gRPC supports textual metadata only. For tests see [HTTP and redirects](../tests/credentials.py), [standalone isolation](../tests/credentials-standalone.py), [REAPI](../tests/remote.py) and [BES](../tests/telemetry.py).
+Forge does not read these settings from `.bazelrc`, implement Bazel's other credential providers, inject credentials into external Git, Go or Cargo subprocesses, or apply them to OTLP exports. gRPC supports textual metadata only. For tests see [HTTP and redirects](../tests/credentials.py), [standalone isolation](../tests/credentials-standalone.py), [REAPI](../tests/remote.py), [authenticated bazel-remote](../tests/bazel-remote.py) and [BES](../tests/telemetry.py).

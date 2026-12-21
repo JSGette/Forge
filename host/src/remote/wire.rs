@@ -127,3 +127,48 @@ pub struct Response {
     #[prost(message, optional, tag = "3")]
     pub status: Option<Status>,
 }
+
+#[derive(Clone, PartialEq, Message)]
+pub struct GetActionResult {
+    #[prost(string, tag = "1")]
+    pub instance: String,
+    #[prost(message, required, tag = "2")]
+    pub action: Digest,
+}
+#[derive(Clone, PartialEq, Message)]
+pub struct UpdateActionResult {
+    #[prost(string, tag = "1")]
+    pub instance: String,
+    #[prost(message, required, tag = "2")]
+    pub action: Digest,
+    #[prost(message, required, tag = "3")]
+    pub result: ActionResult,
+}
+
+// google.bytestream.ByteStream
+#[derive(Clone, PartialEq, Message)]
+pub struct ReadRequest {
+    #[prost(string, tag = "1")]
+    pub resource: String,
+}
+#[derive(Clone, PartialEq, Message)]
+pub struct ReadResponse {
+    #[prost(bytes, tag = "10")]
+    pub data: Vec<u8>,
+}
+#[derive(Clone, PartialEq, Message)]
+pub struct WriteRequest {
+    #[prost(string, tag = "1")]
+    pub resource: String,
+    #[prost(int64, tag = "2")]
+    pub offset: i64,
+    #[prost(bool, tag = "3")]
+    pub finish: bool,
+    #[prost(bytes, tag = "10")]
+    pub data: Vec<u8>,
+}
+#[derive(Clone, PartialEq, Message)]
+pub struct WriteResponse {
+    #[prost(int64, tag = "1")]
+    pub committed_size: i64,
+}

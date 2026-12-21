@@ -1,8 +1,9 @@
-//! Optional HTTP action cache and gRPC REAPI execution.
+//! HTTP and gRPC action caches and gRPC REAPI execution.
 use super::*;
 use prost::Message;
 use std::os::unix::fs::PermissionsExt;
 mod executor;
+mod grpc;
 mod wire;
 pub use executor::execute;
 use wire::{ActionResult, Digest, File};
@@ -47,15 +48,15 @@ fn save(dir: &Path, file: &File, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub struct Cache {
+pub struct Http {
     base: String,
     client: ureq::Agent,
 }
-impl Cache {
-    pub fn new(base: &str) -> Result<Self> {
+impl Http {
+    fn new(base: &str) -> Result<Self> {
         ensure!(
             base.starts_with("https://") || base.starts_with("http://"),
-            "expected HTTP(S) remote cache"
+            "expected http://, https://, grpc:// or grpcs:// remote cache"
         );
         let _ = rustls::crypto::ring::default_provider().install_default();
         let client = ureq::Agent::config_builder()
@@ -109,15 +110,35 @@ impl Cache {
         ensure!(r.status().is_success(), "remote cache PUT failed");
         Ok(())
     }
+}
+
+pub enum Cache {
+    Http(Http),
+    Grpc(Box<grpc::Cache>),
+}
+impl Cache {
+    pub fn new(url: &str, instance: &str) -> Result<Self> {
+        if url.starts_with("grpc://") || url.starts_with("grpcs://") {
+            Ok(Self::Grpc(Box::new(grpc::Cache::new(url, instance)?)))
+        } else {
+            Ok(Self::Http(Http::new(url)?))
+        }
+    }
     pub fn restore(&self, entry: &Path, key: &str, action: &J, index: &mut Index) -> Result<()> {
-        let Some(data) = self.get("ac", key, 1024 * 1024)? else {
-            return Ok(());
+        let result = match self {
+            Self::Http(http) => http
+                .get("ac", key, 1024 * 1024)?
+                .map(|bytes| ActionResult::decode(&*bytes))
+                .transpose()?,
+            Self::Grpc(client) => client.get(key, action)?,
         };
-        let result = ActionResult::decode(&*data)?;
+        let Some(result) = result else { return Ok(()) };
         let file = output(&result, s(&action["out"]))?;
-        let Some(bytes) = self.get("cas", &file.digest.hash, file.digest.size as u64 + 1)? else {
-            return Ok(());
+        let data = match self {
+            Self::Http(http) => http.get("cas", &file.digest.hash, file.digest.size as u64 + 1)?,
+            Self::Grpc(client) => client.read(&file.digest)?,
         };
+        let Some(bytes) = data else { return Ok(()) };
         let stage = tempfile::tempdir_in(entry.parent().unwrap())?;
         let out = stage.path().join("out");
         fs::create_dir(&out)?;
@@ -143,11 +164,16 @@ impl Cache {
             digest: digest(&data),
             executable: meta.permissions().mode() & 0o111 != 0,
         };
-        self.put("cas", &file.digest.hash, &data)?;
         let result = ActionResult {
             files: vec![file],
             ..Default::default()
         };
-        self.put("ac", key, &result.encode_to_vec())
+        match self {
+            Self::Http(http) => {
+                http.put("cas", &result.files[0].digest.hash, &data)?;
+                http.put("ac", key, &result.encode_to_vec())
+            }
+            Self::Grpc(client) => client.put(key, action, result, data),
+        }
     }
 }

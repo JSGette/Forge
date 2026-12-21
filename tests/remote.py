@@ -1,4 +1,4 @@
-"""Loopback HTTP AC/CAS and a REAPI worker using the upstream Python protobufs."""
+"""Loopback HTTP and gRPC AC/CAS and a REAPI worker using the upstream Python protobufs."""
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -15,6 +15,7 @@ forge = Path(__file__).resolve().parents[1] / "forge"
 cache = {}
 blobs = {}
 runs = []
+actions = {}
 
 
 def store(data):
@@ -59,10 +60,38 @@ def upload(request, context):
 
 def read(request, context):
     assert dict(context.invocation_metadata()).get("authorization") == "Bearer reapi-test"
+    assert request.instance_name == "test"
     reply = api.BatchReadBlobsResponse()
     for digest in request.digests:
-        reply.responses.add(digest=digest, data=blobs[digest.hash])
+        if digest.hash not in blobs:
+            reply.responses.add(digest=digest).status.code = 5
+        else:
+            reply.responses.add(digest=digest, data=blobs[digest.hash])
     return reply.SerializeToString()
+
+
+def get_action(request, context):
+    assert dict(context.invocation_metadata()).get("authorization") == "Bearer reapi-test"
+    if request.instance_name == "denied":
+        context.abort(grpc.StatusCode.PERMISSION_DENIED, "access denied")
+    assert request.instance_name == "test"
+    if request.action_digest.hash not in actions:
+        context.abort(grpc.StatusCode.NOT_FOUND, "miss")
+    return actions[request.action_digest.hash]
+
+
+def update_action(request, context):
+    assert dict(context.invocation_metadata()).get("authorization") == "Bearer reapi-test"
+    assert request.instance_name == "test"
+    key = request.action_digest
+    assert len(blobs[key.hash]) == key.size_bytes
+    action = api.Action.FromString(blobs[key.hash])
+    command = api.Command.FromString(blobs[action.command_digest.hash])
+    file, = request.action_result.output_files
+    assert command.output_paths == [file.path]
+    assert len(blobs[file.digest.hash]) == file.digest.size_bytes
+    actions[key.hash] = request.action_result.SerializeToString()
+    return actions[key.hash]
 
 
 def unpack(digest, root):
@@ -102,6 +131,12 @@ http = HTTPServer(("127.0.0.1", 0), Cache)
 Thread(target=http.serve_forever, daemon=True).start()
 server = grpc.server(ThreadPoolExecutor(max_workers=2))
 server.add_generic_rpc_handlers([
+    grpc.method_handlers_generic_handler("build.bazel.remote.execution.v2.ActionCache", {
+        "GetActionResult": grpc.unary_unary_rpc_method_handler(
+            get_action, request_deserializer=api.GetActionResultRequest.FromString),
+        "UpdateActionResult": grpc.unary_unary_rpc_method_handler(
+            update_action, request_deserializer=api.UpdateActionResultRequest.FromString),
+    }),
     grpc.method_handlers_generic_handler("build.bazel.remote.execution.v2.ContentAddressableStorage", {
         "BatchUpdateBlobs": grpc.unary_unary_rpc_method_handler(
             upload, request_deserializer=api.BatchUpdateBlobsRequest.FromString),
@@ -142,6 +177,23 @@ cat >> requests
 echo '{"headers":{"Authorization":["Bearer reapi-test"]}}'
 """)
         helper.chmod(0o700)
+        remote = [f"--remote_cache=grpc://127.0.0.1:{port}", "--remote_instance_name=test",
+                  "--credential_helper=127.0.0.1=%workspace%/helper"]
+        assert "run //" in build("cache-new", *remote)
+        assert len(actions) == 2 and not runs
+        calls = (src / "requests").read_text()
+        assert calls.count('"uri"') == 2 and "v2.ActionCache" in calls and "v2.ContentAddressableStorage" in calls
+        assert "run //" not in build("cache-hit", *remote)
+        blob = hashlib.sha256(b"ok").hexdigest()
+        del blobs[blob]
+        assert "run //:first" in build("cache-missing", *remote)
+        assert blobs[blob] == b"ok"
+        blobs[blob] = b"no"
+        assert "digest mismatch" in build("cache-corrupt", *remote, ok=False)
+        assert "access denied" in build("cache-denied", *remote, "--remote_instance_name=denied", ok=False)
+        assert "online BUILD" in build("cache-offline", *remote, "--offline", ok=False)
+        assert not runs
+        (src / "requests").write_text("")
         build("grpc", f"--remote_executor=grpc://127.0.0.1:{port}", "--remote_instance_name=test",
               "--credential_helper=127.0.0.1=%workspace%/helper")
         calls = (src / "requests").read_text()

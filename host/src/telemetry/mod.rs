@@ -44,13 +44,6 @@ fn with(f: impl FnOnce(&mut Session)) {
         f(sess)
     }
 }
-fn random() -> Result<String> {
-    let mut bytes = [0u8; 16];
-    fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-    bytes[6] = bytes[6] & 15 | 64;
-    bytes[8] = bytes[8] & 63 | 128;
-    Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
-}
 fn value(v: &J) -> J {
     match v {
         J::Bool(_) => json!({"boolValue":v}),
@@ -177,15 +170,7 @@ pub fn start(cfg: &Config) -> Result<()> {
     {
         return Ok(());
     }
-    let id = random()?;
-    let invocation = format!(
-        "{}-{}-{}-{}-{}",
-        &id[..8],
-        &id[8..12],
-        &id[12..16],
-        &id[16..20],
-        &id[20..]
-    );
+    let invocation = uuid()?;
     let command = cfg.modules.command.clone().unwrap_or_else(|| {
         if !cfg.query.command.is_empty() {
             &cfg.query.command
@@ -209,7 +194,7 @@ pub fn start(cfg: &Config) -> Result<()> {
             && !cfg.dump.as_ref().is_some_and(|p| paths.contains(&p)),
         "telemetry and graph output paths must be distinct"
     );
-    let mut trace = random()?;
+    let mut trace = random_id()?;
     let mut parent = String::new();
     if let Ok(header) = env::var("TRACEPARENT")
         && let ["00", t, p, flags] = header.split('-').collect::<Vec<_>>().as_slice()

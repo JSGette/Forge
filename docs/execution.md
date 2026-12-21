@@ -33,13 +33,42 @@ Linux action workers create new user, PID, network and mount namespaces before e
 
 On macOS the optional Seatbelt profile allows system reads, declared inputs, tools and writes to the action directory. It uses `/usr/bin/sandbox-exec` and still needs native validation. The bootstrap process itself runs outside that profile. Use trusted workspaces, tools and caches. This prototype does not protect against hostile builds.
 
-## HTTP action cache
+## Remote action cache
+
+Set `--remote_cache` to reuse outputs across machines while running cache misses locally. This works with `--sandbox` and requires network access. The local cache takes precedence. An explicit `--offline` invocation rejects remote caches. Use a trusted endpoint because a cache can supply executable code.
+
+Both protocols publish single regular files up to 128 MiB and preserve the executable bit. Forge writes the blob to the content-addressable store (CAS) before publishing the action result (AC). Reads validate the output name, byte count and SHA-256 before atomic local publication. A missing result or blob triggers execution. Authentication failures, corrupt data and other service errors fail the build. Forge uses its own action fingerprints. Use a dedicated namespace. Bazel builds of the same target generally have different cache keys.
+
+### gRPC cache
+
+```bash
+./forge build //:output --src /path/to/project \
+    --remote_cache=grpcs://cache.example.org:443 --remote_instance_name=team/ci \
+    --credential_helper='cache.example.org=%workspace%/tools/get-credentials'
+```
+
+For a local test server use `--remote_cache=grpc://127.0.0.1:9092`. Plaintext connections expose credentials. The TLS client trusts WebPKI roots and can load a PEM bundle from `SSL_CERT_FILE`. Supply the instance name separately from the endpoint. The default instance is empty. Server configuration determines whether instances share cache entries.
+
+The [gRPC client](../host/src/remote/grpc.rs) calls REAPI v2 `ActionCache.GetActionResult` and `UpdateActionResult`. It uploads the command and action descriptors into CAS. The action salt contains the local Forge key, which includes inputs and toolchain identity. These cache descriptors use an empty input root and are separate from the executable action graph. A cache upload sends output data and descriptors containing labels and output paths. It does not upload the input tree or call `Execution.Execute`.
+
+Blobs up to 3 MiB use `BatchUpdateBlobs` and `BatchReadBlobs`. Larger files use `google.bytestream.ByteStream.Write` and `Read` with 256 KiB upload chunks. Forge buffers the complete file in memory and checks the committed byte count. Each lookup, read or publication has a 60-second timeout. There is no capability negotiation, compressed transfer, resumable upload or automatic gRPC retry. [Credential helpers](credentials.md) can return different metadata for each service.
+
+### HTTP action cache
 
 ```bash
 ./forge build //:output --src /path/to/project --remote_cache https://cache.example.org/forge
 ```
 
-The client uses GET and PUT on `/ac/<key>` and `/cas/<sha256>`. It uploads regular single-file results up to 128 MiB, preserves executability and writes a protobuf `ActionResult` after the CAS upload. Reads validate the declared output name, digest and byte count before publishing to local storage. Missing blobs trigger execution. Errors and digest mismatches fail the invocation. Forge uses private action keys. Sharing the same protocol with Bazel does not imply matching keys. Use a dedicated namespace and a trusted server. The server can supply executable code.
+HTTP(S) uses GET and PUT on `/ac/<key>` and `/cas/<sha256>` under the supplied base URL. The HTTP AC key is the Forge key itself. The gRPC AC key is the digest of the REAPI descriptor. Switching protocols changes the action lookup key.
+
+### Test with bazel-remote
+
+The [integration test](../tests/bazel-remote.py) starts [bazel-remote 2.6.4](https://github.com/buchgr/bazel-remote/releases/tag/v2.6.4) on loopback with required authentication, then checks plaintext and TLS connections with separate local caches. It verifies executable permissions, empty files, a 5 MiB transfer and instance separation. The optional second command runs a Rust test twice with the standalone Linux driver and an existing toolchain from the [self-build test](self-hosting.md). Both commands require Python 3 and OpenSSL.
+
+```bash
+python3 tests/bazel-remote.py /path/to/bazel-remote
+python3 tests/bazel-remote.py /path/to/bazel-remote dist/forge /path/to/standalone-work
+```
 
 ## Remote execution
 
@@ -48,9 +77,9 @@ The client uses GET and PUT on `/ac/<key>` and `/cas/<sha256>`. It uploads regul
     --remote_executor grpcs://worker.example.org:443 --remote_instance_name demo
 ```
 
-The [client](../host/src/remote/executor.rs) supports graphs consisting of single-output native `genrule` actions. It uploads SHA-256 Merkle directories, commands, actions and file data via REAPI v2 `BatchUpdateBlobs`. It waits for the final `Execution.Execute` operation and reads the declared output via `BatchReadBlobs`. The worker image must supply `/bin/bash` and required shell tools. Inputs are limited to 3 MiB per file. The gRPC decoder uses its default 4 MiB response limit. The timeout is five minutes per action. Forge rejects an unsupported action instead of silently executing it locally.
+The [client](../host/src/remote/executor.rs) supports graphs consisting of single-output native `genrule` actions. It uploads SHA-256 Merkle directories, commands, actions and file data via REAPI v2 `BatchUpdateBlobs`. It waits for the final `Execution.Execute` operation and reads the declared output via `BatchReadBlobs` or ByteStream. The worker image must supply `/bin/bash` and required shell tools. Inputs are limited to 3 MiB per file. The gRPC decoder uses its default 4 MiB limit per message. The timeout is five minutes per action. Forge rejects an unsupported action instead of silently executing it locally.
 
-Only configure endpoints you trust. Remote execution sends source files and commands to the configured endpoint. Use TLS outside a private test network. Explicit offline mode rejects remote services. The worker controls remote isolation. Local `--sandbox` and remote execution are mutually exclusive. Use [credential helpers](credentials.md) for the HTTP cache, CAS and Execution services. There is no ByteStream transfer, worker image selection, gRPC retry or reconnect support. The integration test uses a local worker and the upstream Protobuf definitions. Production service interoperability remains unverified.
+Only configure endpoints you trust. Remote execution sends source files and commands to the configured endpoint. Use TLS outside a private test network. Explicit offline mode rejects remote services. The worker controls remote isolation. Local `--sandbox` and remote execution are mutually exclusive. Use [credential helpers](credentials.md) for cache, CAS and Execution services. Worker image selection, automatic retries and resuming interrupted streams are unsupported. The integration test uses a local worker and the upstream Protobuf definitions. Production service interoperability remains unverified.
 
 ### Protocol test
 
@@ -64,4 +93,4 @@ python3 -m grpc_tools.protoc -I../remote-apis -I../googleapis --python_out="$gen
 PYTHONPATH="$gen" python3 tests/remote.py
 ```
 
-The test checks credential metadata, decodes HTTP cache entries, rejects a corrupt blob and runs two dependent shell actions in fresh directories.
+The test checks credential metadata, decodes HTTP and gRPC cache entries, checks missing blobs, rejects corruption and permission errors and runs two dependent shell actions in fresh directories.

@@ -1,10 +1,8 @@
 //! REAPI v2 for shell genrules. The worker image must supply /bin/bash and coreutils.
+use super::grpc::check;
 use super::*;
 use std::collections::BTreeMap;
-use tonic::{
-    codegen::http::uri::PathAndQuery,
-    transport::{ClientTlsConfig, Endpoint},
-};
+use tonic::codegen::http::uri::PathAndQuery;
 use tonic_prost::ProstCodec;
 use wire::*;
 
@@ -69,12 +67,6 @@ impl Tree {
         )
     }
 }
-fn check(status: Option<Status>) -> Result<()> {
-    if let Some(s) = status {
-        ensure!(s.code == 0, "REAPI status {}: {}", s.code, s.message);
-    }
-    Ok(())
-}
 pub fn execute() -> Result<()> {
     credentials::worker()?;
     let a: J = serde_json::from_slice(&fs::read("action.json")?)?;
@@ -129,54 +121,20 @@ pub fn execute() -> Result<()> {
     })
 }
 async fn send(blobs: Blobs, action: Digest, out: &str) -> Result<()> {
-    let url = env::var("FORGE_EXECUTOR")?
-        .replacen("grpc://", "http://", 1)
-        .replacen("grpcs://", "https://", 1);
-    let mut endpoint = Endpoint::from_shared(url.clone())?;
-    if url.starts_with("https://") {
-        endpoint = endpoint.tls_config(ClientTlsConfig::new().with_webpki_roots())?;
-    }
-    let mut client = tonic::client::Grpc::new(endpoint.connect().await?);
+    let url = env::var("FORGE_EXECUTOR")?;
     let instance = env::var("FORGE_INSTANCE")?;
+    let mut client = grpc::Client::new(&url, &instance)?;
     for (hash, data) in blobs {
         let id = Digest {
             hash,
             size: data.len() as i64,
         };
-        client.ready().await?;
-        let req = Upload {
-            instance: instance.clone(),
-            blobs: vec![Blob {
-                digest: id.clone(),
-                data,
-                status: None,
-            }],
-        };
-        let path = PathAndQuery::from_static(
-            "/build.bazel.remote.execution.v2.ContentAddressableStorage/BatchUpdateBlobs",
-        );
-        let mut response = client
-            .unary(
-                credentials::grpc(
-                    &url,
-                    "build.bazel.remote.execution.v2.ContentAddressableStorage",
-                    req,
-                )?,
-                path,
-                ProstCodec::<Upload, Uploaded>::default(),
-            )
-            .await?
-            .into_inner();
-        let reply = response
-            .replies
-            .pop()
-            .context("missing REAPI upload acknowledgement")?;
-        ensure!(reply.digest == id, "wrong REAPI upload acknowledgement");
-        check(reply.status)?;
+        client.upload(id, data).await?;
     }
-    client.ready().await?;
+    client.channel.ready().await?;
     let path = PathAndQuery::from_static("/build.bazel.remote.execution.v2.Execution/Execute");
     let mut stream = client
+        .channel
         .server_streaming(
             credentials::grpc(
                 &url,
@@ -214,31 +172,9 @@ async fn send(blobs: Blobs, action: Digest, out: &str) -> Result<()> {
     std::io::stderr().write_all(&result.stderr)?;
     std::io::stdout().write_all(&result.stdout)?;
     let file = output(&result, out)?;
-    client.ready().await?;
-    let path = PathAndQuery::from_static(
-        "/build.bazel.remote.execution.v2.ContentAddressableStorage/BatchReadBlobs",
-    );
-    let req = Read {
-        instance,
-        digests: vec![file.digest.clone()],
-    };
-    let mut response = client
-        .unary(
-            credentials::grpc(
-                &url,
-                "build.bazel.remote.execution.v2.ContentAddressableStorage",
-                req,
-            )?,
-            path,
-            ProstCodec::<Read, ReadResult>::default(),
-        )
+    let data = client
+        .read(&file.digest)
         .await?
-        .into_inner();
-    let blob = response.blobs.pop().context("missing CAS blob")?;
-    check(blob.status)?;
-    ensure!(
-        blob.digest == file.digest,
-        "unexpected remote result digest"
-    );
-    save(Path::new(&env::var("OUT")?), file, &blob.data)
+        .context("missing remote output blob")?;
+    save(Path::new(&env::var("OUT")?), file, &data)
 }

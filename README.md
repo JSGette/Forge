@@ -39,7 +39,7 @@ Standalone Linux Rust builds download nine pinned Debian packages for the shell,
 | [Bzlmod](docs/modules.md) | Reads `MODULE.bazel` and `include()`, resolves versions and repository mappings, checks registry pins and reuses downloaded dependencies offline. Earlier checks matched 88 registry pins for Bazel and 70 for Agent. |
 | [Toolchains](docs/modules.md#toolchain-binding) | Reads `register_toolchains` and `register_execution_platforms` and matches platform constraints. An [offline integration test](tests/hermetic-llvm.py) compiled C, archived it with LLVM, linked C++ with LLD and ran the result. |
 | [Telemetry](docs/telemetry.md) | A shared OpenTelemetry trace ID ties together phase and action spans, logs, the Chrome timeline and build events. Selected flags enrich the root span. Tests cover OTLP, JSON and binary BEP output and a local BES gRPC stream. |
-| [Credential helpers](docs/credentials.md) | Bazel-style `get` helpers authenticate Forge downloads, HTTP cache requests, REAPI and BES. Host selection, expiry, timeouts, redirects and HTTP 401 refresh have integration tests. |
+| [Credential helpers](docs/credentials.md) | Bazel-style `get` helpers authenticate Forge downloads, HTTP and gRPC caches, remote execution and BES. Host selection, expiry, timeouts, redirects and HTTP 401 refresh have integration tests. |
 | CLI and diagnostics | `build`, `inspect`, `mod graph`, `mod resolve` and `toolchains` cover the supported workflows. `--graph` lists actions, `--dump FILE` records inputs and `--verify` repeats analysis and hashing. |
 
 ## What works with limitations
@@ -47,7 +47,7 @@ Standalone Linux Rust builds download nine pinned Debian packages for the shell,
 | Area | Current boundary |
 | --- | --- |
 | [Commands](docs/execution.md) | `query`, `cquery` and `aquery` support selected filters and dependency expressions. `run` launches a root executable. `test` runs Rust and shell tests, including recursive patterns. |
-| [Remote services](docs/execution.md#http-action-cache) | HTTP AC/CAS handles single-file results up to 128 MiB using Forge keys. gRPC REAPI supports graphs of single-output native genrules. Local protocol tests passed. Production interoperability remains unverified. |
+| [Remote services](docs/execution.md#remote-action-cache) | HTTP(S) and gRPC(S) caches support single-file results up to 128 MiB using Forge keys. Authenticated gRPC cache tests passed with bazel-remote 2.6.4, including ByteStream transfers. Remote execution supports graphs of single-output native genrules. |
 | Starlark | Local `load()`, macros and `glob()` work. Rules can pass custom providers and change the target platform for toolchain selection. Support for `select()`, configuration settings, custom rules, providers, `depset`, runfiles and `ctx.actions` is partial. Some rules only register names. External labels may be leaves in `inspect`. Unsupported configurations can produce incorrect graphs. |
 | Bzlmod | Overrides, module extensions, repository rules, lockfile reading and toolchain providers cover selected use cases. `mod show_repo` can report only repositories known to the resolver. A successful `mod graph` does not guarantee a buildable project. |
 | Rust | Cargo metadata supplies the locked, native dependency graph. Workspaces, multiple hubs, path dependencies and some annotations work. Host and target features are not fully separated. Bindgen, PyO3 and Miri integrations are missing. `forge test` runs supported Rust test targets. |
@@ -65,7 +65,7 @@ Standalone Linux Rust builds download nine pinned Debian packages for the shell,
 
 - **General Bazel compatibility** including arbitrary workspaces and rulesets, full extension replay, Bazel lockfile updates, arbitrary transitions, aspects, execution groups and visibility enforcement.
 - **Complete Bazel command semantics** including query set algebra, full configuration graphs, test suites and sharding, and `.bazelrc` processing.
-- **Distributed build features** including ByteStream, Remote Asset API and general language execution on remote workers. Local cache eviction is manual.
+- **Distributed build features** including resumable ByteStream transfers, Remote Asset API and general language execution on remote workers. Local cache eviction is manual.
 - **Other targets** including Windows, cross-compilation through Forge, Android, iOS, Swift, Objective-C, Kotlin and JavaScript/TypeScript rulesets.
 - **Release workflows** including the complete Bazel test suite, Datadog release packaging and service installation.
 
@@ -146,11 +146,11 @@ result=$(./forge build //cmd/agent:agent --src ../datadog-agent \
     --build_event_json_file events.jsonl
 ```
 
-Use a [Bazel credential helper](docs/credentials.md) for private downloads or services. Repeat the flag for multiple hosts. The example assumes a trusted executable in the project.
+Use a [Bazel credential helper](docs/credentials.md) for private downloads or services. Repeat the flag for multiple hosts. The example uses a [gRPC cache](docs/execution.md#grpc-cache) with local execution and a trusted helper in the project.
 
 ```bash
 ./forge build //:output --src /path/to/project \
-    --remote_cache=https://cache.example.org/team \
+    --remote_cache=grpcs://cache.example.org:443 --remote_instance_name=team \
     --credential_helper='cache.example.org=%workspace%/tools/get-credentials'
 ```
 

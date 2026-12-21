@@ -33,6 +33,25 @@ fn s(v: &J) -> &str {
 fn strings(v: &J) -> Vec<String> {
     list(v).iter().map(|x| s(x).to_string()).collect()
 }
+fn random_id() -> Result<String> {
+    use std::io::Read;
+    let mut bytes = [0u8; 16];
+    fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    bytes[6] = bytes[6] & 15 | 64;
+    bytes[8] = bytes[8] & 63 | 128;
+    Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
+}
+fn uuid() -> Result<String> {
+    let id = random_id()?;
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &id[..8],
+        &id[8..12],
+        &id[12..16],
+        &id[16..20],
+        &id[20..]
+    ))
+}
 fn sha(b: impl AsRef<[u8]>) -> String {
     format!("{:x}", Sha256::digest(b))
 }
@@ -119,6 +138,7 @@ impl Config {
         };
         #[cfg(feature = "standalone")]
         bzlmod::bootstrap::defaults(&mut cfg);
+        let mut cache_endpoint = None;
         let mut explicit_src = false;
         let mut explicit_cache = false;
         let mut sandbox = None;
@@ -228,7 +248,7 @@ impl Config {
                     cfg.go_linker = go_link::Linker::parse(&a["--go-linker=".len()..])?
                 }
                 "--fast-link" => cfg.fast_link = true,
-                "--remote_cache" => cfg.remote_cache = Some(remote::Cache::new(&value()?)?),
+                "--remote_cache" => cache_endpoint = Some(value()?),
                 "--remote_executor" => {
                     let url = value()?;
                     ensure!(
@@ -248,7 +268,7 @@ impl Config {
                 a if a.starts_with("-j") => cfg.jobs = a[2..].parse()?,
                 "-h" | "--help" => {
                     println!(
-                        "forge query|cquery|aquery EXPR [--output label|label_kind|json]\nforge run|test LABEL [-- ARGS...]\nUse --sandbox for per-action filesystem and network isolation.\nRemote services: --remote_cache URL, --remote_executor URL, --remote_instance_name NAME\nAuthentication: --credential_helper [DOMAIN=]PATH (repeatable), --credential_helper_timeout 10s, --credential_helper_cache_duration 30m"
+                        "forge query|cquery|aquery EXPR [--output label|label_kind|json]\nforge run|test LABEL [-- ARGS...]\nUse --sandbox for per-action filesystem and network isolation.\nRemote services: --remote_cache URL (http, https, grpc, grpcs), --remote_executor URL, --remote_instance_name NAME\nAuthentication: --credential_helper [DOMAIN=]PATH (repeatable), --credential_helper_timeout 10s, --credential_helper_cache_duration 30m"
                     );
                     if cfg!(feature = "standalone") {
                         println!(
@@ -310,6 +330,10 @@ impl Config {
                     && cfg.plan.is_none()),
             "test or run expects a BUILD target"
         );
+        cfg.remote_cache = cache_endpoint
+            .as_deref()
+            .map(|url| remote::Cache::new(url, &cfg.remote_instance))
+            .transpose()?;
         cfg.sandbox = sandbox.unwrap_or(false);
         ensure!(
             !cfg.sandbox || (!cfg.worker && cfg.plan.is_none()),
