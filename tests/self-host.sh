@@ -8,6 +8,7 @@ tools=$(realpath ../scratch)
 mkdir -p "$tmp/tools/rust/bin"
 ln -s "$tools/rust/lib" "$tmp/tools/rust/lib"
 ln -s "$tools/rust/bin/rustc" "$tmp/tools/rust/bin/rustc"
+ln -s "$tools/hermetic-llvm" "$tmp/tools/hermetic-llvm"
 ln -s "$tools/cargo" "$tmp/tools/cargo"
 # Cargo can read the lockfile. Attempts to delegate compilation must fail.
 cat >"$tmp/tools/rust/bin/cargo" <<'SH'

@@ -75,7 +75,10 @@ for pin, filename in bootstrap["packages"] + [[bootstrap["source"]["sha256"], "a
 assert bootstrap["extension"]["sha256"] == hashlib.sha256(
     "".join(f"{pin} {path}\n" for pin, path in bootstrap["packages"]).encode()
 ).hexdigest()
-assert all(path.startswith(("/usr/", "/tools/")) for path in graph["toolchains"]["executables"].values())
+assert bootstrap["llvm"]["host"] == "linux-amd64-musl"
+assert graph["toolchains"]["executables"]["cc"] == "/opt/forge/llvm/bin/cc"
+assert graph["toolchains"]["executables"]["cxx"] == "/opt/forge/llvm/bin/c++"
+assert all(path.startswith(("/usr/", "/tools/", "/opt/forge/llvm/")) for path in graph["toolchains"]["executables"].values())
 trace("trace.json", False)
 version = subprocess.check_output([result / "agent", "version"], text=True)
 assert "7.88.0-localbuild" in version and "go1.27.5" in version

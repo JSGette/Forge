@@ -1,15 +1,14 @@
 //! Native Bzlmod bootstrap for the standalone Forge distribution.
 use super::*;
-mod fetch;
 pub mod rust;
 #[cfg(target_os = "linux")]
 pub mod sandbox;
 #[cfg(target_os = "macos")]
 #[path = "macos.rs"]
 pub mod sandbox;
+use super::llvm::MODULE;
 #[cfg(target_os = "macos")]
 pub use sandbox::enter;
-const MODULE: &str = include_str!("MODULE.bazel");
 #[cfg(target_os = "linux")]
 const LOCK: &str = if platform::ARM {
     include_str!("debian-arm64.lock")
@@ -73,12 +72,9 @@ pub fn paths(cfg: &mut Config) -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn toolset(events: &[J]) -> Result<&J> {
-    let (ext, kind) = if platform::MACOS {
-        ("@forge//bootstrap:darwin.bzl%darwin", "zig")
-    } else {
-        ("@forge//bootstrap:linux.bzl%linux", "sysroot")
-    };
+    let ext = "@forge//bootstrap:linux.bzl%linux";
     for registration in events
         .iter()
         .filter(|e| e["op"] == "register_toolchains")
@@ -97,7 +93,7 @@ fn toolset(events: &[J]) -> Result<&J> {
         }
         if let Some(tag) = events.iter().find(|e| {
             e["ext"] == ext
-                && e["tag"] == kind
+                && e["tag"] == "sysroot"
                 && e["attrs"]["name"] == repo
                 && e["attrs"]["os"] == std::env::consts::OS
                 && e["attrs"]["cpu"] == std::env::consts::ARCH
@@ -230,6 +226,7 @@ pub fn enter(cfg: &mut Config) -> Result<()> {
         "packages": packages,
         "source": origin,
     });
+    llvm::provision(cfg, &events, pem)?;
     drop(downloads);
     drop(guard);
     sandbox::enter(cfg, &root, &sys, pem)?;
@@ -243,16 +240,11 @@ pub fn enter(cfg: &mut Config) -> Result<()> {
 #[test]
 fn registered_native_bootstrap() -> Result<()> {
     let events = eval("bootstrap/MODULE.bazel", MODULE.into())?;
-    let tag = toolset(&events)?;
-    assert_eq!(tag["cpu"], env::consts::ARCH);
-    assert_eq!(tag["os"], env::consts::OS);
     #[cfg(target_os = "linux")]
-    assert_eq!(tag["sha256"], sha(LOCK));
-    #[cfg(target_os = "macos")]
-    assert!(s(&tag["url"]).contains(&format!("zig-{}-macos-", env::consts::ARCH)));
+    assert_eq!(toolset(&events)?["sha256"], sha(LOCK));
     let temp = tempfile::tempdir()?;
     let (src, _) = rust::sources(temp.path())?;
     assert!(fs::read_to_string(src.join("MODULE.bazel"))?.contains(platform::TRIPLE));
-    assert!(src.join("host/src/bzlmod/linux/zig-driver.sh").is_file());
+    assert!(src.join("host/src/bzlmod/llvm-driver.sh").is_file());
     Ok(())
 }

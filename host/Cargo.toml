@@ -23,6 +23,7 @@ tonic-prost = "0.14"
 tokio = {version = "1", features = ["rt","time"]}
 tokio-stream = "0.1"
 base64 = "0.22"
+ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 
 [profile.dev]
 incremental = false
@@ -33,7 +34,7 @@ opt-level = 2
 debug = 0
 
 [features]
-standalone = ["dep:libc", "dep:ureq", "dep:tar", "dep:lzma-rust2", "dep:rustls-pemfile", "dep:toml"]
+standalone = ["dep:libc", "dep:lzma-rust2", "dep:toml"]
 
 [dependencies.libc]
 version = "0.2"
@@ -43,11 +44,9 @@ optional = true
 default-features = false
 features = ["rustls-no-provider", "rustls-webpki-roots"]
 version = "3"
-optional = true
 
 [dependencies.tar]
 version = "0.4"
-optional = true
 default-features = false
 
 [dependencies.lzma-rust2]
@@ -58,7 +57,6 @@ features = ["std", "xz"]
 
 [dependencies.rustls-pemfile]
 version = "2"
-optional = true
 
 [dependencies.rustls]
 version = "0.23"

@@ -108,10 +108,6 @@ pub fn provision(cfg: &mut Config) -> Result<()> {
                 extract(&file, s(&component["archive"]), &prefix, dir)
                     .with_context(|| format!("installing {name}"))?;
             }
-            #[cfg(target_os = "linux")]
-            for (alias, target) in [("cc", "/usr/bin/gcc"), ("c++", "/usr/bin/g++")] {
-                std::os::unix::fs::symlink(target, dir.join("bin").join(alias))?;
-            }
             fs::write(dir.join("distribution.sha256"), &key)?;
             Ok(())
         })?;

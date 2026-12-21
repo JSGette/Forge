@@ -40,8 +40,13 @@ fn run_logged(cmd: &mut Command, log: &Path) -> Result<()> {
     }
     Ok(())
 }
-fn go_env(cmd: &mut Command, kit: &Path, tmp: &Path) -> Result<()> {
+fn go_env(cfg: &Config, cmd: &mut Command, kit: &Path, tmp: &Path) -> Result<()> {
     let sdk = kit.join("sdk");
+    let bin = cfg
+        .llvm
+        .as_ref()
+        .context("missing LLVM for Go bootstrap")?
+        .join("bin");
     cmd.env("GOROOT", &sdk)
         .env("GOCACHE", tmp.join("build-cache"))
         .env("GOPATH", tmp.join("gopath"))
@@ -54,16 +59,21 @@ fn go_env(cmd: &mut Command, kit: &Path, tmp: &Path) -> Result<()> {
         .env("GOOS", "linux")
         .env("GOARCH", "amd64")
         .env("GOMAXPROCS", "4")
-        .env("CC", "/usr/bin/gcc")
+        .env("CC", bin.join("cc"))
+        .env("CXX", bin.join("c++"))
+        .env("AR", bin.join("llvm-ar"))
         .env("CGO_ENABLED", "1")
         .env("TMPDIR", tmp)
-        .env("PATH", format!("{}/bin:/usr/bin:/bin", sdk.display()));
+        .env(
+            "PATH",
+            format!("{}/bin:{}:/usr/bin:/bin", sdk.display(), bin.display()),
+        );
     Ok(())
 }
-fn go(kit: &Path, tmp: &Path) -> Result<Command> {
+fn go(cfg: &Config, kit: &Path, tmp: &Path) -> Result<Command> {
     let mut c = Command::new(kit.join("sdk/bin/go"));
     c.current_dir(tmp);
-    go_env(&mut c, kit, tmp)?;
+    go_env(cfg, &mut c, kit, tmp)?;
     Ok(c)
 }
 fn source(reg: &Registry, name: &str, inputs: &mut BTreeMap<PathBuf, String>) -> Result<PathBuf> {
@@ -180,7 +190,7 @@ fn build_go(
     ensure!(!files.is_empty(), "empty builder sources");
     report("compiling rules_go builder, pack and Gazelle");
     command(
-        go(kit, tmp)?
+        go(cfg, kit, tmp)?
             .current_dir(builders)
             .args([
                 "build",
@@ -193,14 +203,14 @@ fn build_go(
             .args(files),
     )?;
     command(
-        go(kit, tmp)?
+        go(cfg, kit, tmp)?
             .args(["build", "-trimpath", "-o"])
             .arg(kit.join("pack.exe"))
             .arg("cmd/pack"),
     )?;
     let workspace = gaz.join("go.work");
     command(
-        go(kit, tmp)?
+        go(cfg, kit, tmp)?
             .current_dir(&gaz)
             .env("GOWORK", &workspace)
             .args(["build", "-mod=vendor", "-trimpath", "-o"])
@@ -209,7 +219,7 @@ fn build_go(
     )?;
     let reader = tmp.join("gowork.go");
     fs::write(&reader, include_str!("gowork.go"))?;
-    let output = go(kit, tmp)?
+    let output = go(cfg, kit, tmp)?
         .current_dir(&gaz)
         .env("GOWORK", &workspace)
         .args(["run", "-mod=vendor"])
@@ -235,7 +245,7 @@ fn build_go(
     let protobuf = "org_golang_google_protobuf";
     fetch(cfg, kit, protobuf, &index[protobuf])?;
     command(
-        go(kit, tmp)?
+        go(cfg, kit, tmp)?
             .current_dir(kit.join(format!("external/{PREFIX}{protobuf}")))
             .args(["build", "-trimpath", "-o"])
             .arg(kit.join("protoc-gen-go"))
@@ -243,7 +253,7 @@ fn build_go(
     )?;
     report("compiling netcgo standard library");
     let mut stdlib = Command::new(kit.join("builder"));
-    go_env(&mut stdlib, kit, tmp)?;
+    go_env(cfg, &mut stdlib, kit, tmp)?;
     command(
         stdlib
             .current_dir(tmp)
@@ -313,6 +323,11 @@ fn native(
         .arg("-a")
         .arg(systemd.join("src/systemd"))
         .arg(&target))?;
+    let bin = cfg
+        .llvm
+        .as_ref()
+        .context("missing LLVM for native bootstrap")?
+        .join("bin");
     report("compiling libseccomp from the Agent overlay");
     let sec = http(reg, "libseccomp", inputs)?;
     let tree = tmp.join("seccomp");
@@ -334,7 +349,7 @@ fn native(
     {
         let obj = Path::new(&src).with_extension("o");
         command(
-            Command::new("gcc")
+            Command::new(bin.join("cc"))
                 .current_dir(&tree)
                 .args(["-c", "-fPIC", "-Isrc", "-Iinclude"])
                 .args(strings(&rule.attrs["copts"]))
@@ -346,7 +361,7 @@ fn native(
     }
     ensure!(!objects.is_empty(), "missing libseccomp sources");
     command(
-        Command::new("ar")
+        Command::new(bin.join("llvm-ar"))
             .current_dir(&tree)
             .arg("rcs")
             .arg(kit.join("libseccomp.a"))
@@ -360,8 +375,10 @@ fn native(
     let build = tmp.join("python");
     fs::create_dir(&build)?;
     let log = tmp.join("python.log");
+    let mut configure = Command::new(python.join("configure"));
+    llvm::action(&mut configure, cfg);
     run_logged(
-        Command::new(python.join("configure"))
+        configure
             .current_dir(&build)
             .env("CFLAGS", "-O1 -g0")
             .args([
@@ -371,9 +388,10 @@ fn native(
             ]),
         &log,
     )?;
+    let mut make = Command::new("make");
+    llvm::action(&mut make, cfg);
     run_logged(
-        Command::new("make")
-            .current_dir(&build)
+        make.current_dir(&build)
             .arg(format!("-j{}", cfg.jobs.min(4)))
             .arg("libpython3.13.so"),
         &log,
@@ -481,7 +499,7 @@ fn fetch(cfg: &Config, kit: &Path, name: &str, spec: &J) -> Result<()> {
     let dir = tmp.path();
     // Go validates the module zip layout and computes h1 over its logical
     // contents. Accept only the digest in the workspace before running Gazelle.
-    let mut cmd = go(kit, dir)?;
+    let mut cmd = go(cfg, kit, dir)?;
     cmd.env("GOSUMDB", "off")
         .env("GOFLAGS", "-modcacherw")
         .env(
@@ -549,7 +567,7 @@ fn fetch(cfg: &Config, kit: &Path, name: &str, spec: &J) -> Result<()> {
             fs::write(tree.join(existing.unwrap_or("BUILD.bazel")), content)?;
         }
         let mut gazelle = Command::new(kit.join("gazelle"));
-        go_env(&mut gazelle, kit, dir)?;
+        go_env(cfg, &mut gazelle, kit, dir)?;
         gazelle
             .current_dir(&tree)
             .env("GOMAXPROCS", "2")

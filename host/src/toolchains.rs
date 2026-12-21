@@ -267,6 +267,10 @@ pub fn go(cfg: &Config, graph: &mut J, index: &mut Index) -> Result<()> {
         ("builder", kit.join("builder")),
         ("pack", kit.join("pack.exe")),
     ]);
+    if let Some(llvm) = &cfg.llvm {
+        profiles.insert("cc", llvm.join("bin/cc"));
+        profiles.insert("cxx", llvm.join("bin/c++"));
+    }
     let mut selection = json!({});
     let mut l = Loader::new(&cfg.src)?;
     l.resolution = cfg.resolved.clone();

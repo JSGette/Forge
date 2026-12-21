@@ -28,7 +28,7 @@ Run these commands in the Forge repository on a development host with the build 
 python3 tests/standalone.py dist/forge ../empty-test
 ```
 
-The standalone distribution targets the pinned Agent configuration. The Bazel bootstrap, local LLD, prepared Go kits and development plans use the repository launcher.
+The standalone distribution targets the pinned Agent configuration. The Bazel bootstrap, prepared Go kits and development plans use the repository launcher.
 
 ## Development build with a source checkout
 
@@ -73,13 +73,13 @@ Ordinary compilation edges use the compiler's `pkg.x` export data. Changes to ex
 
 ## Linker and debug options
 
-Go produces an object file and GCC invokes the native linker. This preserves cgo support for dependencies such as SQLite. The finished Agent can run without `forge/llvm`.
+The Agent profile uses [hermetic-llvm](modules.md#hermetic-llvm) for cgo, C/C++ actions, libseccomp and CPython. Clang invokes LLD for the external Go link by default. The separate eBPF compiler still comes from the Agent's pinned BPF toolchain. The historical full Agent builds used GCC. The LLVM migration has been checked at graph level.
 
 | Option | Behavior |
 |---|---|
-| `--go-linker auto` | Default. Use the local driver if `llvm/bin/ld.lld` exists. Otherwise use GCC's system linker. An incomplete local kit causes an error. |
-| `--go-linker lld` | Require Forge's local LLD 23.1.5 and LLVM library. |
-| `--go-linker system` | Use GCC's default linker even if the local kit is installed. |
+| `--go-linker auto` | Default. Use LLD from the registered LLVM distribution. |
+| `--go-linker lld` | Use the registered LLD explicitly. |
+| `--go-linker system` | Ask Clang to use `/usr/bin/ld` for the final Go link. |
 | `--fast-link` | Independently pass `-w` to Go to drop DWARF. Keep the symbol table. Debuggers such as Delve lose information. |
 
 ```bash
@@ -92,8 +92,6 @@ build=(./forge build //cmd/agent:agent --src ../datadog-agent --tools ../agent-t
 The default profile retains Go debug data. The linker choice, tool digests, debug mode and thread limit affect the final action and snapshot lookup. Switching these options in one Forge version can reuse compiled packages. Updating Forge itself changes cache keys and can rebuild all packages.
 
 Link concurrency is capped at the smaller of `-j` and four. Only the final action uses `GOGC=250`. Go's soft memory limit remains 8 GiB. Less frequent collection can raise peak memory. This limit excludes child processes and memory mappings. Changing the native linker may alter size, section layout and executable checksums.
-
-[install-lld.sh](../install-lld.sh) stages the driver, library and license notices from the pinned Rust 1.100.1 distribution after setup and checks the executable. Running without the kit only requires the standard GCC and binutils linker tools.
 
 ## Scheduling
 

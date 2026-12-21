@@ -14,7 +14,7 @@ out=$(./forge build //:forge -j4 --dump graph.json --trace trace.json)
 
 The [source packaging action](../host/build.rs) embeds the build inputs declared in [BUILD.bazel](../BUILD.bazel), including the module file, Rust sources, dependency lock, upstream Starlark and test fixture. It embeds no precompiled dependency artifacts. Omitting `--src` rebuilds the exact source snapshot shipped in the executable. Use `--src /absolute/path/to/checkout` to build edited sources. Without a label or explicit source path the default is the Datadog Agent on Linux x86-64 and `//:forge` elsewhere.
 
-1. Forge evaluates its [bootstrap module](../host/src/bzlmod/linux/MODULE.bazel). On Linux it fetches SHA-256 pinned Debian archives, unpacks them without maintainer scripts and mounts a private root with the source and system tools read-only. This provides the native compiler, linker, C headers, libraries and Python needed by the tests. On macOS it selects a pinned Zig archive for the native CPU and installs compiler and archiver wrappers. The wrappers use Zig’s bundled headers and linker.
+1. Forge evaluates its [bootstrap module](../host/src/bzlmod/linux/MODULE.bazel) and provisions [hermetic-llvm](modules.md#hermetic-llvm) for the running OS and CPU. The same Clang, LLD and LLVM archive tool selection applies to build scripts and native linking. Linux uses a private, read-only Debian sysroot. On macOS, Forge extracts the pinned Apple SDK with the matching hermetic-llvm extractor.
 2. The [rules_rs selector](../host/src/rules_rs/mod.rs) reads the project's `rust.toolchain`, `use_repo` and `register_toolchains` declarations. The [installer](../host/src/bzlmod/linux/rust.rs) fetches rustc, Cargo and rust-std from static.rust-lang.org using the release dates and SHA-256 values in the matching lockfile below. Each distribution has its own directory. The lock lists thirteen Rust versions. Self-hosting uses 1.100.1, and a separate test workspace also ran with 1.92.0. Installation uses Rust archive readers and atomic publication.
 3. For crates.io lockfiles Forge downloads the archives listed in `Cargo.lock`, including platform-specific packages, checks their hashes and publishes a Cargo directory source. The bundled Cargo runs `metadata --locked --offline` against that source. This step does not contact the sparse index. Git sources, alternate registries and explicit Cargo configuration use Cargo's own resolver and may require extra credentials or tools.
 4. Forge schedules the reachable crates, build scripts and source packaging action, then links the next native driver. It records the toolchain, package pins and source identity in `graph.json`. The output is a directory under `.forge/cache`. Retain that directory and `.forge/tools` to rebuild without networking.
@@ -25,16 +25,16 @@ Use a private cache and only run trusted projects. Build scripts execute project
 
 The [platform module](../host/src/platform.rs) supplies the host constraints, BUILD `select` conditions, Cargo metadata filter and Rust build script environment. The compiler host triple must match the running executable. The native toolchain is recorded under `bzlmod.bootstrap` in the graph dump. Each toolchain has a separate cache identity.
 
-| Rust distribution lock | C toolchain registration | Dynamic libraries |
+| Rust distribution lock | hermetic-llvm host archive | Dynamic libraries |
 | --- | --- | --- |
-| [x86_64-unknown-linux-gnu](../host/src/bzlmod/linux/rust.lock) | `@linux_amd64//:all` | `.so` |
-| [aarch64-unknown-linux-gnu](../host/src/bzlmod/linux/rust-aarch64-unknown-linux-gnu.lock) | `@linux_arm64//:all` | `.so` |
-| [aarch64-apple-darwin](../host/src/bzlmod/linux/rust-aarch64-apple-darwin.lock) | `@macos_arm64//:all` | `.dylib` |
-| [x86_64-apple-darwin](../host/src/bzlmod/linux/rust-x86_64-apple-darwin.lock) | `@macos_amd64//:all` | `.dylib` |
+| [x86_64-unknown-linux-gnu](../host/src/bzlmod/linux/rust.lock) | `linux-amd64-musl` | `.so` |
+| [aarch64-unknown-linux-gnu](../host/src/bzlmod/linux/rust-aarch64-unknown-linux-gnu.lock) | `linux-arm64-musl` | `.so` |
+| [aarch64-apple-darwin](../host/src/bzlmod/linux/rust-aarch64-apple-darwin.lock) | `darwin-arm64` | `.dylib` |
+| [x86_64-apple-darwin](../host/src/bzlmod/linux/rust-x86_64-apple-darwin.lock) | `darwin-amd64` | `.dylib` |
 
-Linux produces static executables. macOS targets version 13 or later and uses the system `libSystem`. Run the matching slice on a Universal 2 installation. A self-build outputs only the active architecture. Apple Developer ID signing and notarization are separate release steps. macOS may require approval for a downloaded binary.
+Linux produces static executables. The macOS build targets version 13 and links against `libSystem`. Running the pinned compiler and SDK extractor requires macOS 14 or later. Run the matching slice on a Universal 2 installation. A self-build outputs only the active architecture. Apple Developer ID signing and notarization are separate release steps. macOS may require approval for a downloaded binary.
 
-On macOS, Forge installs Zig 0.14.1 from ziglang.org and uses the system shell. Build actions have a controlled PATH but retain normal user access to the filesystem and network. `--offline` disables bootstrap downloads and uses offline Cargo metadata. It cannot block network calls made by arbitrary build scripts. Python 3 is required for the archive test. The macOS ports have been cross-linked on Linux and still need native validation. See the [verification matrix](../README.md#native-platforms).
+On macOS, the compiler wrappers use the system shell. Build actions have a controlled PATH but retain normal user access to the filesystem and network. `--offline` disables bootstrap downloads and uses offline Cargo metadata. It cannot block network calls made by arbitrary build scripts. Python 3 is required for the archive test. The macOS ports have been cross-linked on Linux and still need native validation. See the [verification matrix](../README.md#native-platforms).
 
 ## Bootstrap from a development checkout
 
@@ -102,13 +102,14 @@ Each `crate.from_cargo` declaration creates a hub. The [resolver](../host/src/ru
 
 The adapter implements native compilation rules. It does not implement all upstream attributes, arbitrary module extension code, rules_rust integrations such as bindgen, Prost and PyO3, Miri, toolchain redistribution, target transitions or cross compilation. The adapter uses Cargo's all-features graph and one platform. Full host/target feature separation, arbitrary annotation patches and lint generation are unsupported. Build scripts consume selected Cargo directives. Runtime runfiles, native link providers and generated inputs from arbitrary Bazel rules are incomplete.
 
-Development builds use the host C toolchain, linker, system headers, Cargo registry and local filesystem. Build scripts execute trusted code. Use a fresh cache when changing system tools outside the recorded inputs. The standalone driver supports versions in the corresponding host lockfile. It uses official Rust archives, including when a project prefers a redistributed toolchain.
+Development builds provision the same LLVM distribution. The initial Cargo seed uses host tools. Development builds on Linux use host system headers and runtimes. They also use the local Cargo registry and filesystem. Build scripts execute trusted code. Use a fresh cache when changing system tools outside the recorded inputs. The standalone driver supports versions in the corresponding host lockfile. It uses official Rust archives, including when a project prefers a redistributed toolchain.
 
 ## Verification
 
 - `python3 tests/standalone-self.py dist/forge EMPTY_WORK` runs the standalone driver inside an empty Bubblewrap filesystem on Linux. On macOS it runs in an empty working directory with a cleared PATH for builds and a Python interpreter for the archive test. The test needs network access for the first build. It checks hashes, rejects a bad archive and an unknown compiler version, checks telemetry, removes the root artifact from the cache, recompiles with the generated executable offline and compares the two generations. It also executes the Forge tests and a separate Rust project. Bubblewrap is only a test dependency.
 
 - `./tests/self-host.sh` starts with an empty action cache and an offline Cargo wrapper that only accepts metadata queries. It builds Forge, moves the root output aside and uses the new executable to build Forge again. It checks that only the root rebuilt, compares binary bytes and verifies the next invocation is a cache hit.
+- `python3 tests/hermetic-llvm.py` runs an offline Rust build script that compiles C, archives the object with LLVM, links C++ with LLD and runs the result.
 - `python3 tests/rules-rs.py` checks compile data, feature flags, registration, versions, repository imports and lockfiles.
 - `python3 tests/rules-rs-workspace.py` exercises the seven wrappers, successful and failing tests, script output relocation, incremental changes, two hubs, local and metadata-derived crates, annotations and generated binaries.
 - `python3 tests/rules-rs-upstream.py /path/to/rules_rs-0.2.7` copies six fixture trees from an extracted upstream release into a temporary workspace. It supplies a multi-platform MODULE file and builds the original targets without editing their BUILD files, manifests, lockfiles or Rust sources. The fixtures cover renamed and hyphenated dependencies, a self dev-dependency, an unversioned package, a vendored override and a workspace path dependency.

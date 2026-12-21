@@ -63,13 +63,22 @@ pub fn configure(cfg: &Config, graph: &mut J) {
         a["fast_link"] = cfg.fast_link.into();
         a["link_threads"] = threads(cfg).into();
         if lld {
-            a["lld"] = json!(cfg.root.join("llvm/bin/ld.lld"));
+            a["lld"] = json!(
+                cfg.llvm
+                    .clone()
+                    .unwrap_or_else(|| cfg.root.join("llvm"))
+                    .join("bin/ld.lld")
+            );
         }
+        let linker = a["lld"].clone();
+        a["hermetic_llvm"] = cfg.llvm.is_some().into();
         let tools = a["tools"].as_array_mut().unwrap();
 
         if lld {
-            tools.push(json!(cfg.root.join("llvm/bin/ld.lld")));
-            tools.push(json!(cfg.root.join(LLVM)));
+            tools.push(linker);
+            if cfg.llvm.is_none() {
+                tools.push(json!(cfg.root.join(LLVM)));
+            }
         } else {
             tools.push(json!("/usr/bin/ld"));
         }
@@ -85,7 +94,15 @@ pub fn options(a: &J, cmd: &mut Command, lib: &Path) -> Result<()> {
     // allow more space between collections while loading the symbol tables.
     cmd.env("GOMAXPROCS", n.to_string()).env("GOGC", "250");
     let mut flags = format!("-L{} -Wl,-rpath,$ORIGIN/lib -pthread -ldl", lib.display());
-    if let Some(path) = a["lld"].as_str() {
+    if a["hermetic_llvm"] == true {
+        if a["lld"].is_string() {
+            flags += &format!(" -Wl,--threads={n}");
+            eprintln!("Go link: lld, threads={n}");
+        } else {
+            flags += " --ld-path=/usr/bin/ld";
+            eprintln!("Go link: system, threads={n}");
+        }
+    } else if let Some(path) = a["lld"].as_str() {
         // Restrict GCC's -B search to the tracked linker. Never prepend a
         // directory of unrelated programs or headers to the toolchain path.
         let bin = env::current_dir()?.join("link-tools");

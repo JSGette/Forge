@@ -73,13 +73,22 @@ def verify_graph():
     bootstrap = mod["bootstrap"]
     assert bootstrap["source"]["embedded"]
     assert bootstrap["rust"]["triple"] == triple
-    assert bootstrap["extension"]["cpu"] == arch
-    assert bootstrap["extension"]["os"] == ("macos" if darwin else "linux")
+    llvm = bootstrap["llvm"]
+    assert llvm["cpu"] == arch
+    assert llvm["os"] == ("macos" if darwin else "linux")
+    assert llvm["registration"] == "@llvm_toolchains//:all"
+    tools = work / ".forge/tools/hermetic-llvm"
+    for dep in llvm["archives"].values():
+        assert sha(tools / "downloads" / dep["sha256"]) == dep["sha256"]
+    install = next(tools.glob("*/distribution.sha256")).parent
+    assert (install / "bin/llvm-ar").is_file()
+    assert triple in (install / "bin/cc").read_text()
     if darwin:
-        zig = bootstrap["zig"]
-        assert zig["sha256"] == bootstrap["extension"]["sha256"]
-        assert (Path(zig["directory"]) / "dist/zig").is_file()
+        assert (install / "sdk/usr/lib/libSystem.tbd").is_file()
+        assert (install / "bin/ld64.lld").is_file()
     else:
+        assert (install / "bin/ld.lld").is_file()
+        assert bootstrap["extension"]["cpu"] == arch
         assert bootstrap["packages"]
     assert bootstrap["rust"]["registration"] == mod["toolchains"][0]
     assert bootstrap["rust"]["version"] == mod["rust"]["version"]
@@ -100,6 +109,15 @@ def verify_graph():
 
 
 def reject_bad_pins(driver):
+    # A missing registered linker must not fall through to a system linker.
+    linker = "ld64.lld" if darwin else "ld.lld"
+    path = next((work / ".forge/tools/hermetic-llvm").glob(f"*/bin/{linker}"))
+    saved = path.rename(path.with_suffix(".missing"))
+    try:
+        error = invoke(driver, "build", target, "--offline", ok=False)
+        assert "incomplete hermetic-llvm" in error.stderr, error.stderr
+    finally:
+        saved.rename(path)
     project = work / "invalid"
     project.mkdir()
     module = next((cache / "bzlmod/bootstrap").glob("forge-*/MODULE.bazel")).read_text()

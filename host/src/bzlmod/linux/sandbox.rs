@@ -208,6 +208,9 @@ pub fn enter(cfg: &mut Config, path: &Path, sys: &Path, pem: Option<&[u8]>) -> R
         fs::copy(sys.join("roots.pem"), &ca)?;
     }
     symlink("certs/ca-certificates.crt", root.join("etc/ssl/cert.pem"))?;
+    let llvm = cfg.llvm.as_mut().context("missing LLVM bootstrap")?;
+    bind(llvm, &root.join("opt/forge/llvm"), true)?;
+    *llvm = "/opt/forge/llvm".into();
     bind(&cfg.host, &root.join("opt/forge/forge-host"), true)?;
     bind(&cfg.src, &root.join("src"), true)?;
     bind(&cfg.tools, &root.join("tools"), false)?;

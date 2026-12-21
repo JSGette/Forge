@@ -4,16 +4,16 @@ Forge is an experimental local build system for Linux and macOS. The [Rust drive
 
 ## Native platforms
 
-The Rust driver builds for its own platform. On Apple Silicon use the ARM64 slice of a Universal 2 executable to produce native ARM64 outputs.
+Forge uses [hermetic-llvm 0.8.28](https://github.com/hermeticbuild/hermetic-llvm/releases/tag/v0.8.28) for Clang, LLD and LLVM archive tools on all four native platforms. See the [toolchain and SDK pins](docs/modules.md#hermetic-llvm). The Rust driver builds for its own platform. On Apple Silicon use the ARM64 slice of a Universal 2 executable to produce native ARM64 outputs.
 
 | Host | Standalone Forge and `rules_rs` | Verification |
 | --- | --- | --- |
 | Linux x86-64 | Static ELF, Debian sysroot | Cold self-build and offline rebuild |
 | Linux ARM64 | Static ELF, Debian ARM64 sysroot | ARM64 unit tests and C compile, link and execution under QEMU. Native self-build pending. |
-| macOS 13+ Apple Silicon | Mach-O ARM64, pinned Zig C tools | Cross-linked and checked the ad hoc signature. Native execution pending. |
-| macOS 13+ Intel | Mach-O x86-64, pinned Zig C tools | Cross-linked and checked library dependencies. Native execution pending. |
+| macOS 14+ Apple Silicon | Mach-O ARM64, Clang and Apple SDK | Cross-linked and checked the ad hoc signature. Native execution pending. |
+| macOS 14+ Intel | Mach-O x86-64, Clang and Apple SDK | Cross-linked and checked library dependencies. Native execution pending. |
 
-The Bazel and Datadog Agent profiles remain Linux x86-64 only. The verification results below refer to that platform unless indicated otherwise.
+The Bazel and Datadog Agent profiles remain Linux x86-64 only. The verification results below refer to that platform unless indicated otherwise. The historical Bazel and Agent build results predate the LLVM migration. Both graphs were rechecked with the new toolchain selection.
 
 ## What works
 
@@ -35,9 +35,9 @@ The Bazel and Datadog Agent profiles remain Linux x86-64 only. The verification 
 - **Telemetry.** Export happens when the command ends. The profile measures elapsed spans. BES sends the build tool stream with a subset of Bazel events.
 - **Starlark and rules.** Forge implements the subset of macros, attributes, `select` branches, providers and `ctx.actions` signatures exercised by the supported profiles. Some unrelated rules only register names. External labels can be leaves in `inspect`. An unsupported configuration can produce an incorrect graph.
 - **Bazel bootstrap.** The Java adapter groups libraries into a shared compilation and uses pinned dependencies. This reduces compiler launches and weakens strict dependency checks. ABI changes and unsupported edits fall back to full Java compilation. Incremental packaging requires a compatible ZIP32 layout.
-- **Rust self-build.** The [rules_rs adapter](docs/self-hosting.md) supports Cargo workspaces and multiple hubs. The standalone executable provisions the native Rust distribution and either a Debian sysroot or Zig for macOS. The development launcher uses host tools. Both use Cargo metadata for Cargo dependencies. Annotation support is partial. Cross builds and the full upstream extension suite are unsupported.
+- **Rust self-build.** The [rules_rs adapter](docs/self-hosting.md) supports Cargo workspaces and multiple hubs. The standalone executable provisions the native Rust distribution and the native LLVM tools with a Debian sysroot or Apple SDK. The development launcher uses host tools. Both use Cargo metadata for Cargo dependencies. Annotation support is partial. Cross builds and the full upstream extension suite are unsupported.
 - **Go bootstrap.** The standalone Agent binary needs network access on the first build and Linux user, PID and mount namespaces. The development launcher uses host tools. Forge supports the pinned Linux amd64 configuration with Go 1.27.5. Keep both the tools directory and the cache to rebuild offline. The binary needs its adjacent `lib/` directory. The daemon and integrations have not been tested.
-- **Linking.** GCC uses the system linker by default when the optional LLD kit is absent. `./install-lld.sh` enables local LLD detection. `--fast-link` drops Go DWARF data and limits debugging.
+- **Linking.** The Agent profile defaults to hermetic-llvm's LLD. `--go-linker system` selects the sysroot linker for the final Go link. `--fast-link` drops Go DWARF data and limits debugging.
 - **Reproducibility.** The measurements apply to the pinned commits and the tested toolchains. Separate environments have produced different native library bytes. Other upstream revisions need validation.
 
 ## What is unsupported

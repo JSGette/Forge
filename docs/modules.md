@@ -74,9 +74,16 @@ Rust downloads the packages over HTTPS, verifies SHA-256, extracts the XZ tar me
 
 The bootstrap implements this specific extension and archive format. Upstream mirrors can retire files. Updating Debian packages requires refreshing the package paths and hashes, updating the module's lock hash and rebuilding the binary. The read-only mounts isolate build inputs from ambient host software. Use trusted sources and storage. This is not a security boundary for hostile projects or a guarantee of byte-identical output across kernels.
 
-### Standalone macOS toolchain
+### hermetic-llvm
 
-The same bootstrap module registers two `darwin.zig` toolchains. The [macOS installer](../host/src/bzlmod/linux/macos.rs) selects the native CPU, verifies the archive by SHA-256 and publishes Zig alongside the Rust toolchain. The driver script and archive digest determine the C toolchain directory. See [native platform selection](self-hosting.md#native-platform-selection) for host triples, library formats and offline constraints.
+The [bootstrap module](../host/src/bzlmod/linux/MODULE.bazel) declares `bazel_dep(name = "llvm", version = "0.8.28")`, execution and target pairs for Linux and macOS, `use_repo` and `register_toolchains("@llvm_toolchains//:all")`. The [native adapter](../host/src/bzlmod/llvm.rs) checks those directives and selects a matching native pair. It implements the prebuilt path for these four pairs. It does not evaluate arbitrary LLVM extension code, build compiler runtimes from source or implement cross-compilation.
+
+Forge uses [hermeticbuild/hermetic-llvm](https://github.com/hermeticbuild/hermetic-llvm/tree/v0.8.28)'s minimal LLVM 23.1.8 release. The [lock](../host/src/bzlmod/llvm.lock.json) contains the host archives, Darwin extractor packages and Apple SDK. To refresh it, update the version and trusted release integrity in [tools/lock-llvm.py](../tools/lock-llvm.py) together with the bootstrap module, then run `python3 tools/lock-llvm.py`. The script reads the release's minimal toolchain index and MODULE file. Builds only need the resulting lock.
+
+Forge verifies SHA-256 before extraction and publishes the selected distribution atomically under `<tools>/hermetic-llvm`. It records the registration, release, host, archive digests and compiler wrapper digest under `bzlmod.bootstrap.llvm` in the action dump. These inputs affect cache keys. If a registered linker is missing, Forge reports an incomplete installation. Keep the tool directory private.
+
+* On Linux, the minimal LLVM executable is statically linked against musl. The compiler targets GNU/Linux. Standalone Forge mounts LLVM read-only at `/opt/forge/llvm` and uses the pinned Debian headers, glibc, GCC runtime libraries and startup objects. The development launcher uses host headers and runtimes.
+* On macOS, Forge downloads Apple's Command Line Tools SDK package directly from Apple and extracts the SDK subset using the pinned hermetic-llvm `pkgutil`. The deployment target is macOS 13, while the prebuilt tools require a **macOS 14 or newer host**. The SDK and tools are downloaded on demand. The binary contains the pins. See [native platform selection](self-hosting.md#native-platform-selection) for isolation limits.
 
 ### Native Agent resolution
 

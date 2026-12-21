@@ -11,6 +11,8 @@ pub mod agent;
 #[path = "linux/mod.rs"]
 pub mod bootstrap;
 mod extension;
+mod fetch;
+pub mod llvm;
 mod registry;
 mod resolve;
 

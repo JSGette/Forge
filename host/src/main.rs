@@ -68,8 +68,8 @@ struct Config {
     src: PathBuf,
     cache: PathBuf,
     output_cache: Option<PathBuf>,
-    #[cfg(feature = "standalone")]
     bootstrap: J,
+    llvm: Option<PathBuf>,
     tools: PathBuf,
     plan: Option<PathBuf>,
     dump: Option<PathBuf>,
@@ -536,8 +536,7 @@ impl Store<'_> {
             .env("SOURCE_DATE_EPOCH", "1577836800")
             .stdout(std::io::stderr())
             .stdin(Stdio::null());
-        #[cfg(all(feature = "standalone", target_os = "macos"))]
-        bzlmod::bootstrap::sandbox::action(&mut cmd, cfg);
+        bzlmod::llvm::action(&mut cmd, cfg);
         for dep in job.deps.keys() {
             cmd.env(format!("DEP_{dep}"), &self.results[dep]);
         }
@@ -660,8 +659,14 @@ fn build(mut cfg: Config) -> Result<()> {
     if cfg.plan.is_none() && !cfg.stop {
         telemetry::phase("forge.bzlmod");
         cfg.resolved = bzlmod::resolve(&cfg)?;
-        #[cfg(feature = "standalone")]
+        #[cfg(not(feature = "standalone"))]
+        if cfg.resolved.rust.is_some()
+            || cfg.modules.native_agent
+            || (cfg.resolved.prepared && !cfg.inspect && cfg.modules.command.is_none())
         {
+            bzlmod::llvm::development(&mut cfg)?;
+        }
+        if cfg.llvm.is_some() {
             cfg.resolved.data["bootstrap"] = cfg.bootstrap.clone();
             cfg.resolved.key = sha(serde_json::to_vec(&(&cfg.resolved.key, &cfg.bootstrap))?);
             cfg.resolved.data["digest"] = json!(cfg.resolved.key);
@@ -739,7 +744,11 @@ fn build(mut cfg: Config) -> Result<()> {
         None
     };
     let go = if cfg.plan.is_none() && cfg.src.join("go.work").is_file() {
-        cfg.go_linker = cfg.go_linker.resolve(&cfg.root)?;
+        cfg.go_linker = if cfg.llvm.is_some() && cfg.go_linker != go_link::Linker::System {
+            go_link::Linker::Lld
+        } else {
+            cfg.go_linker.resolve(&cfg.root)?
+        };
         telemetry::info(
             "toolchains",
             if cfg.go_linker == go_link::Linker::Lld {
@@ -859,11 +868,12 @@ fn build(mut cfg: Config) -> Result<()> {
     let system = if cfg!(target_os = "linux") && Path::new("/var/lib/dpkg/status").is_file() {
         index.digest(&[PathBuf::from("/var/lib/dpkg/status")], "")?
     } else {
-        #[cfg(all(feature = "standalone", target_os = "macos"))]
-        let stamp = cfg.bootstrap["zig"].to_string();
-        #[cfg(not(all(feature = "standalone", target_os = "macos")))]
-        let stamp = String::new();
-        sha(format!("{}:{stamp}", platform::TRIPLE))
+        sha(platform::TRIPLE)
+    };
+    let system = if cfg.llvm.is_some() {
+        sha(serde_json::to_vec(&(system, &cfg.bootstrap["llvm"]))?)
+    } else {
+        system
     };
     let mut store = Store {
         cfg: &cfg,
