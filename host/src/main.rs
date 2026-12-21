@@ -821,10 +821,42 @@ fn build(mut cfg: Config) -> Result<()> {
         telemetry::phase("forge.analysis");
         cfg.target = cfg.resolved.remap("", &cfg.target)?;
     }
+    if cfg.query.command == "query"
+        || (cfg.query.command == "cquery"
+            && cfg.resolved.rust.is_none()
+            && !cfg.src.join("go.work").is_file())
+    {
+        let mut loader = loader::Loader::new(&cfg.src)?;
+        loader.resolution = cfg.resolved.clone();
+        return cfg.query.loaded(&mut loader, &cfg.target);
+    }
+    if cfg.test && query::pattern(&cfg.target) {
+        ensure!(cfg.dump.is_none(), "--dump requires an individual test");
+        let mut loader = loader::Loader::new(&cfg.src)?;
+        loader.resolution = cfg.resolved.clone();
+        let tests = toolchains::expand(&mut loader, &cfg.target, "*")?
+            .into_iter()
+            .filter(|r| matches!(r.kind.as_str(), "rust_test" | "sh_test"))
+            .collect::<Vec<_>>();
+        ensure!(!tests.is_empty(), "no supported tests under {}", cfg.target);
+        let mut failed = vec![];
+        for test in tests {
+            cfg.target = test.key;
+            if let Err(e) = build_target(&mut cfg) {
+                eprintln!("{} failed: {e:#}", cfg.target);
+                failed.push(cfg.target.clone());
+            }
+        }
+        ensure!(failed.is_empty(), "failed tests: {}", failed.join(", "));
+        return Ok(());
+    }
+    build_target(&mut cfg)
+}
+fn build_target(cfg: &mut Config) -> Result<()> {
     if cfg.inspect {
         let mut loader = loader::Loader::new(&cfg.src)?;
         loader.resolution = cfg.resolved.clone();
-        let root = loader.visit(&cfg.target)?;
+        loader.visit(&cfg.target)?;
         let order = analysis::inspect(&loader)?;
         let mut graph = IndexMap::new();
         for index in order {
@@ -833,9 +865,6 @@ fn build(mut cfg: Config) -> Result<()> {
                 key,
                 json!({"kind":rule.kind,"attrs":rule.attrs,"edges":rule.edges}),
             );
-        }
-        if cfg.query.command == "query" {
-            return cfg.query.show(&json!({"targets":graph}), &root);
         }
         ensure!(graph.len() == loader.nodes.len(), "incomplete traversal");
         eprintln!(
@@ -855,7 +884,7 @@ fn build(mut cfg: Config) -> Result<()> {
     }
     let _tool_lock = if cfg.modules.native_agent {
         telemetry::phase("forge.toolchains");
-        let lock = bzlmod::agent::prepare(&mut cfg)?;
+        let lock = bzlmod::agent::prepare(cfg)?;
         telemetry::phase("forge.analysis");
         Some(lock)
     } else {
@@ -875,7 +904,7 @@ fn build(mut cfg: Config) -> Result<()> {
                 "Go linker: system"
             },
         );
-        Some(go_cache::Cache::new(&cfg))
+        Some(go_cache::Cache::new(cfg))
     } else {
         None
     };
@@ -907,14 +936,14 @@ fn build(mut cfg: Config) -> Result<()> {
         tasks = scheduler::parse_plan(&fs::read_to_string(plan)?)?;
     } else {
         let mut graph = if cfg.resolved.rust.is_some() {
-            rules_rs::graph(&cfg, &mut index)?
+            rules_rs::graph(cfg, &mut index)?
         } else if let Some(cache) = &go {
-            let mut graph = go::analyze(&cfg, &mut index, cache)?;
-            toolchains::go(&cfg, &mut graph, &mut index)?;
-            go_link::configure(&cfg, &mut graph);
+            let mut graph = go::analyze(cfg, &mut index, cache)?;
+            toolchains::go(cfg, &mut graph, &mut index)?;
+            go_link::configure(cfg, &mut graph);
             graph
         } else {
-            state::graph(&cfg)?
+            state::graph(cfg)?
         };
         graph["bzlmod"] = cfg.resolved.data.clone();
         if !cfg.resolved.roots.is_empty() {
@@ -928,7 +957,7 @@ fn build(mut cfg: Config) -> Result<()> {
             }
         }
         if !cfg.query.command.is_empty() {
-            return cfg.query.show(&graph, s(&graph["root"]));
+            return cfg.query.show(&graph, &[s(&graph["root"]).to_owned()]);
         }
         if cfg.test {
             ensure!(
@@ -1013,7 +1042,7 @@ fn build(mut cfg: Config) -> Result<()> {
         system
     };
     let mut store = Store {
-        cfg: &cfg,
+        cfg,
         index,
         system,
         actions,

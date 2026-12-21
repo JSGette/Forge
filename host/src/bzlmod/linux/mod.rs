@@ -37,6 +37,7 @@ pub fn paths(cfg: &mut Config) -> Result<()> {
     ensure!(
         agent
             || cfg.modules.command.is_some()
+            || ((cfg.test || !cfg.query.command.is_empty()) && query::pattern(&cfg.target))
             || !cfg.src.as_os_str().is_empty()
             || matches!(
                 cfg.target.as_str(),

@@ -16,7 +16,7 @@ fn get(l: &mut Loader, label: &str) -> Result<Rule> {
         .cloned()
         .with_context(|| format!("no declaration for {label}"))
 }
-fn expand(l: &mut Loader, pattern: &str, kind: &str) -> Result<Vec<Rule>> {
+pub(crate) fn expand(l: &mut Loader, pattern: &str, kind: &str) -> Result<Vec<Rule>> {
     if let Some(prefix) = pattern.strip_suffix("/...") {
         let suffix = if prefix.ends_with('/') {
             "/:all"
@@ -25,6 +25,10 @@ fn expand(l: &mut Loader, pattern: &str, kind: &str) -> Result<Vec<Rule>> {
         };
         let root = key(l, "", &format!("{prefix}{suffix}"))?;
         let root = pkg(&root);
+        ensure!(
+            !root.split('/').any(|p| p == "..") && !root.starts_with('/'),
+            "invalid recursive target pattern"
+        );
         let mut found = BTreeSet::new();
         let base = l.path(root);
         for entry in walkdir::WalkDir::new(&base)
@@ -62,7 +66,7 @@ fn expand(l: &mut Loader, pattern: &str, kind: &str) -> Result<Vec<Rule>> {
         .rules
         .values()
         .chain(l.nodes.values())
-        .filter(|v| pkg(&v.key) == pkg(&k) && v.kind == kind)
+        .filter(|v| pkg(&v.key) == pkg(&k) && (kind == "*" || v.kind == kind))
         .cloned()
         .collect();
     rules.sort_by(|a, b| a.key.cmp(&b.key));

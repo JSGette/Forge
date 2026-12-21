@@ -29,4 +29,12 @@ sh_test(name="demo", srcs=["demo.sh"], args=["expected"])
     assert cli("test", "//:demo") == "expected"
     assert cli("test", "//:demo", "--sandbox") == "expected"
     assert cli("run", "//:script", "--sandbox", "--", "--arg=x") == "--arg=x"
+    nested = src / "pkg"
+    nested.mkdir()
+    (nested / "BUILD").write_text('sh_test(name="other", srcs=["other.sh"])')
+    (nested / "other.sh").write_text("#!/bin/sh\necho nested\n")
+    assert cli("query", 'kind("sh_test", //...)').splitlines() == ["//:demo", "//pkg:other"]
+    assert cli("query", "//pkg:all") == "//pkg:other"
+    assert cli("cquery", 'kind("sh_test", //...)').splitlines() == ["//:demo", "//pkg:other"]
+    assert cli("test", "//...", "--sandbox").splitlines() == ["expected", "nested"]
 print("Command tests passed")

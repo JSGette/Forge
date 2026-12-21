@@ -1,4 +1,4 @@
-//! Evaluate single-root expressions over the loaded target or analyzed action graph.
+//! Evaluate expressions over the loaded target or analyzed action graph.
 use super::*;
 use std::collections::{BTreeMap, VecDeque};
 
@@ -46,7 +46,33 @@ impl Query {
         );
         Ok(rest.into())
     }
-    pub fn show(&self, graph: &J, root: &str) -> Result<()> {
+    pub fn loaded(&self, loader: &mut loader::Loader, target: &str) -> Result<()> {
+        let mut roots = vec![];
+        if pattern(target) {
+            for rule in toolchains::expand(loader, target, "*")? {
+                if self.depth == 0 && self.command == "query" {
+                    roots.push(rule.key.clone());
+                    loader.nodes.insert(rule.key.clone(), rule);
+                } else {
+                    roots.push(loader.visit(&rule.key)?);
+                }
+            }
+        } else {
+            roots.push(loader.visit(target)?);
+            analysis::inspect(loader)?;
+        }
+        let bindings = if self.command == "cquery" {
+            toolchains::bind(loader)?
+        } else {
+            J::Null
+        };
+        let mut nodes = json!({});
+        for (key, rule) in &loader.nodes {
+            nodes[key] = json!({"kind":rule.kind,"attrs":rule.attrs,"edges":rule.edges});
+        }
+        self.show(&json!({"targets":nodes,"toolchains":bindings}), &roots)
+    }
+    pub fn show(&self, graph: &J, roots: &[String]) -> Result<()> {
         let actions = &graph["actions"];
         let use_actions = self.command == "aquery" || graph["targets"].is_null();
         let nodes = if use_actions {
@@ -55,17 +81,20 @@ impl Query {
             &graph["targets"]
         };
         let nodes = nodes.as_object().context("missing query graph")?;
-        let root = if use_actions {
-            nodes
-                .iter()
-                .find(|(_, a)| a["label"] == root)
-                .context("missing root action")?
-                .0
-                .as_str()
-        } else {
-            root
-        };
-        let mut queue = VecDeque::from([(root, 0usize)]);
+        let mut queue = VecDeque::new();
+        for root in roots {
+            let key = if use_actions {
+                nodes
+                    .iter()
+                    .find(|(_, a)| a["label"] == *root)
+                    .context("missing root action")?
+                    .0
+                    .as_str()
+            } else {
+                root.as_str()
+            };
+            queue.push_back((key, 0usize));
+        }
         let mut visited = HashSet::new();
         let mut results = BTreeMap::new();
         while let Some((key, depth)) = queue.pop_front() {
@@ -125,4 +154,8 @@ impl Query {
         }
         Ok(())
     }
+}
+
+pub fn pattern(target: &str) -> bool {
+    target.ends_with("/...") || target.ends_with(":all") || target.ends_with(":*")
 }
