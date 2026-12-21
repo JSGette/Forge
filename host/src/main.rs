@@ -980,6 +980,7 @@ fn build(mut cfg: Config) -> Result<()> {
 }
 fn dispatch() -> Result<()> {
     match env::args().nth(1).as_deref() {
+        Some("__repo") | Some("__repo_inner") => isolate::repository(),
         Some("__replay") => scheduler::replay(),
         Some("__execute") => {
             if env::args().nth(2).as_deref() == Some("--sandbox") {

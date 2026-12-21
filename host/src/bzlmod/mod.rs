@@ -14,6 +14,7 @@ mod extension;
 mod fetch;
 pub mod llvm;
 mod registry;
+mod repository;
 mod resolve;
 
 #[derive(Default)]

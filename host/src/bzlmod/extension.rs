@@ -9,10 +9,24 @@ use starlark::{
 use std::cell::RefCell;
 
 #[derive(Default, ProvidesStaticType)]
-struct Emissions(RefCell<Vec<J>>);
+struct Emissions {
+    rows: RefCell<Vec<J>>,
+    cfg: Config,
+    inputs: RefCell<BTreeMap<PathBuf, String>>,
+}
 
 #[starlark_module]
 fn bindings(builder: &mut GlobalsBuilder) {
+    fn forge_repo(op: &str, spec: Value, eval: &mut Evaluator) -> anyhow::Result<String> {
+        let ctx = eval.extra.unwrap().downcast_ref::<Emissions>().unwrap();
+        let data = repository::op(
+            &ctx.cfg,
+            &mut ctx.inputs.borrow_mut(),
+            op,
+            &spec.to_json_value()?,
+        )?;
+        Ok(serde_json::to_string(&data)?)
+    }
     fn forge_emit_repository(
         rule: &str,
         attrs: Value,
@@ -20,7 +34,7 @@ fn bindings(builder: &mut GlobalsBuilder) {
     ) -> anyhow::Result<NoneType> {
         let emitted = eval.extra.unwrap().downcast_ref::<Emissions>().unwrap();
         emitted
-            .0
+            .rows
             .borrow_mut()
             .push(json!({"rule":rule,"attrs":attrs.to_json_value()?}));
         Ok(NoneType)
@@ -91,7 +105,12 @@ impl Runtime<'_> {
     fn invoke(&mut self, path: &str, symbol: &str, args: &J, extension: bool) -> Result<Vec<J>> {
         let callable = self.load(path)?.get(symbol)?;
         let base = self.load("<extension>")?.get("forge_call_extension")?;
-        let emitted = Emissions::default();
+        let mut emitted = Emissions::default();
+        emitted.cfg.src = self.cfg.src.clone();
+        emitted.cfg.tools = self.cfg.tools.clone();
+        emitted.cfg.host = self.cfg.host.clone();
+        emitted.cfg.cache = self.cfg.cache.clone();
+        emitted.cfg.modules.offline = self.cfg.modules.offline;
         Module::with_temp_heap(|m| -> Result<()> {
             let h = m.heap();
             let mut ev = Evaluator::new(&m);
@@ -112,7 +131,8 @@ impl Runtime<'_> {
             .map_err(|e| anyhow!("{e}"))?;
             Ok(())
         })?;
-        Ok(emitted.0.into_inner())
+        self.inputs.extend(emitted.inputs.into_inner());
+        Ok(emitted.rows.into_inner())
     }
 }
 fn materialize(
@@ -129,20 +149,12 @@ fn materialize(
             .canonicalize()?),
         "http_archive" => reg.archive(spec, "", inputs),
         "generated" => {
-            use std::os::unix::fs::PermissionsExt;
             let dir = reg.cfg.cache.join("bzlmod/generated");
             fs::create_dir_all(&dir)?;
             let out = dir.join(sha(serde_json::to_vec(spec)?));
             if !out.exists() {
                 let temp = tempfile::tempdir_in(&dir)?;
-                for (file, value) in spec["files"].as_object().context("repository files")? {
-                    let path = temp.path().join(relative(file)?);
-                    fs::create_dir_all(path.parent().unwrap())?;
-                    fs::write(&path, s(&value["content"]))?;
-                    if value["executable"] == true {
-                        fs::set_permissions(path, fs::Permissions::from_mode(0o755))?
-                    }
-                }
+                repository::write(temp.path(), &spec["files"])?;
                 if let Err(e) = fs::rename(temp.path(), &out)
                     && !out.is_dir()
                 {

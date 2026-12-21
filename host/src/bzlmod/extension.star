@@ -1,16 +1,43 @@
 # Repository implementations are evaluated in Starlark. File publication and
 # archive verification stay in Rust and happen after evaluation succeeds.
+def Label(label):
+    return label
+
 def repository_rule(implementation, attrs = {}, **kwargs):
     def instantiate(name, **options):
-        values = {k: spec.default for k, spec in attrs.items()}
+        values = dict(**{k: spec.default for k, spec in attrs.items()})
+        for key in options:
+            if key not in attrs:
+                fail("unknown repository attribute " + key)
+        for k, spec in attrs.items():
+            if spec.mandatory and k not in options:
+                fail("missing repository attribute " + k)
         values.update(options)
         values["name"] = name
         files = {}
         def create(path, content = "", executable = True, **kwargs):
             files[path] = dict(content = content, executable = executable)
-        def fail_execution(*args, **kwargs):
-            fail("repository_ctx.execute is unavailable")
-        ctx = struct(attr = struct(**values), name = name, original_name = name, file = create, execute = fail_execution)
+        def read(path, **kwargs):
+            return json.decode(forge_repo("read", dict(path = path, files = files)))
+        def template(path, template, substitutions = {}, executable = True, **kwargs):
+            content = read(template)
+            for k, v in substitutions.items():
+                content = content.replace(k, v)
+            create(path, content, executable)
+        def urls(url):
+            return [url] if type(url) == "string" else url
+        def download(url, output, sha256, executable = False):
+            files[output] = json.decode(forge_repo("download", dict(urls = urls(url), sha256 = sha256, executable = executable)))
+            return struct(success = True, sha256 = sha256)
+        def extract(url, output = "", sha256 = "", stripPrefix = "", strip_prefix = "", type = "", integrity = ""):
+            files.update(json.decode(forge_repo("extract", dict(urls = urls(url), path = output, sha256 = sha256, strip_prefix = strip_prefix or stripPrefix, type = type, integrity = integrity))))
+            return struct(success = True, sha256 = sha256)
+        def execute(arguments, environment = {}, quiet = True):
+            result = json.decode(forge_repo("execute", dict(files = files, arguments = arguments, environment = environment)))
+            files.clear()
+            files.update(result["files"])
+            return struct(return_code = result["return_code"], stdout = result["stdout"], stderr = result["stderr"])
+        ctx = struct(attr = struct(**values), name = name, original_name = name, file = create, read = read, template = template, download = download, download_and_extract = extract, execute = execute)
         implementation(ctx)
         forge_emit_repository("generated", dict(name = name, files = files))
     return instantiate
@@ -55,4 +82,6 @@ def forge_call_extension(ext, users):
         modules.append(struct(name = user["name"], version = user["version"], is_root = user["root"], tags = struct(**tags)))
     def metadata(**kwargs):
         return struct(**kwargs)
-    ext.implementation(struct(modules = modules, extension_metadata = metadata))
+    def read(label, **kwargs):
+        return json.decode(forge_repo("read", dict(path = label, files = {})))
+    ext.implementation(struct(modules = modules, extension_metadata = metadata, read = read))

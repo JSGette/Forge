@@ -107,11 +107,35 @@ fn restrict(work: &Path, reads: BTreeSet<PathBuf>) -> Result<()> {
             literal(&path)?
         ));
     }
-    fs::write("action.sb", profile)?;
-    Err(Command::new("/usr/bin/sandbox-exec")
-        .args(["-f", "action.sb"])
+    let repo = env::args().nth(1).as_deref() == Some("__repo");
+    let mut launch = Command::new("/usr/bin/sandbox-exec");
+    if repo {
+        launch.arg("-p").arg(profile);
+    } else {
+        fs::write("action.sb", profile)?;
+        launch.args(["-f", "action.sb"]);
+    }
+    Err(launch
         .arg(env::current_exe()?)
-        .arg("__execute")
+        .arg(if repo { "__repo_inner" } else { "__execute" })
+        .args(env::args().skip(if repo { 2 } else { 3 }))
         .exec()
         .into())
+}
+
+pub fn repository() -> Result<()> {
+    use std::os::unix::process::CommandExt;
+    let work = env::current_dir()?;
+    if env::args().nth(1).as_deref() == Some("__repo")
+        && let Err(e) = restrict(&work, BTreeSet::from([env::current_exe()?]))
+    {
+        eprintln!("repository sandbox: {e:#}");
+        std::process::exit(125);
+    }
+
+    let mut args = env::args().skip(2);
+    let mut cmd = Command::new(args.next().context("missing program")?);
+    let vars: std::collections::BTreeMap<String, String> =
+        serde_json::from_str(&args.next_back().context("missing environment")?)?;
+    Err(cmd.args(args).envs(vars).exec().into())
 }

@@ -146,6 +146,20 @@ impl Registry<'_> {
             } else if path.is_file() && (!key.is_empty() || self.cfg.modules.offline) {
                 path
             } else {
+                if let Some(pin) = hash
+                    && url.starts_with("https://")
+                {
+                    let pem = env::var_os("SSL_CERT_FILE")
+                        .filter(|_| !self.cfg.modules.offline)
+                        .map(fs::read)
+                        .transpose()?;
+                    return fetch::Downloads::new(
+                        dir.join("sha256"),
+                        self.cfg.modules.offline,
+                        pem.as_deref(),
+                    )?
+                    .get(url, pin);
+                }
                 ensure!(!self.cfg.modules.offline, "offline cache miss for {url}");
                 fs::create_dir_all(&dir)?;
                 let f = tempfile::NamedTempFile::new_in(&dir)?;
@@ -262,6 +276,10 @@ impl Registry<'_> {
                     .arg(archive)
                     .arg("-d")
                     .arg(&tree))?;
+            } else if url.ends_with(".tar.gz") || url.ends_with(".tgz") || spec["type"] == "tar.gz"
+            {
+                tar::Archive::new(flate2::read::GzDecoder::new(fs::File::open(archive)?))
+                    .unpack(&tree)?;
             } else {
                 run(Command::new("tar")
                     .args(["--no-same-owner", "--no-same-permissions", "-xf"])
