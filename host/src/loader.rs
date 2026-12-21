@@ -478,6 +478,7 @@ fn external(sym: &str, adapters: Adapters) -> String {
 }
 pub struct Loader {
     pub declarations_only: bool,
+    pub preserve_output_labels: bool,
     pub resolution: bzlmod::Resolution,
     pub external_dir: Option<PathBuf>,
     pub go_repositories: HashSet<String>,
@@ -536,6 +537,7 @@ impl Loader {
             go_repositories: Default::default(),
             deferred: Default::default(),
             declarations_only: false,
+            preserve_output_labels: false,
             src: src.into(),
             globals,
             base,
@@ -766,6 +768,24 @@ impl Loader {
             .map(String::as_str)
             .unwrap_or(key)
             .to_owned();
+        // Target queries distinguish sibling outputs. Build planning instead
+        // schedules their shared producer and selects files during analysis.
+        if self.preserve_output_labels && k != key {
+            if !self.nodes.contains_key(key) {
+                self.nodes.insert(
+                    key.to_owned(),
+                    Rule {
+                        key: key.to_owned(),
+                        kind: "generated".into(),
+                        attrs: json!({}),
+                        edges: IndexMap::from([("generator".into(), vec![k.clone()])]),
+                        ..Default::default()
+                    },
+                );
+                self.visit(&k)?;
+            }
+            return Ok(resolved);
+        }
         if self.nodes.contains_key(&k) {
             return Ok(k);
         }

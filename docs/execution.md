@@ -94,6 +94,7 @@ Forge applies `common`, then `build` for builds, tests, runs and configured or a
 ```
 
 - `query` reads the loader's target graph. It evaluates macros and host selections. It can expand `//pkg:all`, `//pkg:*` and `//pkg/...` over declared rules. Implicit files appear through dependency edges.
+- In `query` and loader-backed `cquery`, each referenced output file has kind `generated` and a `generator` edge to its rule. For example, `labels(srcs, //:consumer)` returns the exact file label when the consumer names a single output. `rdeps` can therefore distinguish consumers of different outputs of the same rule.
 - `cquery` adds toolchain selections for general Starlark targets. Rust and Go use their adapter's analyzed action graph. A Rust dependency closure may include transitive search paths. Configuration information is limited to the data Forge actually resolves.
 - `aquery` returns the analyzed actions as JSON. It can provision dependencies and toolchains. It stops before scheduling compilation. Each action can represent several low-level commands.
 - Use `deps(expr[, depth])` for dependencies or `rdeps(universe, expr[, depth])` for reverse dependencies in the transitive closure of a universe. Depth zero selects only starting nodes. `labels(attr, expr)` follows the named dependency attribute. `somepath(from, to)` prints one shortest path in traversal order. `allpaths(from, to)` returns the set of nodes on any matching path.

@@ -16,6 +16,7 @@ pub struct Query {
 
 impl Query {
     pub fn loaded(&self, l: &mut loader::Loader) -> Result<()> {
+        l.preserve_output_labels = true;
         let edges = self.command == "cquery"
             || self.ops.iter().any(|op| {
                 matches!(

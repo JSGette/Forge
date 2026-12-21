@@ -95,6 +95,8 @@ overwrite(name="overwrite",src=":pair")
     assert not (result / "pkg/a/generated.in").exists()
     assert Path(cli("build", "//pkg:a/file", "--sandbox")) == result
     assert (Path(cli("build", "//pkg:pick")) / "pkg/build.log").read_text() == "hidden"
+    assert cli("query", "labels(srcs, //pkg:pick)") == "//pkg:build.log"
+    assert cli("query", "labels(generator, //pkg:build.log)") == "//pkg:pair"
     joined = Path(cli("build", "//pkg:joined", "-c", "opt"))
     assert (joined / "combined").read_text() == "name=pair;mode=opt\nsecond\n"
     report = Path(cli("build", "//pkg:manifest"))

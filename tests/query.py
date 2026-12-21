@@ -50,4 +50,24 @@ test_suite(name="quick", tests=[":demo"])
                  'filter("oops, //:top)', "unknown(//:top)", "set(//:top, //:right)"]:
         query(expr, ok=False)
     assert "one root" in query("//:top union //:right", "aquery", ok=False)
+
+    # Each generated file should lead back to its own consumers.
+    with (src / "BUILD").open("a") as out:
+        out.write("""
+genrule(name="pair", outs=["a","b"], cmd="exit 5")
+alias(name="shortcut", actual=":a")
+filegroup(name="only_a", srcs=[":shortcut"])
+filegroup(name="only_b", srcs=[":b"])
+""")
+    for command in ["query", "cquery"]:
+        assert query("set(//:a //:b)", command) == ["//:a", "//:b"]
+        assert query("labels(actual, //:shortcut)", command) == ["//:a"]
+        assert query("labels(srcs, //:only_b)", command) == ["//:b"]
+        assert query("somepath(//:only_b, //:a)", command) == []
+        assert query("somepath(//:only_a, //:pair)", command) == [
+            "//:only_a", "//:shortcut", "//:a", "//:pair"]
+        assert query("rdeps(//:all, //:a)", command) == ["//:a", "//:only_a", "//:shortcut"]
+        assert query("deps(//:b, 1)", command, "--output=label_kind") == [
+            "generated //:b", "genrule //:pair"]
+    assert query("deps(//:only_b)", "aquery", "--output=label") == ["//:only_b", "//:pair"]
 print("Query tests passed")
