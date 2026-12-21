@@ -14,6 +14,7 @@ Start in a checkout named `forge` after [setup](../README.md#build-bazel-from-so
 | Datadog Agent vs Bazel 9.4.0 | [Interactive report](../docs/agent.html) | [Traces](data/agent) |
 | Go cache and scheduling | [Before and after](../docs/go-cache.html) | [Runs and replay graph](data/go-cache) |
 | Go linking | [Paired trials](../docs/go-link.html) | [Trials and memory samples](data/go-link) |
+| Forge, Zabel and Bazel | [Dependency query](../docs/zabel.md#dependency-query) · [Driver](zabel/query.py) | [Query samples](data/zabel/query-runs.json) |
 | Zabel v0.0.11 | [Graph traversal](../docs/zabel.md) · [Reproduction](../docs/zabel.html) | [Measurements and failure logs](data/zabel) |
 
 Open HTML files locally after cloning. Charts work offline. Read the [Agent results](../docs/agent-benchmarks.md) for the differences between series. Historical figures describe successive implementations. Repeating a test with current HEAD measures the current implementation. Older executables and their full build caches are outside Git. Machine-local prefixes in exported measurements have been normalized to `/example`.

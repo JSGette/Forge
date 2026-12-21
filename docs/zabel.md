@@ -2,7 +2,19 @@
 
 **There is no head-to-head Datadog Agent build time.** Forge built `//cmd/agent:agent` from its original BUILD files. [Zabel v0.0.11](https://github.com/hermeticbuild/zabel_releases/releases/tag/v0.0.11) failed while loading Starlark. The common benchmark below measures graph queries only. See the [offline report](zabel.html) and [input measurements](../benchmarks/data/zabel).
 
-## Graph traversal
+## Dependency query
+
+All three tools ran `query 'deps(//p3750:n3765)'` on the same local filegroup projection of the Agent graph. The fixture has 3,766 rules, 23,323 edges and 3,751 packages. The [driver](../benchmarks/zabel/query.py) checked the sorted labels against the entire expected list after every run.
+
+| Tool | Median wall time | Median CPU time | Median peak RSS |
+| --- | ---: | ---: | ---: |
+| Forge [276d794](https://github.com/JSGette/Forge/commit/276d7940b6b01b096ad5e773f68b773608d7873be31e8c3a3cafe83e0adafc6c) | 0.134 s | 0.133 s | 50.7 MiB |
+| Zabel v0.0.11 | 1.613 s | 1.859 s | 48.8 MiB |
+| Bazel 9.3.3, batch mode | 2.276 s | 7.231 s | 287.0 MiB |
+
+[Raw samples](../benchmarks/data/zabel/query-runs.json) include one discarded warm-up per tool and five measured runs in rotating order. The Linux x86-64 host had four CPUs. Each run started a fresh process with warm repository and tool caches and a tmpfs workspace. The timer includes JVM startup for Bazel. Linux `wait4` provides CPU time and peak single-process RSS. Forge had the shortest elapsed time and used slightly more peak memory than Zabel. This test excludes compilation, the original project macros and persistent Bazel servers.
+
+## Earlier graph traversal experiment
 
 The test projects the [actual Forge action graph](../benchmarks/data/go-cache/actions.json) onto local filegroups. Each action becomes one rule, each dependency becomes an edge and every label receives a numeric ID. Neither compiler invocations nor the original Datadog macros run in this fixture. Forge builds the real Agent from upstream BUILD files independently of this projection.
 
@@ -44,6 +56,13 @@ python3 graphbench.py --forge "$forge_root/forge" \
 python3 layouts.py
 python3 graphbench.py --forge "$forge_root/forge" --layout graph --out graph-times
 python3 graphbench.py --forge "$forge_root/forge" --layout compact --out compact-times
+```
+
+To repeat the three-way dependency query, use the same working directory after generating the fixture. Provide a Bazel 9.3.3 binary and a repository cache. The recorded command assumes Debian's Java trust store. The driver writes `query-runs.json`.
+
+```bash
+python3 query.py --forge "$forge_root/forge-host" --zabel ./zabel --registry ./registry \
+    --bazel /path/to/bazel-9.3.3 --repository_cache /path/to/repository_cache
 ```
 
 To exercise the expected failure, stay in the temporary directory and run the command below. The [recorded error](../benchmarks/data/zabel/minimal.log) mentions the missing `difference` method.

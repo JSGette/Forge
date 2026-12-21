@@ -1,0 +1,128 @@
+[
+  {
+    "tool": "Forge",
+    "iteration": 0,
+    "wall_s": 0.157463799,
+    "cpu_s": 0.157171,
+    "rss_kib": 52184
+  },
+  {
+    "tool": "Zabel",
+    "iteration": 0,
+    "wall_s": 1.71847317,
+    "cpu_s": 1.965439,
+    "rss_kib": 50708
+  },
+  {
+    "tool": "Bazel",
+    "iteration": 0,
+    "wall_s": 2.611673775,
+    "cpu_s": 7.646938,
+    "rss_kib": 295348
+  },
+  {
+    "tool": "Zabel",
+    "iteration": 1,
+    "wall_s": 1.710465634,
+    "cpu_s": 1.979338,
+    "rss_kib": 50008
+  },
+  {
+    "tool": "Bazel",
+    "iteration": 1,
+    "wall_s": 2.476301643,
+    "cpu_s": 7.615137,
+    "rss_kib": 294440
+  },
+  {
+    "tool": "Forge",
+    "iteration": 1,
+    "wall_s": 0.135827905,
+    "cpu_s": 0.135678,
+    "rss_kib": 51940
+  },
+  {
+    "tool": "Bazel",
+    "iteration": 2,
+    "wall_s": 2.275638971,
+    "cpu_s": 7.066434,
+    "rss_kib": 299704
+  },
+  {
+    "tool": "Forge",
+    "iteration": 2,
+    "wall_s": 0.253748842,
+    "cpu_s": 0.25107,
+    "rss_kib": 51768
+  },
+  {
+    "tool": "Zabel",
+    "iteration": 2,
+    "wall_s": 1.471148011,
+    "cpu_s": 1.653162,
+    "rss_kib": 50356
+  },
+  {
+    "tool": "Forge",
+    "iteration": 3,
+    "wall_s": 0.133569844,
+    "cpu_s": 0.133425,
+    "rss_kib": 52188
+  },
+  {
+    "tool": "Zabel",
+    "iteration": 3,
+    "wall_s": 1.613032579,
+    "cpu_s": 1.858571,
+    "rss_kib": 50608
+  },
+  {
+    "tool": "Bazel",
+    "iteration": 3,
+    "wall_s": 2.406860931,
+    "cpu_s": 7.687354,
+    "rss_kib": 290588
+  },
+  {
+    "tool": "Zabel",
+    "iteration": 4,
+    "wall_s": 1.681191534,
+    "cpu_s": 1.907879,
+    "rss_kib": 49920
+  },
+  {
+    "tool": "Bazel",
+    "iteration": 4,
+    "wall_s": 2.190211792,
+    "cpu_s": 7.079903,
+    "rss_kib": 293880
+  },
+  {
+    "tool": "Forge",
+    "iteration": 4,
+    "wall_s": 0.130355651,
+    "cpu_s": 0.130191,
+    "rss_kib": 51936
+  },
+  {
+    "tool": "Bazel",
+    "iteration": 5,
+    "wall_s": 2.165197799,
+    "cpu_s": 7.230875,
+    "rss_kib": 289380
+  },
+  {
+    "tool": "Forge",
+    "iteration": 5,
+    "wall_s": 0.120163259,
+    "cpu_s": 0.119384,
+    "rss_kib": 51960
+  },
+  {
+    "tool": "Zabel",
+    "iteration": 5,
+    "wall_s": 1.570092831,
+    "cpu_s": 1.762014,
+    "rss_kib": 49660
+  }
+]

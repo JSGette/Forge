@@ -1,12 +1,12 @@
 # Forge
 
-Forge is an **alpha-stage local build system written in Rust**. It reads Bazel BUILD and MODULE files, evaluates Starlark and runs the resulting actions locally. On Linux x86-64, a single standalone executable can [rebuild Forge](#build-forge) from its embedded sources with network access. No preinstalled Bazel, Bazelisk, Rust or C compiler is required for that workflow.
+Forge is an **alpha-stage local build system written in Rust**. It reads Bazel BUILD and MODULE files, evaluates Starlark and runs the resulting actions locally. Selected shell actions can also run on a remote worker. On Linux x86-64, a single standalone executable can [rebuild Forge](#build-forge) from its embedded sources with network access. No preinstalled Bazel, Bazelisk, Rust or C compiler is required for that workflow.
 
-[Build Forge](#build-forge) · [Native platforms](#native-platforms) · [Limitations](#what-works-with-limitations) · [Unsupported features](#what-is-unsupported) · [Results and design](#results-and-design)
+[Build Forge](#build-forge) · [Native platforms](#native-platforms) · [Commands and execution](docs/execution.md) · [Credential helpers](docs/credentials.md) · [Limitations](#what-works-with-limitations) · [Unsupported features](#what-is-unsupported) · [Results and design](#results-and-design)
 
 ## Build status
 
-The latest verification covers the [hermetic-llvm migration](https://github.com/JSGette/Forge/commit/32eb958e6bc0e4a19d212b1e942c3fa6cadfdb5892a91b95e939aab5dc1af951). **Only Forge has completed an end-to-end build with the new toolchain.** For Bazel and Datadog Agent, Forge loaded the original BUILD files and verified the action graphs. Compilation and runtime checks for those projects still need to be repeated.
+**Forge completed a cold Linux x86-64 self-build with hermetic-llvm and the reduced sysroot.** The current Bazel and Datadog Agent checks cover analysis of their original BUILD files. The end-to-end results for those two projects predate the [compiler migration](https://github.com/JSGette/Forge/commit/32eb958e6bc0e4a19d212b1e942c3fa6cadfdb5892a91b95e939aab5dc1af951).
 
 | Target on Linux x86-64 | Actions | Verified with hermetic-llvm | Earlier end-to-end results |
 | --- | ---: | --- | --- |
@@ -27,7 +27,7 @@ The [bootstrap module](host/src/bzlmod/linux/MODULE.bazel) registers [hermetic-l
 | macOS 14+ Apple Silicon | Mach-O ARM64 | Cross-linked on Linux. Checked library dependencies and the ad hoc signature. Native execution pending. |
 | macOS 14+ Intel | Mach-O x86-64 | Cross-linked on Linux. Checked library dependencies. Native execution pending. |
 
-Linux standalone builds still use pinned Debian headers, glibc, GCC runtime libraries and startup objects. On macOS, Forge downloads the Apple SDK and extracts it with the pinned `pkgutil`. The prebuilt tools require macOS 14 or newer. The output deployment target is macOS 13. A Universal 2 executable contains both Mac architectures. A self-build produces only the active architecture. [Toolchain details](docs/modules.md#hermetic-llvm)
+Standalone Linux Rust builds download nine pinned Debian packages for the shell, headers, glibc, startup objects, GCC runtime support, zlib and CA certificates. The Agent uses a separate, larger sysroot. On macOS, Forge downloads the Apple SDK and extracts it with the pinned `pkgutil`. The prebuilt tools require macOS 14 or newer. The output deployment target is macOS 13. A Universal 2 executable contains both Mac architectures. A self-build produces only the active architecture. [Toolchain details](docs/modules.md#hermetic-llvm)
 
 ## What works
 
@@ -39,38 +39,39 @@ Linux standalone builds still use pinned Debian headers, glibc, GCC runtime libr
 | [Bzlmod](docs/modules.md) | Reads `MODULE.bazel` and `include()`, resolves versions and repository mappings, checks registry pins and reuses downloaded dependencies offline. Earlier checks matched 88 registry pins for Bazel and 70 for Agent. |
 | [Toolchains](docs/modules.md#toolchain-binding) | Reads `register_toolchains` and `register_execution_platforms` and matches platform constraints. An [offline integration test](tests/hermetic-llvm.py) compiled C, archived it with LLVM, linked C++ with LLD and ran the result. |
 | [Telemetry](docs/telemetry.md) | A shared OpenTelemetry trace ID ties together phase and action spans, logs, the Chrome timeline and build events. Selected flags enrich the root span. Tests cover OTLP, JSON and binary BEP output and a local BES gRPC stream. |
+| [Credential helpers](docs/credentials.md) | Bazel-style `get` helpers authenticate Forge downloads, HTTP cache requests, REAPI and BES. Host selection, expiry, timeouts, redirects and HTTP 401 refresh have integration tests. |
 | CLI and diagnostics | `build`, `inspect`, `mod graph`, `mod resolve` and `toolchains` cover the supported workflows. `--graph` lists actions, `--dump FILE` records inputs and `--verify` repeats analysis and hashing. |
 
 ## What works with limitations
 
 | Area | Current boundary |
 | --- | --- |
-| Starlark | Local `load()`, macros and `glob()` work. Support for `select()`, configuration settings, custom rules, providers, `depset`, runfiles and `ctx.actions` is partial. Some rules only register names. External labels may be leaves in `inspect`. Unsupported configurations can produce incorrect graphs. |
+| [Commands](docs/execution.md) | `query`, `cquery` and `aquery` support selected filters and dependency expressions. `run` launches a root executable. `test` runs Rust and shell tests, including recursive patterns. |
+| [Remote services](docs/execution.md#http-action-cache) | HTTP AC/CAS handles single-file results up to 128 MiB using Forge keys. gRPC REAPI supports graphs of single-output native genrules. Local protocol tests passed. Production interoperability remains unverified. |
+| Starlark | Local `load()`, macros and `glob()` work. Rules can pass custom providers and change the target platform for toolchain selection. Support for `select()`, configuration settings, custom rules, providers, `depset`, runfiles and `ctx.actions` is partial. Some rules only register names. External labels may be leaves in `inspect`. Unsupported configurations can produce incorrect graphs. |
 | Bzlmod | Overrides, module extensions, repository rules, lockfile reading and toolchain providers cover selected use cases. `mod show_repo` can report only repositories known to the resolver. A successful `mod graph` does not guarantee a buildable project. |
 | Rust | Cargo metadata supplies the locked, native dependency graph. Workspaces, multiple hubs, path dependencies and some annotations work. Host and target features are not fully separated. Bindgen, PyO3 and Miri integrations are missing. `forge test` runs supported Rust test targets. |
 | [Bazel](#build-bazel-from-source) | Uses prepared dependencies and grouped Java compilation with weaker strict dependency checks. Some edits require a full recompile. Incremental packaging requires a compatible ZIP32 layout. The persistent worker is specific to Java. |
 | [Datadog Agent](docs/datadog.md) | Targets the pinned Go 1.27.5 configuration. The profile handles the required Go, Gazelle, cgo, C/C++, Protobuf, gRPC, Python and eBPF actions. The eBPF compiler has its own pin. Keep the adjacent `lib/` directory. Daemon operation and integrations remain untested. |
 | Linking | The Agent defaults to LLD. `--go-linker system` selects the sysroot linker for the final Go link. `--fast-link` drops Go DWARF data and limits debugging. |
-| Observability | Export is buffered until command completion. BES covers a subset of Bazel events. Profiles show elapsed spans without CPU stack sampling, heap allocation or per-action I/O accounting. |
+| Observability | JSON Lines logs stream during execution. Action spans record subprocess CPU time, peak RSS and block I/O. OTLP and BES export at command completion. BES covers selected events. Stack sampling and heap profiling are missing. |
 | Reproducibility | Identical self-build outputs were verified on one Linux x86-64 setup. Native library bytes have differed across environments. Other revisions and hosts need independent validation. |
 
 ### Isolation and trust
 
-**Use trusted sources and a private cache.** Standalone Linux builds use user, PID and mount namespaces, read-only source and toolchain mounts, and a network namespace in offline mode. Isolation applies to the whole build. Each action gets a working directory, but Forge does not enforce declared inputs or network access per action.
-
-Development builds and macOS builds use the host filesystem. On macOS, `--offline` disables Forge downloads and uses offline Cargo metadata. Build scripts can still access the network. Seatbelt isolation is pending.
+**Use trusted sources, helpers and a private cache.** Standalone Linux builds isolate the bootstrap filesystem. Standalone Linux Rust actions and tests also run in separate filesystem and network namespaces by default. Use `--sandbox` to opt in on development builds, the Agent profile or macOS. The macOS Seatbelt implementation still needs native validation. See [local isolation](docs/execution.md#local-isolation) for the exposed paths and restrictions.
 
 ## What is unsupported
 
-- **General Bazel compatibility** including arbitrary workspaces and rulesets, full extension replay, arbitrary repository commands, Bazel lockfile updates, configuration transitions, aspects, execution groups and visibility enforcement.
-- **General-purpose Bazel commands** including `query`, `cquery`, `aquery`, `run`, full `.bazelrc` handling and a general `bazel test` replacement.
-- **Distributed builds** including remote execution, shared remote caches and the Remote Asset API. Local cache eviction is manual.
+- **General Bazel compatibility** including arbitrary workspaces and rulesets, full extension replay, Bazel lockfile updates, arbitrary transitions, aspects, execution groups and visibility enforcement.
+- **Complete Bazel command semantics** including query set algebra, full configuration graphs, test suites and sharding, and `.bazelrc` processing.
+- **Distributed build features** including ByteStream, Remote Asset API and general language execution on remote workers. Local cache eviction is manual.
 - **Other targets** including Windows, cross-compilation through Forge, Android, iOS, Swift, Objective-C, Kotlin and JavaScript/TypeScript rulesets.
 - **Release workflows** including the complete Bazel test suite, Datadog release packaging and service installation.
 
 ## Build Forge
 
-Place the **standalone executable for your platform** in an empty writable directory, name it `forge` and give it execute permission. The first run needs network access. Linux must allow unprivileged user, PID and mount namespaces. Offline Linux runs also require network namespaces. On macOS the archive test requires Python 3. A self-build produces a single native executable, even when started from Universal 2.
+Place the **standalone executable for your platform** in an empty writable directory, name it `forge` and give it execute permission. The first run needs network access. Default Linux self-builds require unprivileged user, PID, mount and network namespaces, including nested namespaces for individual actions. A self-build produces a single native executable, even when started from Universal 2.
 
 ```bash
 ./forge build //:forge -j4
@@ -145,6 +146,14 @@ result=$(./forge build //cmd/agent:agent --src ../datadog-agent \
     --build_event_json_file events.jsonl
 ```
 
+Use a [Bazel credential helper](docs/credentials.md) for private downloads or services. Repeat the flag for multiple hosts. The example assumes a trusted executable in the project.
+
+```bash
+./forge build //:output --src /path/to/project \
+    --remote_cache=https://cache.example.org/team \
+    --credential_helper='cache.example.org=%workspace%/tools/get-credentials'
+```
+
 See [module resolution and toolchain selection](docs/modules.md) for registry caches, overrides and native rules. See [telemetry](docs/telemetry.md) for OTLP/HTTP, BES, trace context and output formats.
 
 ## Develop and test
@@ -163,6 +172,11 @@ python3 tests/rules-rs-workspace.py
 ./tests/rust-host.sh
 python3 tests/bzlmod.py
 python3 tests/extensions.py
+python3 tests/repository.py
+python3 tests/providers.py
+python3 tests/commands.py
+python3 tests/sandbox.py
+python3 tests/credentials.py
 python3 tests/agent-resolution.py
 python3 tests/telemetry.py
 ./tests/master.sh
@@ -174,14 +188,13 @@ For small Java edits use `./forge build //src:bazel --worker`. The JVM starts on
 
 ## Next verification and development priorities
 
-1. Rebuild and smoke-test Bazel and Datadog Agent with hermetic-llvm. Run native self-builds in CI on Linux ARM64 and both macOS architectures.
-2. Reduce Linux sysroot dependencies and enforce per-action filesystem and network policies on Linux and macOS.
-3. Expand general Starlark, Bzlmod and toolchain support so more projects can build without custom adapters.
-4. Extend query and test support, remote caching and execution, and streaming telemetry. Repeat performance comparisons on the verified toolchains.
+1. Reduce the remaining Linux sysroot dependencies and narrow the paths visible to isolated actions.
+2. Expand extension replay, configured targets, provider and toolchain semantics. Replace more project-specific actions with upstream Starlark implementations.
+3. Extend queries, test execution, remote artifact transfer and execution beyond genrules. Stream BES and OTLP during the build.
 
 ## Results and design
 
-**The published benchmarks predate the current Rust and LLVM toolchain changes.** They do not establish current performance against Bazel or Zabel.
+A [three-way query benchmark](docs/zabel.md#dependency-query) checks identical output labels on a projection of the Agent dependency graph. It measures fresh-process graph queries. The full compilation benchmarks predate the current Rust and LLVM changes.
 
 In the earlier measurements for [Datadog Agent on four CPUs](docs/standalone-benchmarks.md), preparation plus the first full build took 9 min 36 s with standalone Forge and 18 min 29 s with Bazel 9.4.0, summing measured phases. Bazel's compilation ran after a clean retry due to disk limits. Peak process PSS was 9.85 and 11.61 GiB respectively. The median time after a small version edit was similar at 13.94 and 14.26 s.
 

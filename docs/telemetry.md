@@ -24,7 +24,9 @@ The root span has a unique `forge.invocation_id` and an allowlist of `forge.flag
 
 Logs include invocation, phase, module, toolchain, analysis, scheduler, executor, cache, stdout and stderr categories. Each tool stream is copied to the terminal on stderr, with up to 256 KiB captured per stream per action. Treat reports as potentially sensitive. Build output and diagnostics can contain paths, arguments, URLs or secrets. Use separate output paths outside the source tree. No collector is contacted unless an endpoint is configured.
 
-The profiler shows elapsed spans on logical action lanes. It does not sample CPU stacks or measure heap allocation. A cache hit emits a short action span with `forge.cache.hit=true`. The timeline and invocation flags are independent of action content keys. Telemetry is buffered in memory until the command ends. Abrupt termination can lose events.
+The profiler shows elapsed spans on logical action lanes. It does not sample CPU stacks or measure heap allocation. A cache hit emits a short action span with `forge.cache.hit=true`. The timeline and invocation flags are independent of action content keys. Forge writes `--log-json` as events arrive. Trace, timeline, OTLP and build event exports are buffered until the command ends. Abrupt termination can lose buffered events.
+
+For executed subprocesses, Forge reads `wait4` counters into the action span. These include user and system CPU time in microseconds, peak RSS in bytes, input and output blocks, minor and major faults and voluntary and involuntary context switches. Peak RSS is a per-process statistic. Summing action peaks cannot recover concurrent build memory use. Block counts depend on the kernel and filesystem cache.
 
 ## Collectors
 
@@ -34,11 +36,13 @@ The profiler shows elapsed spans on logical action lanes. It does not sample CPU
     --bes_backend grpc://127.0.0.1:8980 --bes_project_id demo
 ```
 
-The HTTP exporter posts OTLP JSON to `/v1/traces` and `/v1/logs` under the supplied base URL. Each request uses curl with a 20-second timeout. The [BES client](../host/src/telemetry/bes.rs) sends the build tool stream through `google.devtools.build.v1.PublishBuildEvent/PublishBuildToolEventStream`. It supports plaintext gRPC and `grpcs://` with native certificate roots. It checks every acknowledgement against the stream ID and sequence number, including the final component stream marker. The gRPC exchange has a 60-second timeout.
+The HTTP exporter posts OTLP JSON to `/v1/traces` and `/v1/logs` under the supplied base URL. Forge sends each request in process using ureq with a 20-second timeout. The [BES client](../host/src/telemetry/bes.rs) sends the build tool stream through `google.devtools.build.v1.PublishBuildEvent/PublishBuildToolEventStream`. It supports plaintext gRPC and `grpcs://` with native certificate roots. It checks every acknowledgement against the stream ID and sequence number, including the final component stream marker. The gRPC exchange has a 60-second timeout.
 
 Build events include start, metadata, action completion and finish. The keys `OTEL_TRACE_ID` and `OTEL_SPAN_ID` identify the invocation. For an action, read `id.actionCompleted.primaryOutput` as a Forge action ID and look up `forge.action.ID.span_id` in the metadata map. The trace contains the same ID in `forge.action.id`. The action label is in `forge.action.label`.
 
-This is a subset of BEP and BES. Publication happens after the build. There is no separate lifecycle RPC, incremental streaming during execution, authentication configuration, retry queue, artifact uploader or full Bazel UI event set. Server compatibility depends on those requirements. A failed exporter makes an otherwise successful command return an error. Cached outputs remain available. Exporters run sequentially, so a failed sink can prevent later publication. A build failure remains the primary error.
+Use [credential helpers](credentials.md) to add gRPC metadata to BES. OTLP export does not use this flag. The root span records whether a helper was configured.
+
+This is a subset of BEP and BES. Publication happens after the build. There is no separate lifecycle RPC, incremental streaming during execution, retry queue, artifact uploader or full Bazel UI event set. Server compatibility depends on those requirements. A failed exporter makes an otherwise successful command return an error. Cached outputs remain available. Exporters run sequentially, so a failed sink can prevent later publication. A build failure remains the primary error.
 
 ## Verification
 

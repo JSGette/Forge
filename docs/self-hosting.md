@@ -4,7 +4,7 @@ Forge runs the Starlark loader, analysis, scheduler, cache and telemetry in one 
 
 ## Rebuild from a single executable
 
-Use a native `forge` executable in an empty writable directory that permits execution. The initial bootstrap needs HTTPS and DNS. On Linux the kernel must allow unprivileged user, mount and PID namespaces. Offline mode on Linux also creates a network namespace. The binary includes public TLS roots. If the network uses a private certificate authority, set `SSL_CERT_FILE` to a PEM trust bundle.
+Use a native `forge` executable in an empty writable directory that permits execution. The initial bootstrap needs HTTPS and DNS. On Linux the default [action sandbox](execution.md#local-isolation) needs nested user, mount, PID and network namespaces. Offline mode also isolates the outer network. [Credential helpers](credentials.md) run outside these namespaces. The binary includes public TLS roots. If the network uses a private certificate authority, set `SSL_CERT_FILE` to a PEM trust bundle.
 
 ```bash
 out=$(./forge build //:forge -j4 --dump graph.json --trace trace.json)
@@ -14,7 +14,7 @@ out=$(./forge build //:forge -j4 --dump graph.json --trace trace.json)
 
 The [source packaging action](../host/build.rs) embeds the build inputs declared in [BUILD.bazel](../BUILD.bazel), including the module file, Rust sources, dependency lock, upstream Starlark and test fixture. It embeds no precompiled dependency artifacts. Omitting `--src` rebuilds the exact source snapshot shipped in the executable. Use `--src /absolute/path/to/checkout` to build edited sources. Without a label or explicit source path the default is the Datadog Agent on Linux x86-64 and `//:forge` elsewhere.
 
-1. Forge evaluates its [bootstrap module](../host/src/bzlmod/linux/MODULE.bazel) and provisions [hermetic-llvm](modules.md#hermetic-llvm) for the running OS and CPU. The same Clang, LLD and LLVM archive tool selection applies to build scripts and native linking. Linux uses a private, read-only Debian sysroot. On macOS, Forge extracts the pinned Apple SDK with the matching hermetic-llvm extractor.
+1. Forge evaluates its [bootstrap module](../host/src/bzlmod/linux/MODULE.bazel) and provisions [hermetic-llvm](modules.md#hermetic-llvm) for the running OS and CPU. The same Clang, LLD and LLVM archive tool selection applies to build scripts and native linking. Linux uses a private, read-only sysroot with [nine pinned packages](modules.md#standalone-linux-toolchain). On macOS, Forge extracts the pinned Apple SDK with the matching hermetic-llvm extractor.
 2. The [rules_rs selector](../host/src/rules_rs/mod.rs) reads the project's `rust.toolchain`, `use_repo` and `register_toolchains` declarations. The [installer](../host/src/bzlmod/linux/rust.rs) fetches rustc, Cargo and rust-std from static.rust-lang.org using the release dates and SHA-256 values in the matching lockfile below. Each distribution has its own directory. The lock lists thirteen Rust versions. Self-hosting uses 1.100.1, and a separate test workspace also ran with 1.92.0. Installation uses Rust archive readers and atomic publication.
 3. For crates.io lockfiles Forge downloads the archives listed in `Cargo.lock`, including platform-specific packages, checks their hashes and publishes a Cargo directory source. The bundled Cargo runs `metadata --locked --offline` against that source. This step does not contact the sparse index. Git sources, alternate registries and explicit Cargo configuration use Cargo's own resolver and may require extra credentials or tools.
 4. Forge schedules the reachable crates, build scripts and source packaging action, then links the next native driver. It records the toolchain, package pins and source identity in `graph.json`. The output is a directory under `.forge/cache`. Retain that directory and `.forge/tools` to rebuild without networking.
@@ -34,7 +34,7 @@ The [platform module](../host/src/platform.rs) supplies the host constraints, BU
 
 Linux produces static executables. The macOS build targets version 13 and links against `libSystem`. Running the pinned compiler and SDK extractor requires macOS 14 or later. Run the matching slice on a Universal 2 installation. A self-build outputs only the active architecture. Apple Developer ID signing and notarization are separate release steps. macOS may require approval for a downloaded binary.
 
-On macOS, the compiler wrappers use the system shell. Build actions have a controlled PATH but retain normal user access to the filesystem and network. `--offline` disables bootstrap downloads and uses offline Cargo metadata. It cannot block network calls made by arbitrary build scripts. Python 3 is required for the archive test. The macOS ports have been cross-linked on Linux and still need native validation. See the [verification matrix](../README.md#native-platforms).
+On macOS, the compiler wrappers use the system shell. By default, build actions have a controlled PATH but retain normal user access to the filesystem and network. Select `--sandbox` to request the experimental Seatbelt profile. `--offline` disables bootstrap downloads and uses offline Cargo metadata. It cannot block network calls made by arbitrary build scripts. The macOS ports have been cross-linked on Linux and still need native validation. See the [verification matrix](../README.md#native-platforms).
 
 ## Bootstrap from a development checkout
 
@@ -56,7 +56,7 @@ From a trusted checkout on the target machine, run the following commands.
 | `//:forge` | `rust_binary` | Native self-hosting driver named `forge`. Linux x86-64 also supports Agent builds. |
 | `//:forge-dev` | `rust_binary` | Development driver. `./build-host.sh` installs it atomically as `forge-host` beside the launcher. |
 | `//:forge-standalone` | `alias` | Compatibility label for `//:forge`. `./build-standalone.sh` checks ELF program headers or Mach-O library dependencies and installs `dist/forge`. |
-| `//:forge-tests` | `rust_test` | Inherits the development binary’s crate, sources and dependencies. Run it with `./forge test //:forge-tests` or `./tests/host.sh`. The archive integration test uses Python and the checkout. |
+| `//:forge-tests` | `rust_test` | Inherits the development binary’s crate, sources and dependencies. Run it with `./forge test //:forge-tests` or `./tests/host.sh`. The archive test builds its ZIP fixture in Rust. |
 
 The launcher prints the directory containing the requested output. The wrappers use `.self/cache` by default. Set `FORGE_SELF_CACHE` and `FORGE_JOBS` to change their cache and concurrency. Use the development driver for the Bazel bootstrap and general local development.
 
@@ -106,7 +106,7 @@ Development builds provision the same LLVM distribution. The initial Cargo seed 
 
 ## Verification
 
-- `python3 tests/standalone-self.py dist/forge EMPTY_WORK` runs the standalone driver inside an empty Bubblewrap filesystem on Linux. On macOS it runs in an empty working directory with a cleared PATH for builds and a Python interpreter for the archive test. The test needs network access for the first build. It checks hashes, rejects a bad archive and an unknown compiler version, checks telemetry, removes the root artifact from the cache, recompiles with the generated executable offline and compares the two generations. It also executes the Forge tests and a separate Rust project. Bubblewrap is only a test dependency.
+- `python3 tests/standalone-self.py dist/forge EMPTY_WORK` runs the standalone driver inside an empty Bubblewrap filesystem on Linux. On macOS it runs in an empty working directory with a cleared PATH. Python runs the outer verification harness only. The test needs network access for the first build. It checks hashes, rejects a bad archive and an unknown compiler version, checks telemetry, removes the root artifact from the cache, recompiles with the generated executable offline and compares the two generations. It also executes the Forge tests and a separate Rust project. Bubblewrap is only a test dependency.
 
 - `./tests/self-host.sh` starts with an empty action cache and an offline Cargo wrapper that only accepts metadata queries. It builds Forge, moves the root output aside and uses the new executable to build Forge again. It checks that only the root rebuilt, compares binary bytes and verifies the next invocation is a cache hit.
 - `python3 tests/hermetic-llvm.py` runs an offline Rust build script that compiles C, archives the object with LLVM, links C++ with LLD and runs the result.
