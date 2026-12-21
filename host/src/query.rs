@@ -206,5 +206,8 @@ impl Query {
 }
 
 pub fn pattern(target: &str) -> bool {
-    target.ends_with("/...") || target.ends_with(":all") || target.ends_with(":*")
+    target.ends_with("/...")
+        || target.ends_with(":all")
+        || target.ends_with(":*")
+        || target.ends_with(":all-targets")
 }

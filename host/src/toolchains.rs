@@ -17,7 +17,11 @@ fn get(l: &mut Loader, label: &str) -> Result<Rule> {
         .with_context(|| format!("no declaration for {label}"))
 }
 pub(crate) fn expand(l: &mut Loader, pattern: &str, kind: &str) -> Result<Vec<Rule>> {
-    if let Some(prefix) = pattern.strip_suffix("/...") {
+    let recursive = pattern
+        .rsplit_once(':')
+        .filter(|(_, suffix)| matches!(*suffix, "all" | "*" | "all-targets"))
+        .map_or(pattern, |(root, _)| root);
+    if let Some(prefix) = recursive.strip_suffix("/...") {
         let suffix = if prefix.ends_with('/') {
             "/:all"
         } else {
@@ -31,10 +35,25 @@ pub(crate) fn expand(l: &mut Loader, pattern: &str, kind: &str) -> Result<Vec<Ru
         );
         let mut found = BTreeSet::new();
         let base = l.path(root);
-        for entry in walkdir::WalkDir::new(&base)
-            .into_iter()
-            .filter_entry(|e| !e.file_name().to_string_lossy().starts_with('.'))
-        {
+        let workspace = bzlmod::external_path(root)
+            .map(|(repo, _)| l.path(&format!("_forge_external/{repo}/")))
+            .unwrap_or_else(|| l.path(""));
+        let ignore = workspace.join(".bazelignore");
+        l.watches.insert(ignore.display().to_string());
+        let ignored: Vec<_> = if ignore.try_exists()? {
+            fs::read_to_string(ignore)?
+                .lines()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.starts_with('#'))
+                .map(|s| workspace.join(s))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        for entry in walkdir::WalkDir::new(&base).into_iter().filter_entry(|e| {
+            (e.depth() == 0 || !e.file_name().to_string_lossy().starts_with('.'))
+                && !ignored.iter().any(|dir| e.path().starts_with(dir))
+        }) {
             let entry = entry?;
             if entry.file_type().is_dir() {
                 l.watches.insert(entry.path().display().to_string());
@@ -56,7 +75,7 @@ pub(crate) fn expand(l: &mut Loader, pattern: &str, kind: &str) -> Result<Vec<Ru
         return Ok(rules);
     }
     let k = key(l, "", pattern)?;
-    if !matches!(loader::name(&k), "all" | "*") {
+    if !matches!(loader::name(&k), "all" | "*" | "all-targets") {
         let rule = get(l, &k)?;
         ensure!(rule.kind == kind, "{pattern} is not a {kind}");
         return Ok(vec![rule]);

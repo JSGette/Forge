@@ -111,6 +111,15 @@ pub fn execute() -> Result<()> {
     ctx.setup()?;
     let a = &ctx.a;
     let out = &ctx.out;
+    if a["collect"].is_array() {
+        let destination = PathBuf::from(env::var("OUT")?);
+        for (src, path) in strings(&a["collect"]).iter().zip(strings(&a["outputs"])) {
+            let dest = destination.join(output_relative(&path)?);
+            ensure_parent(&dest)?;
+            fs::copy(src, dest)?;
+        }
+        return Ok(());
+    }
     match s(&a["kind"]) {
         _ if !a["commands"].is_null() && a["package"].is_null() => ctx.custom()?,
         "write_file" => fs::write(out, strings(&a["attrs"]["content"]).join("\n"))?,

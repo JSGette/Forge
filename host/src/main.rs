@@ -19,8 +19,8 @@ mod platform;
 mod program;
 mod query;
 mod remote;
+mod targets;
 mod telemetry;
-mod test_suite;
 mod toolchains;
 fn list(v: &J) -> &[J] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
@@ -178,9 +178,7 @@ impl Config {
         let mut explicit_cache = false;
         let mut sandbox = None;
         let mut raw = env::args().skip(1);
-        let options: Vec<_> = raw.by_ref().take_while(|x| x != "--").collect();
-        let tail: Vec<_> = raw.collect();
-        let mut args = options.into_iter();
+        let mut args = raw.by_ref().take_while(|x| x != "--");
         while let Some(token) = args.next() {
             // Split only option names. A separate value may itself look like --x=y.
             let (arg, mut inline) = match token.split_once('=') {
@@ -361,7 +359,7 @@ impl Config {
                 a if a.starts_with("-j") => cfg.jobs = a[2..].parse()?,
                 "-h" | "--help" => {
                     println!(
-                        "forge query|cquery|aquery EXPR [--output label|label_kind|json]\nforge run LABEL [-- ARGS...]\nforge test LABEL... [--test_tag_filters=LIST] [--test_env=NAME=VALUE] [--runs_per_test=N] [--flaky_test_attempts=N] [-- ARGS...]\nforge build LABEL... [-k] [-c fastbuild|dbg|opt] [--define NAME=VALUE]\nProject adapters: --adapters=bazel,datadog (default) or --adapters=none\nUse --sandbox for per-action filesystem and network isolation.\nRemote services: --remote_cache URL (http, https, grpc, grpcs), --remote_executor URL, --remote_instance_name NAME\nAuthentication: --credential_helper [DOMAIN=]PATH (repeatable), --credential_helper_timeout 10s, --credential_helper_cache_duration 30m"
+                        "forge query|cquery|aquery EXPR [--output label|label_kind|json]\nforge run LABEL [-- ARGS...]\nforge test LABEL... [--test_tag_filters=LIST] [--test_env=NAME=VALUE] [--runs_per_test=N] [--flaky_test_attempts=N] [-- ARGS...]\nforge build LABEL_OR_PATTERN... [-k] [-c fastbuild|dbg|opt] [--define NAME=VALUE]\nProject adapters: --adapters=bazel,datadog (default) or --adapters=none\nUse --sandbox for per-action filesystem and network isolation.\nRemote services: --remote_cache URL (http, https, grpc, grpcs), --remote_executor URL, --remote_instance_name NAME\nAuthentication: --credential_helper [DOMAIN=]PATH (repeatable), --credential_helper_timeout 10s, --credential_helper_cache_duration 30m"
                     );
                     if cfg!(feature = "standalone") {
                         println!(
@@ -381,10 +379,40 @@ impl Config {
                     std::process::exit(0)
                 }
                 a if !a.starts_with('-') && cfg.target.is_empty() => cfg.target = a.into(),
-                a if a.starts_with("//") || a.starts_with('@') => cfg.more_targets.push(a.into()),
+                a if !cfg.target.is_empty()
+                    && (a.starts_with("//")
+                        || a.starts_with('@')
+                        || a.starts_with("-//")
+                        || a.starts_with("-@")) =>
+                {
+                    cfg.more_targets.push(a.into())
+                }
                 _ => bail!("unexpected argument {arg}"),
             }
             ensure!(inline.is_none(), "unexpected value for {arg}");
+        }
+        // A test target before -- means the remainder is program arguments.
+        let mut tail: Vec<_> = raw.collect();
+        if !cfg.run
+            && (!cfg.test || cfg.target.is_empty())
+            && !cfg.inspect
+            && cfg.query.command.is_empty()
+            && cfg.modules.command.is_none()
+            && cfg.plan.is_none()
+        {
+            for arg in tail.drain(..) {
+                let spec = arg.strip_prefix('-').unwrap_or(&arg);
+                ensure!(
+                    spec.starts_with("//") || spec.starts_with('@'),
+                    "expected target after --"
+                );
+                if cfg.target.is_empty() {
+                    ensure!(!arg.starts_with('-'), "first target cannot be negative");
+                    cfg.target = arg;
+                } else {
+                    cfg.more_targets.push(arg);
+                }
+            }
         }
         ensure!(
             cfg.more_targets.is_empty()
@@ -806,7 +834,10 @@ impl Store<'_> {
         let reuse = history.reuse(&mut self.index, tmp, &stage)?;
         let out = reuse.as_ref().unwrap_or(&stage).join("out");
         ensure!(
-            fs::read_dir(&out)?.next().is_some(),
+            fs::read_dir(&out)?.next().is_some()
+                || self.actions[name]["outputs"]
+                    .as_array()
+                    .is_some_and(Vec::is_empty),
             "{name} produced nothing"
         );
         ensure!(
@@ -926,31 +957,27 @@ fn build(mut cfg: Config) -> Result<()> {
         let mut loader = loader::Loader::new(&cfg.src)?;
         loader.resolution = cfg.resolved.clone();
         if cfg.query.tests {
-            let targets = test_suite::expand(&mut loader, &cfg)?;
+            let targets = targets::expand(&mut loader, &cfg)?;
             return cfg.query.show_tests(&mut loader, targets);
         }
         return cfg.query.loaded(&mut loader, &cfg.target);
     }
-    if cfg.test || !cfg.more_targets.is_empty() {
+    if cfg.test || !cfg.more_targets.is_empty() || query::pattern(&cfg.target) {
+        ensure!(
+            !cfg.run && !cfg.inspect && cfg.query.command.is_empty(),
+            "expected an individual target"
+        );
         ensure!(
             !cfg.modules.native_agent || cfg.more_targets.is_empty(),
             "native Agent builds require one root"
         );
-        for t in &mut cfg.more_targets {
-            if t.starts_with("//") && !query::pattern(t) {
-                *t = loader::label("", t);
-            }
-            *t = cfg.resolved.remap("", t)?;
-        }
-        let targets = if cfg.test {
-            let mut l = loader::Loader::new(&cfg.src)?;
-            l.resolution = cfg.resolved.clone();
-            test_suite::expand(&mut l, &cfg)?
-        } else {
-            std::iter::once(cfg.target.clone())
-                .chain(cfg.more_targets.drain(..))
-                .collect()
-        };
+        let mut loader = loader::Loader::new(&cfg.src)?;
+        loader.resolution = cfg.resolved.clone();
+        let targets = targets::expand(&mut loader, &cfg)?;
+        ensure!(
+            !cfg.modules.native_agent || targets.len() == 1,
+            "native Agent builds require one root"
+        );
         ensure!(
             cfg.dump.is_none() || targets.len() == 1,
             "--dump requires an individual target"

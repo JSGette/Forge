@@ -124,7 +124,11 @@ pub fn groups(l: &Loader, go: bool) -> Result<Vec<Group<'_>>> {
         } else {
             r.kind.as_str()
         };
-        let action = if material.is_empty() && matches!(kind, "sh_binary" | "sh_test") {
+        let action = if material.is_empty()
+            && matches!(
+                kind,
+                "sh_binary" | "sh_test" | "filegroup" | "sh_library" | "source"
+            ) {
             true
         } else if go {
             datadog::material(kind)?
@@ -285,6 +289,27 @@ pub fn analyze(
                 a["commands"] = recorded["commands"].take();
             }
             match n.kind.as_str() {
+                "filegroup" | "sh_library" | "source" => {
+                    let files = if n.kind == "source" {
+                        vec![filename(&n.key)]
+                    } else {
+                        strings(&inputs["srcs"])
+                    };
+                    let mut paths = IndexSet::new();
+                    for file in &files {
+                        let rel = file.strip_prefix(BIN).unwrap_or(file);
+                        ensure!(
+                            rel.split('/').all(|c| !matches!(c, "" | "." | "..")),
+                            "invalid file path {file}"
+                        );
+                        ensure!(
+                            paths.insert(format!("{BIN}{rel}")),
+                            "duplicate filegroup path {rel}"
+                        );
+                    }
+                    a["outputs"] = json!(paths);
+                    a["collect"] = json!(files);
+                }
                 "genrule" | "sh_binary" | "sh_test" => {
                     let mut loc = json!({});
                     if let Some(paths) = map.multi.get(&n.key) {

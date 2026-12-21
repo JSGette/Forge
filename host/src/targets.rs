@@ -1,4 +1,4 @@
-//! Expand suites before scheduling so overlapping patterns run each test once.
+//! Expand command-line patterns and test suites in order before scheduling.
 use super::*;
 use loader::{Loader, Rule, label, pkg};
 
@@ -95,24 +95,68 @@ fn resolve(l: &mut Loader, key: &str) -> Result<Rule> {
         .with_context(|| format!("missing test {key}"))
 }
 pub fn expand(l: &mut Loader, cfg: &Config) -> Result<IndexSet<String>> {
-    let mut tests = Tests::default();
-    for target in std::iter::once(&cfg.target).chain(&cfg.more_targets) {
-        if query::pattern(target) {
-            for r in toolchains::expand(l, target, "*")? {
-                if !manual(&r) && matches!(r.kind.as_str(), "sh_test" | "rust_test" | "test_suite")
-                {
-                    tests.add(l, r, &cfg.test_tags, &[])?;
+    let testing = cfg.test || cfg.query.tests;
+    let mut selected = IndexSet::new();
+    for spec in std::iter::once(&cfg.target).chain(&cfg.more_targets) {
+        let (remove, raw) = spec
+            .strip_prefix('-')
+            .map_or((false, spec.as_str()), |s| (true, s));
+        let target = if query::pattern(raw) {
+            raw.to_owned()
+        } else {
+            l.resolution.remap("", &label("", raw))?
+        };
+        let mut matches = Tests::default();
+        if query::pattern(&target) {
+            for rule in toolchains::expand(l, &target, "*")? {
+                if manual(&rule) && !remove {
+                    continue;
+                }
+                match rule.kind.as_str() {
+                    "test_suite" | "sh_test" | "rust_test" => {
+                        matches.add(l, rule, &cfg.test_tags, &[])?;
+                    }
+                    // Metadata declarations have no output action.
+                    "config_setting"
+                    | "config_setting_group"
+                    | "constraint_setting"
+                    | "constraint_value"
+                    | "toolchain_type"
+                    | "toolchain"
+                    | "platform"
+                    | "package_group"
+                    | "environment"
+                    | "source" => {}
+                    _ if !testing => {
+                        matches.selected.insert(rule.key);
+                    }
+                    _ => {}
                 }
             }
+        } else if testing {
+            let rule = resolve(l, &target)?;
+            matches.add(l, rule, &cfg.test_tags, &[])?;
         } else {
-            let rule = resolve(l, target)?;
-            tests.add(l, rule, &cfg.test_tags, &[])?;
+            matches.selected.insert(target);
+        }
+        if remove {
+            selected.retain(|k| !matches.selected.contains(k));
+        } else {
+            selected.extend(matches.selected);
         }
     }
-    ensure!(
-        !tests.selected.is_empty(),
-        "no supported tests matched {}",
-        cfg.target
-    );
-    Ok(tests.selected)
+    if testing {
+        ensure!(
+            !selected.is_empty(),
+            "no supported tests matched {}",
+            cfg.target
+        );
+    } else {
+        ensure!(
+            !selected.is_empty(),
+            "no build targets matched {}",
+            cfg.target
+        );
+    }
+    Ok(selected)
 }
