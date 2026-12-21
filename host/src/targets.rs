@@ -152,6 +152,11 @@ pub fn select(
             }
             match rule.kind.as_str() {
                 _ if rule.kind == "test_suite" || rule.is_test() => {
+                    // An explicit suite build keeps the suite as an aggregate
+                    // root. A negative pattern must remove that root as well.
+                    if remove && !testing && rule.kind == "test_suite" {
+                        matches.selected.insert(rule.key.clone());
+                    }
                     matches.add(l, rule, tags, &[])?;
                 }
                 // Metadata declarations have no output action.

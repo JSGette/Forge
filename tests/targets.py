@@ -54,6 +54,8 @@ sh_test(name="other", srcs=["other.sh"])
     assert len(build("//pkg:*", "-//pkg:group", "//pkg:other")) == 2
     assert len(build("//pkg:all-targets", "-//pkg:all", "//pkg:pair")) == 1
     assert "no build targets" in cli("build", "//pkg:all", "-//pkg/...", ok=False)
+    assert "no build targets" in cli("build", "//:quick", "-//:all", ok=False)
+    assert build("//:quick", "-//...", "//:demo") == build("//:demo")
     assert cli("test", "--", "//...", "-//pkg/...") == ["demo:"]
     assert cli("test", "//...", "-//:quick") == ["other"]
     assert cli("test", "//:demo", "--", "-//pkg:other") == ["demo:-//pkg:other"]
@@ -67,4 +69,15 @@ sh_binary(name="tool", srcs=["tool.sh"])
 genrule(name="uses_tool", tools=[":tool"], outs=["written"], cmd="$(location :tool) > $@")
 """)
     assert (build("//pkg:uses_tool", "--sandbox")[0] / "written").read_text() == "from-tool\n"
+
+    # The first argument must use the same recursive expansion as later ones.
+    external = src / ".external"
+    (external / "pkg").mkdir(parents=True)
+    (external / "pkg/BUILD").write_text('sh_test(name="demo", srcs=["check"])')
+    (external / "pkg/check").write_text("#!/bin/sh\necho external\n")
+    repo = f"--override_repository=ext={external}"
+    assert cli("query", "tests(@ext//...)", repo) == ["//_forge_external/ext/pkg:demo"]
+    assert cli("test", "@ext//...", repo) == ["external"]
+    assert cli("test", "//:demo", "@ext//...", "-@ext//pkg/...", repo) == ["demo:"]
+    assert build("@ext//pkg/...", repo) == build("@ext//pkg:demo", repo)
 print("Target expansion tests passed")

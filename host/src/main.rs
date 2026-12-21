@@ -965,10 +965,14 @@ fn build(mut cfg: Config) -> Result<()> {
         }
         telemetry::info("bzlmod", &cfg.resolved.key);
         telemetry::phase("forge.analysis");
-        if cfg.target.starts_with("//") && !query::pattern(&cfg.target) {
-            cfg.target = loader::label("", &cfg.target);
+        // Expand patterns before remapping individual labels. Remapping
+        // @repo//pkg/... as a label would append a literal ":..." target.
+        if !query::pattern(&cfg.target) {
+            if cfg.target.starts_with("//") {
+                cfg.target = loader::label("", &cfg.target);
+            }
+            cfg.target = cfg.resolved.remap("", &cfg.target)?;
         }
-        cfg.target = cfg.resolved.remap("", &cfg.target)?;
     }
     if cfg.query.command == "query"
         || (cfg.query.command == "cquery" && cfg.resolved.rust.is_none() && !datadog::active(&cfg))
