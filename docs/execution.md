@@ -2,6 +2,12 @@
 
 These examples use the development driver with a prepared tools directory. The standalone driver resolves the Rust or Agent bootstrap profile before loading BUILD files. Its supported workspaces are narrower.
 
+## Project adapters
+
+The development driver enables the [Bazel source adapter](../host/src/adapters/bazel) and [Datadog Agent adapter](../host/src/adapters/datadog) by default. Choose an allowlist with `--adapters=bazel`, `--adapters=datadog` or `--adapters=bazel,datadog`. Use `--adapters=none` for standard BUILD targets, local Starlark rules and the separate rules_rs language integration. This runtime switch does not remove code from the executable. Changing it invalidates analysis snapshots.
+
+The Bazel adapter supplies the prepared repository layout, Java, native compilation and incremental packaging used to build Bazel itself. The Datadog adapter recognizes `go.work` together with `deps/go.MODULE.bazel`. A separate Go workspace can use the prepared Go tools with `--prepared-go` or an existing `go-tools/builder`. A lone `go.work` no longer requires Go tools. Standalone bootstrap is still limited to its supported Rust and Agent workspaces.
+
 ## Inspect without building
 
 ```bash

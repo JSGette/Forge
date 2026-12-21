@@ -11,10 +11,6 @@ use std::{
 };
 mod bzlmod;
 mod credentials;
-mod go;
-mod go_cache;
-mod go_exec;
-mod go_link;
 mod isolate;
 mod loader;
 #[cfg(target_os = "linux")]
@@ -55,11 +51,13 @@ fn uuid() -> Result<String> {
 fn sha(b: impl AsRef<[u8]>) -> String {
     format!("{:x}", Sha256::digest(b))
 }
+mod adapters;
+mod watches;
+use adapters::{Adapters, bazel, datadog};
+use bazel::{archives, history, java};
+use datadog::{go, go_cache, go_exec, go_link};
 mod analysis;
-mod archives;
 mod execute;
-mod history;
-mod java;
 mod rules_rs;
 mod scheduler;
 mod state;
@@ -85,6 +83,7 @@ fn run(cmd: &mut Command) -> Result<()> {
 }
 #[derive(Default)]
 struct Config {
+    adapters: Adapters,
     telemetry: telemetry::Options,
     credentials: credentials::Options,
     modules: bzlmod::Options,
@@ -225,6 +224,7 @@ impl Config {
                     .extend(value()?.split(',').map(str::to_owned)),
                 "--platforms" => cfg.modules.target = Some(value()?),
                 "--ignore_dev_dependency" => cfg.modules.nodev = true,
+                "--adapters" => cfg.adapters = Adapters::parse(&value()?)?,
                 "--prepared-go" => cfg.modules.prepared_go = true,
                 "--offline" => cfg.modules.offline = true,
                 "--lockfile_mode" => {
@@ -279,7 +279,7 @@ impl Config {
                 a if a.starts_with("-j") => cfg.jobs = a[2..].parse()?,
                 "-h" | "--help" => {
                     println!(
-                        "forge query|cquery|aquery EXPR [--output label|label_kind|json]\nforge run|test LABEL [-- ARGS...]\nUse --sandbox for per-action filesystem and network isolation.\nRemote services: --remote_cache URL (http, https, grpc, grpcs), --remote_executor URL, --remote_instance_name NAME\nAuthentication: --credential_helper [DOMAIN=]PATH (repeatable), --credential_helper_timeout 10s, --credential_helper_cache_duration 30m"
+                        "forge query|cquery|aquery EXPR [--output label|label_kind|json]\nforge run|test LABEL [-- ARGS...]\nProject adapters: --adapters=bazel,datadog (default) or --adapters=none\nUse --sandbox for per-action filesystem and network isolation.\nRemote services: --remote_cache URL (http, https, grpc, grpcs), --remote_executor URL, --remote_instance_name NAME\nAuthentication: --credential_helper [DOMAIN=]PATH (repeatable), --credential_helper_timeout 10s, --credential_helper_cache_duration 30m"
                     );
                     if cfg!(feature = "standalone") {
                         println!(
@@ -361,19 +361,34 @@ impl Config {
             "the remote worker owns its sandbox policy"
         );
         ensure!(cfg.jobs > 0, "jobs must be positive");
+        ensure!(
+            cfg.adapters.datadog
+                || (!cfg.modules.prepared_go
+                    && !cfg.fast_link
+                    && cfg.go_linker == go_link::Linker::Auto),
+            "Go options require the datadog adapter"
+        );
+        ensure!(
+            cfg.adapters.bazel || (!cfg.worker && !cfg.stop),
+            "Java worker requires the bazel adapter"
+        );
         let default_target = cfg.target.is_empty();
         if default_target {
             cfg.target = if cfg!(feature = "standalone") {
-                if !platform::AGENT || (explicit_src && !cfg.src.join("go.work").is_file()) {
+                if !cfg.adapters.datadog
+                    || !platform::AGENT
+                    || (explicit_src && !datadog::workspace(&cfg.src))
+                {
                     "//:forge"
                 } else {
-                    "//cmd/agent:agent"
+                    datadog::TARGET
                 }
                 .into()
             } else if cfg.plan.is_some() {
                 "bazel"
             } else {
-                "//src:bazel"
+                ensure!(cfg.adapters.bazel, "specify a BUILD target");
+                bazel::TARGET
             }
             .into()
         }
@@ -388,8 +403,7 @@ impl Config {
             if cfg!(target_os = "linux")
                 && sandbox.is_none()
                 && cfg.remote_executor.is_none()
-                && cfg.target != "//cmd/agent:agent"
-                && (cfg.src.as_os_str().is_empty() || !cfg.src.join("go.work").is_file())
+                && !datadog::bootstrap(&cfg)
             {
                 cfg.sandbox = true;
             }
@@ -417,11 +431,11 @@ impl Config {
                 cfg.modules.native_agent = cfg.plan.is_none()
                     && matches!(cfg.modules.command.as_deref(), None | Some("resolve"))
                     && !cfg.modules.prepared_go
-                    && cfg.src.join("deps/go.MODULE.bazel").is_file()
-                    && cfg.src.join("go.work").is_file();
+                    && cfg.adapters.datadog
+                    && datadog::workspace(&cfg.src);
                 if cfg.modules.native_agent {
                     if cfg.modules.command.as_deref() == Some("resolve") && default_target {
-                        cfg.target = "//cmd/agent:agent".into();
+                        cfg.target = datadog::TARGET.into();
                     }
                     fs::create_dir_all(&cfg.tools)?;
                     if cfg.modules.lock.is_empty() {
@@ -513,22 +527,8 @@ impl Store<'_> {
                     .map(|p| cfg.resolved.path(&cfg.src, p)),
             );
             paths.extend(strings(&a["tools"]).iter().map(|p| cfg.tools.join(p)));
-            // rules_go passes only pkg.x to -arc. Keep implementation
-            // archives in the link key and whole outputs for generated inputs.
             if a["adapter"] == "go" && a["kind"] == "go_library" {
-                record = format!("{} {name}", self.system);
-                for (id, digest) in &deps {
-                    let generated = ["srcs", "embedsrcs", "embed"]
-                        .iter()
-                        .any(|field| list(&a["generated"][*field]).iter().any(|v| s(v) == id));
-                    if a["deps"][id]["kind"] == "go_library" && !generated {
-                        record += &format!(" {id}=export");
-                        paths.push(self.results[id].join("pkg.x"));
-                    } else {
-                        record += &format!(" {id}={digest}");
-                    }
-                }
-                record += " |";
+                record = self.go_inputs(name, &deps, &mut paths);
             }
             if a["kind"] == "rust_shared_library" {
                 paths.extend([
@@ -536,7 +536,7 @@ impl Store<'_> {
                     cfg.root.join("ffi/Cargo.lock"),
                 ])
             }
-            if a["kind"] == "package_zip" {
+            if cfg.adapters.bazel && a["kind"] == "package_zip" {
                 package = Package::profile(a, &self.actions);
                 if let Some(p) = &package {
                     paths.push(cfg.src.join(&p.source))
@@ -809,38 +809,28 @@ fn build(mut cfg: Config) -> Result<()> {
     bzlmod::bootstrap::enter(&mut cfg)?;
     ensure!(
         (!cfg.fast_link && cfg.go_linker == go_link::Linker::Auto)
-            || (!cfg.inspect
-                && !cfg.stop
-                && cfg.plan.is_none()
-                && cfg.src.join("go.work").is_file()),
+            || (!cfg.inspect && !cfg.stop && cfg.plan.is_none() && datadog::active(&cfg)),
         "--fast-link and --go-linker require a Go BUILD target"
     );
     if cfg.plan.is_none() && !cfg.stop {
         telemetry::phase("forge.bzlmod");
         cfg.resolved = bzlmod::resolve(&cfg)?;
         #[cfg(not(feature = "standalone"))]
-        if cfg.resolved.rust.is_some()
-            || cfg.modules.native_agent
+        if cfg.modules.native_agent {
+            // Pin the compiler in the cache key before the adapter installs it.
+            cfg.bootstrap["llvm"] = bzlmod::llvm::development_info()?;
+        } else if cfg.resolved.rust.is_some()
             || (cfg.resolved.prepared && !cfg.inspect && cfg.modules.command.is_none())
         {
             bzlmod::llvm::development(&mut cfg)?;
         }
-        if cfg.llvm.is_some() {
+        if !cfg.bootstrap["llvm"].is_null() {
             cfg.resolved.data["bootstrap"] = cfg.bootstrap.clone();
             cfg.resolved.key = sha(serde_json::to_vec(&(&cfg.resolved.key, &cfg.bootstrap))?);
             cfg.resolved.data["digest"] = json!(cfg.resolved.key);
         }
         if cfg.modules.native_agent && cfg.modules.command.as_deref() == Some("resolve") {
-            telemetry::phase("forge.toolchains");
-            let _guard = bzlmod::agent::prepare(&mut cfg)?;
-            let kit = cfg.tools.join("go-tools");
-            let mut l = loader::Loader::new(&cfg.src)?;
-            l.external_dir = Some(kit.join("external"));
-            l.resolution = cfg.resolved.clone();
-            bzlmod::agent::discover(&cfg, &kit, &mut l)?;
-            cfg.resolved.data["go_repositories"] = bzlmod::agent::selected(&l, &kit)?;
-            println!("{}", serde_json::to_string_pretty(&cfg.resolved.data)?);
-            return Ok(());
+            return datadog::resolve(&mut cfg);
         }
         if let Some(sub) = &cfg.modules.command {
             let data = &cfg.resolved.data;
@@ -866,9 +856,7 @@ fn build(mut cfg: Config) -> Result<()> {
         cfg.target = cfg.resolved.remap("", &cfg.target)?;
     }
     if cfg.query.command == "query"
-        || (cfg.query.command == "cquery"
-            && cfg.resolved.rust.is_none()
-            && !cfg.src.join("go.work").is_file())
+        || (cfg.query.command == "cquery" && cfg.resolved.rust.is_none() && !datadog::active(&cfg))
     {
         let mut loader = loader::Loader::new(&cfg.src)?;
         loader.resolution = cfg.resolved.clone();
@@ -934,7 +922,7 @@ fn build_target(cfg: &mut Config) -> Result<()> {
     } else {
         None
     };
-    let go = if cfg.plan.is_none() && cfg.src.join("go.work").is_file() {
+    let go = if datadog::active(cfg) {
         cfg.go_linker = if cfg.llvm.is_some() && cfg.go_linker != go_link::Linker::System {
             go_link::Linker::Lld
         } else {

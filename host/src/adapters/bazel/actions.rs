@@ -1,0 +1,280 @@
+use super::*;
+use analysis::BIN;
+use execute::{Action, files, one};
+impl Action {
+    pub(crate) fn package(&self) -> Result<()> {
+        let opts = &self.a["package"];
+        let now = Instant::now();
+        if opts["previous"].is_string() {
+            match archives::patch_package(&self.out, &self.a) {
+                Ok(blocks) => {
+                    fs::write(self.work.join("blocks"), serde_json::to_vec(&blocks)?)?;
+                    eprintln!("package delta: {:.3}s", now.elapsed().as_secs_f64());
+                    return Ok(());
+                }
+                Err(e) => {
+                    eprintln!("package fallback: {e:#}");
+                    let _ = fs::remove_file(&self.out);
+                }
+            }
+        }
+        self.custom()?;
+        eprintln!("package upstream: {:.3}s", now.elapsed().as_secs_f64());
+        let start = Instant::now();
+        match archives::seed(&self.out) {
+            Ok(blocks) => {
+                fs::write(self.work.join("blocks"), serde_json::to_vec(&blocks)?)?;
+                eprintln!("package index: {:.3}s", start.elapsed().as_secs_f64())
+            }
+            Err(e) => eprintln!("package indexing skipped: {e:#}"),
+        }
+        Ok(())
+    }
+    pub(crate) fn rust(&self, shared: bool) -> Result<()> {
+        let a = &self.a;
+        let mut libs = IndexMap::<String, PathBuf>::new();
+        let mut flags = vec![
+            "--edition=2024".into(),
+            "-O".into(),
+            "-L".into(),
+            self.work.display().to_string(),
+        ];
+        if shared {
+            let protos: Vec<_> = strings(&a["sources"])
+                .into_iter()
+                .filter(|x| x.ends_with(".proto"))
+                .collect();
+            let [proto] = protos.as_slice() else {
+                bail!("expected one proto source")
+            };
+            let dir = self.work.join("proto");
+            fs::create_dir(&dir)?;
+            let ffi = env::current_exe()?.with_file_name("ffi");
+            fs::copy(ffi.join("Cargo.lock"), dir.join("Cargo.lock"))?;
+            fs::write(
+                dir.join("Cargo.toml"),
+                fs::read_to_string(ffi.join("Cargo.toml"))?.replace("[\"cdylib\"]", "[\"rlib\"]"),
+            )?;
+            fs::copy(proto, dir.join(basename(proto)))?;
+            fs::write(
+                dir.join("lib.rs"),
+                r#"include!(concat!(env!("OUT_DIR"), "/protobuf_generated/generated.rs"));"#,
+            )?;
+            fs::write(
+                dir.join("build.rs"),
+                format!(
+                    r#"fn main(){{protobuf_codegen::CodeGen::new().include(".").input({:?}).input("google/protobuf/descriptor.proto").include(std::env::var("PROTO_INCLUDE").unwrap()).generate_and_compile().unwrap();}}"#,
+                    basename(proto)
+                ),
+            )?;
+            run(Command::new("cargo")
+                .args([
+                    "--config",
+                    "source.crates-io.replace-with=\"vendor\"",
+                    "--config",
+                ])
+                .arg(format!(
+                    "source.vendor.directory=\"{}/vendor\"",
+                    self.t.display()
+                ))
+                .args(["build", "--release", "--frozen", "--quiet"])
+                .current_dir(&dir)
+                .env("PROTO_INCLUDE", self.t.join("proto/include")))?;
+            let release = dir.join("target/release");
+            libs.insert(
+                s(&a["proto_crate"]).to_owned(),
+                release.join("librust_ffi.rlib"),
+            );
+            let mut dirs = BTreeSet::new();
+            for file in files(&release, ".rlib")?
+                .into_iter()
+                .chain(files(&release, ".so")?)
+            {
+                if basename(&file).starts_with("libprotobuf-") && file.ends_with(".rlib") {
+                    flags.extend(["--extern".into(), format!("protobuf={file}")])
+                }
+                dirs.insert(Path::new(&file).parent().unwrap().display().to_string());
+            }
+            for d in dirs {
+                flags.extend(["-L".into(), d])
+            }
+        }
+        let mut used = HashSet::new();
+        for entry in list(&a["rust"]) {
+            let name = s(&entry["name"]);
+            let mut cmd = Command::new("rustc");
+            cmd.args(&flags)
+                .args(["--crate-name", name, "--crate-type=rlib"]);
+            for dep in strings(&entry["deps"]) {
+                cmd.arg(format!(
+                    "--extern={dep}={}",
+                    libs.get(&dep).with_context(|| dep.clone())?.display()
+                ));
+                used.insert(dep);
+            }
+            let dest = self.work.join(format!("lib{name}.rlib"));
+            run(cmd.arg(s(&entry["src"])).arg("-o").arg(&dest))?;
+            libs.insert(name.into(), dest);
+        }
+        if shared {
+            run(Command::new("rustc")
+                .args(&flags)
+                .args(["--crate-type=cdylib", one(&a["inputs"]["srcs"])?, "-o"])
+                .arg(&self.out))
+        } else {
+            let mut roots = libs
+                .keys()
+                .filter(|k| !used.contains(*k))
+                .collect::<Vec<_>>();
+            roots.sort();
+            let wrapper = self.work.join("link.rs");
+            fs::write(
+                &wrapper,
+                roots
+                    .iter()
+                    .map(|k| format!("extern crate {k} as _;\n"))
+                    .collect::<String>(),
+            )?;
+            run(Command::new("rustc")
+                .args(&flags)
+                .arg("--crate-type=staticlib")
+                .arg(&wrapper)
+                .arg("-o")
+                .arg(self.work.join("rust.a")))
+        }
+    }
+    pub(crate) fn cc(&self) -> Result<()> {
+        let a = &self.a;
+        let root = self.t.join("sysroot/usr");
+        let lib = root.join("lib/x86_64-linux-gnu");
+        let mut includes = vec![
+            "-I.".to_owned(),
+            format!("-I{BIN}"),
+            format!("-I{}/include", root.display()),
+            format!("-I{}/jdk/include", self.t.display()),
+            format!("-I{}/jdk/include/linux", self.t.display()),
+        ];
+        let mut units = IndexMap::new();
+        let mut ld = vec![];
+        for group in list(&a["cc"]) {
+            let attr = &group["attrs"];
+            let mut flags = vec![];
+            for opt in strings(&attr["copts"]) {
+                flags.extend(shlex::split(&opt).context("invalid compiler flags")?)
+            }
+            for p in strings(&group["srcs"]) {
+                if [".cc", ".c", ".cpp"].iter().any(|e| p.ends_with(e)) {
+                    units.insert(p, flags.clone());
+                }
+            }
+            for p in strings(&attr["includes"]) {
+                includes.push(format!(
+                    "-I{}",
+                    Path::new(s(&group["pkg"])).join(p).display()
+                ))
+            }
+            includes.extend(strings(&attr["defines"]).iter().map(|d| format!("-D{d}")));
+            ld.extend(strings(&attr["linkopts"]));
+        }
+        let protos: Vec<_> = strings(&a["sources"])
+            .into_iter()
+            .filter(|x| x.ends_with(".proto"))
+            .collect();
+        let grpc = strings(&a["grpc"]);
+        if !protos.is_empty() {
+            let protoc = || {
+                let mut cmd = Command::new(root.join("bin/protoc"));
+                cmd.arg("-I.")
+                    .arg(format!("-I{}/include", root.display()))
+                    .env("LD_LIBRARY_PATH", &lib);
+                cmd
+            };
+            run(protoc().arg("--cpp_out=.").args(&protos))?;
+            if !grpc.is_empty() {
+                run(protoc()
+                    .arg(format!(
+                        "--plugin=protoc-gen-grpc={}/bin/grpc_cpp_plugin",
+                        root.display()
+                    ))
+                    .arg("--grpc_out=.")
+                    .args(&grpc))?
+            }
+            for p in files(Path::new("."), ".pb.cc")? {
+                units.insert(p, vec![]);
+            }
+        }
+        let ext = strings(&a["externals"]);
+        if ext.iter().any(|k| k == "@blake3") {
+            includes.push(format!("-I{}/BLAKE3-1.8.2", self.t.display()));
+            for stem in ["blake3", "blake3_dispatch", "blake3_portable"] {
+                units.insert(
+                    format!("{}/BLAKE3-1.8.2/c/{stem}.c", self.t.display()),
+                    ["AVX512", "AVX2", "SSE41", "SSE2"]
+                        .map(|x| format!("-DBLAKE3_NO_{x}"))
+                        .to_vec(),
+                );
+            }
+        }
+        let mut objs: Vec<_> = (0..units.len())
+            .map(|i| self.work.join(format!("{i}.o")))
+            .collect();
+        let build = |slot| -> Result<()> {
+            for (i, (src, flags)) in units.iter().enumerate().skip(slot).step_by(2) {
+                let (compiler, std) = if src.ends_with(".c") {
+                    ("cc", "-std=c99")
+                } else {
+                    ("c++", "-std=c++20")
+                };
+                run(Command::new(compiler)
+                    .arg(std)
+                    .args(&includes)
+                    .args(flags)
+                    .args(["-fPIC", "-c", src, "-o"])
+                    .arg(&objs[i]))?
+            }
+            Ok(())
+        };
+        std::thread::scope(|scope| {
+            let second = scope.spawn(|| build(1));
+            build(0)?;
+            second.join().unwrap()
+        })?;
+        if !list(&a["rust"]).is_empty() {
+            self.rust(false)?;
+            objs.push(self.work.join("rust.a"))
+        }
+        if a["attrs"]["linkshared"] == true || a["attrs"]["linkshared"] == 1 {
+            ld.push("-shared".into())
+        }
+        let mut cmd = Command::new("c++");
+        cmd.args(objs).arg("-Wl,--start-group");
+        if !grpc.is_empty() {
+            for n in [
+                "grpc++",
+                "grpc",
+                "gpr",
+                "re2",
+                "cares",
+                "upb",
+                "address_sorting",
+            ] {
+                cmd.arg(lib.join(format!("lib{n}.a")));
+            }
+        }
+        if !protos.is_empty() {
+            cmd.arg(lib.join("libprotobuf.a"));
+        }
+        if !grpc.is_empty() || ext.iter().any(|k| k.starts_with("@abseil-cpp")) {
+            cmd.args(
+                files(&lib, ".a")?
+                    .iter()
+                    .filter(|p| basename(p).starts_with("libabsl_")),
+            );
+        }
+        run(cmd
+            .arg("-Wl,--end-group")
+            .args(ld)
+            .args(["-lz", "-pthread", "-lssl", "-lcrypto", "-ldl", "-o"])
+            .arg(&self.out))
+    }
+}

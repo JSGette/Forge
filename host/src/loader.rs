@@ -1,3 +1,5 @@
+#[path = "adapters/datadog/loader.rs"]
+mod agent;
 use super::*;
 use starlark::{
     any::ProvidesStaticType,
@@ -8,22 +10,13 @@ use starlark::{
     values::{Value, dict::DictRef, none::NoneType},
 };
 use std::cell::RefCell;
-const OPAQUE: &str = "dd_cc_packaged.bzl dd_collect_dependencies.bzl ebpf.bzl platform_install.bzl verify.bzl runtime_compilation.bzl cgo_godefs.bzl release_archive.bzl rust_bootstrap.bzl rule_size_test.bzl windows_llvm_alias.bzl win_res.bzl winsdk_toolchain.bzl bazel_cc_build_info.bzl bazel_java_build_info.bzl xcode_version_flag.bzl proguard.bzl";
 const NATIVE: &str = "sh_binary sh_test forge_toolchain alias filegroup genrule genquery config_setting package_group platform toolchain_type constraint_setting constraint_value toolchain test_suite environment";
 const EDGES: &str = "src srcs deps hdrs textual_hdrs implementation_deps runtime_deps resources exports tools actual data plugins exported_plugins jars proto embed embedsrcs tool cdeps input shared_library dynamic_deps";
 const RUST_ATTR: &str = "crate proc_macro_deps rustc_env_files rustc_env aliases build_script_env build_script_env_files links version use_libtest_harness";
 const ATTR: &str = "_forge_platform values flag_values define_values compile_data crate_features crate_name edition rustc_flags out outs cmd main_class processor_class linkshared linkopts copts conlyopts defines content is_executable crate_root strip_import_prefix import_prefix strip_prefix executable resource_strip_prefix includes local_defines dev_build importpath importmap gotags gc_linkopts gc_goopts x_defs cgo basename args main cppopts cxxopts clinkopts importpath_aliases shared_lib_name core toolchain toolchain_type target_settings exec_compatible_with target_compatible_with constraint_values parents constraint_setting exec_properties toolchains executables";
 pub fn label(pkg: &str, n: &str) -> String {
-    let n = n
-        .strip_prefix("@io_bazel//")
-        .map(|x| format!("//{x}"))
-        .or_else(|| {
-            n.strip_prefix("@remoteapis//")
-                .map(|x| format!("//third_party/remoteapis{x}"))
-        })
-        .unwrap_or_else(|| n.to_owned());
     if n.starts_with('@') || n.starts_with("//") && n.contains(':') {
-        n
+        n.to_owned()
     } else if n.starts_with("//") {
         format!("{n}:{}", n.rsplit('/').next().unwrap())
     } else {
@@ -111,7 +104,7 @@ struct ContextData {
     path: String,
     rules: RefCell<Vec<Rule>>,
     watches: RefCell<BTreeSet<String>>,
-    glob_inputs: RefCell<go_cache::Watches>,
+    glob_inputs: RefCell<watches::Watches>,
 }
 fn context<'a>(eval: &'a Evaluator) -> &'a ContextData {
     eval.extra.unwrap().downcast_ref().unwrap()
@@ -312,17 +305,14 @@ fn evaluate(
         m.freeze().map_err(|e| anyhow!("{e:?}"))
     })
 }
-fn external(sym: &str) -> String {
+fn external(sym: &str, adapters: Adapters) -> String {
     match sym {
         "with_cfg" => "forge_with_cfg".into(),
         "strip_prefix" => "struct(from_pkg=forge_strip_from_pkg)".into(),
-        "env_vars" => "struct(PACKAGE_VERSION=None, CI_COMMIT_SHA=None)".into(),
+        "env_vars" if adapters.datadog => "struct(PACKAGE_VERSION=None, CI_COMMIT_SHA=None)".into(),
         "selects" => "struct(with_or = forge_with_or, config_setting_group = builtin('config_setting_group'))".into(),
         "HOST_CONSTRAINTS" => json!([platform::OS,platform::CPU]).to_string(),
-        "MINIMUM_JAVA_COMPILATION_RUNTIME_VERSION" => "25".into(),
-        "MINIMUM_JAVA_RUNTIME_VERSION" => "8".into(),
-        "DEFAULT_TOOLCHAIN_CONFIGURATION" => "dict(jvm_opts=[])".into(),
-        "WINDOWS_RESOURCE_COMPILER_TOOLCHAIN_TYPE" => "'//tools/res:toolchain_type'".into(),
+        _ if adapters.bazel => bazel::external(sym),
         _ => format!("builtin({sym:?})"),
     }
 }
@@ -342,7 +332,7 @@ pub struct Loader {
     loading: HashSet<String>,
     pub nodes: IndexMap<String, Rule>,
     pub watches: BTreeSet<String>,
-    pub go_inputs: go_cache::Watches,
+    pub go_inputs: watches::Watches,
 }
 impl Loader {
     pub fn new(src: &Path) -> Result<Self> {
@@ -411,29 +401,6 @@ impl Loader {
         }
         self.resolution.path(&self.src, file)
     }
-    fn resolve_module(&mut self, key: &str) -> Result<String> {
-        let Some(dir) = &self.external_dir else {
-            return Ok(key.into());
-        };
-        if let Some(local) = key.strip_prefix("@@//") {
-            return Ok(label("", &format!("//{local}")));
-        }
-        let Some((repo, target)) = key.strip_prefix('@').and_then(|v| v.split_once("//")) else {
-            return Ok(key.into());
-        };
-        let repo = format!("gazelle++go_deps+{repo}");
-        ensure!(!repo.contains('/'), "invalid repository {repo}");
-        let local = label("", &format!("//{target}"));
-        let path = Path::new(&repo).join(pkg(&local));
-        let mapped = format!("//{}:{}", path.display(), name(&local));
-        let exists = dir.join(&repo).is_dir();
-        if !exists && self.go_repositories.contains(&repo) {
-            self.deferred.insert(mapped.clone());
-            return Ok(mapped);
-        }
-        self.go_inputs.path(&dir.join(&repo))?;
-        Ok(if exists { mapped } else { key.into() })
-    }
     fn load(&mut self, path: &str, p: &str) -> Result<FrozenModule> {
         self.watches.insert(path.into());
         self.go_inputs.path(&self.path(path))?;
@@ -471,9 +438,7 @@ impl Loader {
             }
             if self.declarations_only
                 || k.starts_with('@')
-                || OPAQUE
-                    .split_whitespace()
-                    .any(|f| name(&k).rsplit('/').next() == Some(f))
+                || self.resolution.adapters.opaque(basename(name(&k)))
             {
                 opaque
                     .entry(spec.into())
@@ -503,27 +468,13 @@ impl Loader {
             ..Default::default()
         };
         for (k, syms) in opaque {
-            if k == "@dd_release_json//:release_json.bzl" {
-                self.watches.insert("release.json".into());
-                self.go_inputs.path(&self.src.join("release.json"))?;
-                let content = fs::read_to_string(self.src.join("release.json"))?;
-                let src = format!("release_json = json.decode({:?})", content);
-                imports.insert(
-                    k.clone(),
-                    evaluate(
-                        parse(&k, src)?,
-                        &self.globals,
-                        Some(&self.base),
-                        &HashMap::new(),
-                        &cx,
-                    )?,
-                );
-                continue;
-            }
-            let src = syms
-                .iter()
-                .map(|n| format!("{n} = {}\n", external(n)))
-                .collect();
+            let src = if let Some(source) = self.agent_module(&k)? {
+                source
+            } else {
+                syms.iter()
+                    .map(|n| format!("{n} = {}\n", external(n, self.resolution.adapters)))
+                    .collect()
+            };
             imports.insert(
                 k.clone(),
                 evaluate(
@@ -618,29 +569,12 @@ impl Loader {
             }
         };
         let mut refs = r.refs();
-        if self.external_dir.is_some() && r.kind == "go_proto_library" {
-            // Generated code imports these even when the .proto itself has no imports.
-            for path in ["reflect/protoreflect", "runtime/protoimpl"] {
-                refs.entry("deps".into())
-                    .or_default()
-                    .push(format!("@org_golang_google_protobuf//{path}"));
-            }
-        }
+        self.agent_deps(&r, &mut refs);
         self.nodes.insert(k.clone(), r);
         for (field, labels) in refs {
             let deps = labels
                 .iter()
-                .map(|x| {
-                    if p.starts_with("gazelle++go_deps+")
-                        && x.starts_with("//")
-                        && !x.starts_with("//gazelle++go_deps+")
-                    {
-                        let repo = p.split('/').next().unwrap();
-                        let dep = Path::new(repo).join(pkg(x));
-                        return self.visit(&format!("//{}:{}", dep.display(), name(x)));
-                    }
-                    self.visit(&self.resolution.remap(p, x)?)
-                })
+                .map(|x| self.visit_dep(p, x))
                 .collect::<Result<Vec<_>>>()
                 .with_context(|| format!("{k}.{field}"))?;
             self.nodes[&k].edges.insert(field, deps);

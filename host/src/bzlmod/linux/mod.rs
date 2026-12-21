@@ -28,8 +28,7 @@ pub fn defaults(cfg: &mut Config) {
     cfg.src = PathBuf::new();
 }
 pub fn paths(cfg: &mut Config) -> Result<()> {
-    let agent = cfg.target == "//cmd/agent:agent"
-        || (!cfg.src.as_os_str().is_empty() && cfg.src.join("go.work").is_file());
+    let agent = datadog::bootstrap(cfg);
     ensure!(
         !agent || platform::AGENT,
         "the Datadog Agent bootstrap requires Linux x86-64"
@@ -156,8 +155,7 @@ fn install(
 pub fn enter(cfg: &mut Config) -> Result<()> {
     telemetry::phase("forge.bzlmod.bootstrap");
     let events = eval("forge_linux/MODULE.bazel", MODULE.into())?;
-    let rust = cfg.target != "//cmd/agent:agent"
-        && (cfg.src.as_os_str().is_empty() || !cfg.src.join("go.work").is_file());
+    let rust = !datadog::bootstrap(cfg);
     let tag = toolset(&events, rust)?;
     let (name, lock) = if rust {
         ("sysroot", RUST_LOCK)

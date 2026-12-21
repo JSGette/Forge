@@ -44,7 +44,7 @@ with tempfile.TemporaryDirectory() as tmp:
     reject(tags.replace('go_deps.from_file(go_work = "//:go.work")',
                         'go_deps.from_file(go_work = "//:different.work")'),
            "must use the same workspace")
-    reject(tags, "offline cache miss for https://go.dev/dl/go1.27.5.linux-amd64.tar.gz",
+    reject(tags, "offline bootstrap cache miss for https://go.dev/dl/go1.27.5.linux-amd64.tar.gz",
            ("build", "//cmd/agent:agent", "--graph"))
     url = "https://go.dev/dl/go1.27.5.linux-amd64.tar.gz"
     pin = "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91"

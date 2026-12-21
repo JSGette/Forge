@@ -6,6 +6,7 @@ use starlark::{
     syntax::{AstModule, Dialect},
 };
 use std::collections::{BTreeMap, VecDeque};
+#[path = "../adapters/datadog/agent.rs"]
 pub mod agent;
 #[cfg(feature = "standalone")]
 #[path = "linux/mod.rs"]
@@ -35,6 +36,7 @@ pub struct Options {
 
 #[derive(Default, Clone)]
 pub struct Resolution {
+    pub adapters: Adapters,
     pub rust: Option<std::sync::Arc<J>>,
     pub data: J,
     pub key: String,
@@ -56,6 +58,11 @@ impl Resolution {
         src.join(p)
     }
     pub fn remap(&self, from: &str, request: &str) -> Result<String> {
+        if self.adapters.bazel
+            && let Some(local) = bazel::remap(request)
+        {
+            return Ok(loader::label("", &local));
+        }
         if request.starts_with('@') && !request.contains("//") && !self.prepared {
             let name = request.trim_start_matches('@');
             valid_name(name)?;
@@ -267,17 +274,13 @@ pub fn resolve(cfg: &Config) -> Result<Resolution> {
     }
     let mut result = Resolution::default();
     let prepared = (opts.native_agent || opts.command.as_deref() != Some("resolve"))
-        && (cfg.src.join("deps/go.MODULE.bazel").is_file() && cfg.src.join("go.work").is_file()
-            || events.iter().any(|e| {
-                e["op"] == "module"
-                    && e["attrs"]["name"] == "bazel"
-                    && e["attrs"]["repo_name"] == "io_bazel"
-            }));
+        && cfg.adapters.prepared(&cfg.src, &events);
     ensure!(
         !prepared || opts.overrides.is_empty() || opts.command.as_deref() == Some("graph"),
         "module overrides require native repositories, cannot substitute a prepared tool snapshot"
     );
     result.prepared = prepared;
+    result.adapters = cfg.adapters;
     result.target = opts.target.clone();
     result.extra = opts.extra.clone();
     let lock = cfg.src.join("MODULE.bazel.lock");
@@ -303,6 +306,7 @@ pub fn resolve(cfg: &Config) -> Result<Resolution> {
         result.roots.insert(canonical, path.clone());
     }
     result.key = sha(serde_json::to_vec(&(
+        cfg.adapters,
         &inputs,
         &graph,
         &result.maps,

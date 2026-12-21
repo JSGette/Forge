@@ -49,7 +49,7 @@ pub struct Index {
     entries: J,
     reads: usize,
     verify: bool,
-    pub watches: Option<go_cache::Watches>,
+    pub watches: Option<watches::Watches>,
 }
 impl Index {
     pub fn new(cache: &Path, verify: bool) -> Self {

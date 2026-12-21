@@ -125,12 +125,7 @@ fn starlark_data(file: &Path, keys: &[&str]) -> Result<J> {
         Ok(out)
     })
 }
-fn build_go(
-    reg: &Registry,
-    kit: &Path,
-    tmp: &Path,
-    inputs: &mut BTreeMap<PathBuf, String>,
-) -> Result<()> {
+fn go_sdk(reg: &Registry, inputs: &mut BTreeMap<PathBuf, String>) -> Result<(PathBuf, PathBuf)> {
     let cfg = reg.cfg;
     let sdk_tag = events(cfg)
         .iter()
@@ -166,6 +161,16 @@ fn build_go(
     let url = format!("https://go.dev/dl/go{v}.linux-amd64.tar.gz");
     let archive = reg.read(&url, Some(digest))?;
     inputs.insert(url.into(), digest.into());
+    Ok((archive, go_work))
+}
+fn build_go(
+    reg: &Registry,
+    (archive, go_work): (PathBuf, PathBuf),
+    kit: &Path,
+    tmp: &Path,
+    inputs: &mut BTreeMap<PathBuf, String>,
+) -> Result<()> {
+    let cfg = reg.cfg;
     let sdk = kit.join("sdk");
     fs::create_dir(&sdk)?;
     run(Command::new("tar")
@@ -735,14 +740,19 @@ pub fn prepare(cfg: &mut Config) -> Result<fs::File> {
     let kit = root.join("go-tools");
     fs::create_dir_all(kit.join("external"))?;
     let locked = serde_json::from_slice::<J>(&fs::read(cfg.src.join("MODULE.bazel.lock"))?)?;
+    // Validate the workspace and resolve the SDK before provisioning a compiler.
+    let mut go_inputs = BTreeMap::new();
+    let mut sdk = if root.join("go.json").is_file() {
+        None
+    } else {
+        Some(go_sdk(&Registry { cfg, lock: &locked }, &mut go_inputs)?)
+    };
+    #[cfg(not(feature = "standalone"))]
+    if cfg.llvm.is_none() {
+        llvm::development(cfg)?;
+    }
     let reg = Registry { cfg, lock: &locked };
-    for (phase, build) in [
-        (
-            "go",
-            build_go as fn(&Registry, &Path, &Path, &mut BTreeMap<PathBuf, String>) -> Result<()>,
-        ),
-        ("native", native),
-    ] {
+    for phase in ["go", "native"] {
         let marker = root.join(format!("{phase}.json"));
         if marker.is_file() {
             continue;
@@ -750,9 +760,19 @@ pub fn prepare(cfg: &mut Config) -> Result<fs::File> {
         let temp = tempfile::tempdir_in(&root)?;
         let stage = temp.path().join("kit");
         fs::create_dir_all(stage.join("external"))?;
-        let mut inputs = BTreeMap::new();
-        build(&reg, &stage, temp.path(), &mut inputs)
-            .with_context(|| format!("building {phase} toolchains"))?;
+        let mut inputs = std::mem::take(&mut go_inputs);
+        if phase == "go" {
+            build_go(
+                &reg,
+                sdk.take().context("missing Go SDK")?,
+                &stage,
+                temp.path(),
+                &mut inputs,
+            )
+        } else {
+            native(&reg, &stage, temp.path(), &mut inputs)
+        }
+        .with_context(|| format!("building {phase} toolchains"))?;
         for entry in fs::read_dir(&stage)? {
             let entry = entry?;
             if entry.file_name() == "external" {

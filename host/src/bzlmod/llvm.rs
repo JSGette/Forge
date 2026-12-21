@@ -197,6 +197,12 @@ pub fn action(cmd: &mut Command, cfg: &Config) -> Result<()> {
 }
 
 #[cfg(not(feature = "standalone"))]
+pub fn development_info() -> Result<J> {
+    let events = eval("bootstrap/MODULE.bazel", MODULE.into())?;
+    select(&events, env::consts::OS, env::consts::ARCH)
+}
+
+#[cfg(not(feature = "standalone"))]
 pub fn development(cfg: &mut Config) -> Result<()> {
     let events = eval("bootstrap/MODULE.bazel", MODULE.into())?;
     let pem = env::var_os("SSL_CERT_FILE")

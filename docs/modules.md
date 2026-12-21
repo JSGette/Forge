@@ -90,7 +90,7 @@ Forge verifies SHA-256 before extraction and publishes the selected distribution
 
 ### Native Agent resolution
 
-For the supported [Agent checkout](datadog.md), `build` and `mod resolve //cmd/agent:agent` use `native-agent` mode. Forge checks transitive registry metadata against `MODULE.bazel.lock` by default. These commands bypass the Bazel distribution cache even when it exists. The [Agent adapter](../host/src/bzlmod/agent.rs) implements the extension tags needed by this profile.
+For the supported [Agent checkout](datadog.md), `build` and `mod resolve //cmd/agent:agent` use `native-agent` mode. Forge checks transitive registry metadata against `MODULE.bazel.lock` by default. These commands bypass the Bazel distribution cache even when it exists. The [Agent adapter](../host/src/adapters/datadog/agent.rs) implements the extension tags needed by this profile.
 
 1. Match `go_sdk.from_file` and `go_deps.from_file` to the same `go.work` and check the `@go_toolchains//:all` registration. Select Go 1.27.5 from the workspace and verify its Linux amd64 archive against a pinned SHA-256. Resolve rules_go, Gazelle and protobuf from the selected registry sources and apply their patches.
 2. Build the rules_go builder using its BUILD source list, then build pack, Gazelle, protoc-gen-go and the netcgo standard library. The [workspace reader](../host/src/bzlmod/gowork.go) uses the selected Gazelle distribution's vendored x/mod parser. It records local module paths, selects the highest explicit requirements from workspace modules, applies replacements, and collects checksums from go.sum and go.work.sum. This assumes the workspace already records the necessary indirect requirements.

@@ -114,8 +114,9 @@ pub fn resolve(cfg: &Config, events: &[J]) -> Result<bzlmod::Resolution> {
         data["hubs"][&hub] = info;
         metadata[&hub] = meta;
     }
-    let key = sha(serde_json::to_vec(&data)?);
+    let key = sha(serde_json::to_vec(&(&data, cfg.adapters))?);
     Ok(bzlmod::Resolution {
+        adapters: cfg.adapters,
         prepared: true,
         registrations: vec![registration.clone()],
         data,

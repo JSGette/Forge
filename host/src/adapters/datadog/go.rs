@@ -42,7 +42,7 @@ fn tool_identity(cfg: &Config, index: &mut Index) -> Result<String> {
 }
 
 pub fn analyze(cfg: &Config, index: &mut Index, cache: &go_cache::Cache) -> Result<J> {
-    let mut watches = go_cache::Watches::default();
+    let mut watches = watches::Watches::default();
     for p in [
         &cfg.host,
         &cfg.src.join("go.work"),
