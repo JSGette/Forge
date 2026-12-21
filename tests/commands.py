@@ -27,4 +27,6 @@ sh_test(name="demo", srcs=["demo.sh"], args=["expected"])
     assert rows[-1]["attrs"]["cmd"] == "exit 7"
     assert cli("run", "//:script", "--", "--arg=two words") == "--arg=two words"
     assert cli("test", "//:demo") == "expected"
+    assert cli("test", "//:demo", "--sandbox") == "expected"
+    assert cli("run", "//:script", "--sandbox", "--", "--arg=x") == "--arg=x"
 print("Command tests passed")

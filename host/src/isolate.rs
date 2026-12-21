@@ -107,6 +107,7 @@ fn restrict(work: &Path, reads: BTreeSet<PathBuf>) -> Result<()> {
             literal(&path)?
         ));
     }
+    let program = env::args().nth(1).as_deref() == Some("__program");
     let repo = env::args().nth(1).as_deref() == Some("__repo");
     let mut launch = Command::new("/usr/bin/sandbox-exec");
     if repo {
@@ -117,8 +118,14 @@ fn restrict(work: &Path, reads: BTreeSet<PathBuf>) -> Result<()> {
     }
     Err(launch
         .arg(env::current_exe()?)
-        .arg(if repo { "__repo_inner" } else { "__execute" })
-        .args(env::args().skip(if repo { 2 } else { 3 }))
+        .arg(if repo {
+            "__repo_inner"
+        } else if program {
+            "__program_inner"
+        } else {
+            "__execute"
+        })
+        .args(env::args().skip(if repo || program { 2 } else { 3 }))
         .exec()
         .into())
 }

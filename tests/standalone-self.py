@@ -102,6 +102,8 @@ def verify_graph():
     assert len(archives) == mod["hubs"]["crates"]["registry"]["crates"]
     assert all(sha(p) == p.name for p in archives)
     spans = json.loads((work / "trace.json").read_text())["resourceSpans"][0]["scopeSpans"][0]["spans"]
+    if not darwin:
+        assert {"key": "forge.flags.sandbox", "value": {"boolValue": True}} in spans[0]["attributes"]
     actions = [s for s in spans if s["name"] == "forge.action"]
     assert len(actions) == len(graph["actions"])
     assert all(s["status"]["code"] == 1 for s in actions)

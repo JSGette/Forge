@@ -378,12 +378,22 @@ pub fn execute(a: &J) -> Result<()> {
             fs::copy(one_dep()?, output(out, s(&attrs["out"]))?)?;
             Ok(())
         }
-        "zstd_compress" => run(Command::new(ctx.tool("zstd"))
-            .args(["-q", "--force"])
-            .args(strings(&attrs["args"]))
-            .arg(one_dep()?)
-            .arg("-o")
-            .arg(output(out, s(&attrs["out"]))?)),
+        _ if a["commands"].is_array() => {
+            for id in a["deps"].as_object().unwrap().keys() {
+                let input = output(Path::new("inputs"), id)?;
+                std::os::unix::fs::symlink(single(&dep(id)?)?, input)?;
+            }
+            let name = s(&attrs["out"]);
+            let dest = output(out, name)?;
+            let local = output(Path::new("."), name)?;
+            execute::run_steps(a)?;
+            ensure!(
+                local.is_file() && !local.is_symlink(),
+                "missing output {name}"
+            );
+            fs::rename(local, dest)?;
+            Ok(())
+        }
         "cc_binary" => run(Command::new(ctx.tool("cc"))
             .current_dir(&ctx.src)
             .args(["-O2", "-I"])

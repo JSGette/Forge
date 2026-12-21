@@ -82,30 +82,7 @@ impl Action {
         ensure_parent(&self.out)
     }
     fn custom(&self) -> Result<()> {
-        for step in list(&self.a["commands"]) {
-            eprintln!("{} {}", s(&step["mnemonic"]), s(&self.a["label"]));
-            if let Some(text) = step["text"].as_str() {
-                fs::write(one(&step["outputs"])?, text)?
-            } else if let Some(script) = step["shell"].as_str() {
-                let mut cmd = shell(script);
-                for (k, v) in step["env"].as_object().context("command environment")? {
-                    cmd.env(k, s(v));
-                }
-                run(&mut cmd)?
-            } else {
-                let argv = strings(&step["argv"]);
-                let program = argv.first().context("command")?;
-                if program.ends_with(".jar") {
-                    run(Command::new("java").args(["-Xmx4g", "-jar"]).args(argv))?
-                } else {
-                    run(Command::new(program).args(&argv[1..]))?
-                }
-            }
-            for p in strings(&step["outputs"]) {
-                ensure!(Path::new(&p).is_file(), "missing declared output {p}");
-            }
-        }
-        Ok(())
+        run_steps(&self.a)
     }
     fn genrule(&self) -> Result<()> {
         run(&mut shell(&genrule_script(&self.a)?))
@@ -478,4 +455,38 @@ pub fn genrule_script(a: &J) -> Result<String> {
         .replace("$@", out)
         .replace("$(SRCS)", &args);
     Ok(script)
+}
+
+pub fn run_steps(a: &J) -> Result<()> {
+    for step in list(&a["commands"]) {
+        eprintln!("{} {}", s(&step["mnemonic"]), s(&a["label"]));
+        if let Some(text) = step["text"].as_str() {
+            fs::write(one(&step["outputs"])?, text)?
+        } else if let Some(script) = step["shell"].as_str() {
+            let mut cmd = shell(script);
+            for (k, v) in step["env"].as_object().context("command environment")? {
+                cmd.env(k, s(v));
+            }
+            run(&mut cmd)?
+        } else {
+            let argv = strings(&step["argv"]);
+            let program = argv.first().context("command")?;
+            let program = if let Some(tool) = program.strip_prefix("forge-tool:") {
+                a["executables"][tool]
+                    .as_str()
+                    .context("unbound action tool")?
+            } else {
+                program.as_str()
+            };
+            if program.ends_with(".jar") {
+                run(Command::new("java").args(["-Xmx4g", "-jar"]).args(argv))?
+            } else {
+                run(Command::new(program).args(&argv[1..]))?
+            }
+        }
+        for p in strings(&step["outputs"]) {
+            ensure!(Path::new(&p).is_file(), "missing declared output {p}");
+        }
+    }
+    Ok(())
 }

@@ -119,6 +119,7 @@ impl Config {
         bzlmod::bootstrap::defaults(&mut cfg);
         let mut explicit_src = false;
         let mut explicit_cache = false;
+        let mut sandbox = None;
         let mut raw = env::args().skip(1);
         let options: Vec<_> = raw.by_ref().take_while(|x| x != "--").collect();
         let tail: Vec<_> = raw.collect();
@@ -225,7 +226,8 @@ impl Config {
                     cfg.remote_executor = Some(url);
                 }
                 "--remote_instance_name" => cfg.remote_instance = value()?,
-                "--sandbox" => cfg.sandbox = true,
+                "--sandbox" => sandbox = Some(true),
+                "--no-sandbox" => sandbox = Some(false),
                 "--worker" => cfg.worker = true,
                 "--stop-worker" => cfg.stop = true,
                 "--verify" => cfg.verify = true,
@@ -234,7 +236,7 @@ impl Config {
                 a if a.starts_with("-j") => cfg.jobs = a[2..].parse()?,
                 "-h" | "--help" => {
                     println!(
-                        "forge query|cquery|aquery EXPR [--output label|label_kind|json]\nforge run|test LABEL [-- ARGS...]\nUse --sandbox for per-action filesystem and network isolation."
+                        "forge query|cquery|aquery EXPR [--output label|label_kind|json]\nforge run|test LABEL [-- ARGS...]\nUse --sandbox for per-action filesystem and network isolation.\nRemote services: --remote_cache URL, --remote_executor URL, --remote_instance_name NAME"
                     );
                     if cfg!(feature = "standalone") {
                         println!(
@@ -296,6 +298,7 @@ impl Config {
                     && cfg.plan.is_none()),
             "test or run expects a BUILD target"
         );
+        cfg.sandbox = sandbox.unwrap_or(false);
         ensure!(
             !cfg.sandbox || (!cfg.worker && cfg.plan.is_none()),
             "--sandbox requires BUILD actions without a persistent worker"
@@ -334,6 +337,14 @@ impl Config {
         #[cfg(feature = "standalone")]
         {
             bzlmod::bootstrap::paths(&mut cfg)?;
+            if cfg!(target_os = "linux")
+                && sandbox.is_none()
+                && cfg.remote_executor.is_none()
+                && cfg.target != "//cmd/agent:agent"
+                && (cfg.src.as_os_str().is_empty() || !cfg.src.join("go.work").is_file())
+            {
+                cfg.sandbox = true;
+            }
             return Ok(cfg);
         }
         #[cfg(not(feature = "standalone"))]
@@ -633,13 +644,8 @@ impl Store<'_> {
                 if a["local"] != true {
                     reads.insert(PathBuf::from(s(&a["dir"])));
                 }
-            } else {
-                for sub in ["jdk", "proto", "go-tools"] {
-                    let path = cfg.tools.join(sub);
-                    if path.exists() {
-                        reads.insert(path);
-                    }
-                }
+            } else if a["adapter"] == "go" {
+                reads.insert(cfg.tools.join("go-tools"));
             }
             fs::write(tmp.join("sandbox.json"), serde_json::to_vec(&reads)?)?;
             cmd.arg("--sandbox");
@@ -1075,8 +1081,41 @@ fn build(mut cfg: Config) -> Result<()> {
         } else {
             strings(&a["attrs"]["args"])
         };
-        let mut cmd = Command::new(&exe);
-        cmd.args(args).args(&cfg.args).current_dir(&cfg.src);
+        let temp;
+        let mut cmd = if cfg.sandbox {
+            temp = tempfile::tempdir_in(&cfg.cache)?;
+            let work = temp.path();
+            let mut reads = BTreeSet::from([cfg.host.clone(), out.clone()]);
+            reads.extend(
+                strings(&a["sources"])
+                    .iter()
+                    .map(|p| cfg.resolved.path(&cfg.src, p)),
+            );
+            for dep in a["deps"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(key, _)| key)
+            {
+                reads.insert(store.results[dep].clone());
+            }
+            fs::write(work.join("sandbox.json"), serde_json::to_vec(&reads)?)?;
+            let mut cmd = Command::new(&cfg.host);
+            cmd.current_dir(work)
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("TMPDIR", work)
+                .env("HOME", work)
+                .env("SRC", &cfg.src)
+                .arg("__program")
+                .arg(&exe);
+            cmd
+        } else {
+            let mut cmd = Command::new(&exe);
+            cmd.current_dir(&cfg.src);
+            cmd
+        };
+        cmd.args(args).args(&cfg.args);
         if cfg.test {
             cmd.env("TEST_SRCDIR", &cfg.src);
         }
@@ -1088,6 +1127,17 @@ fn build(mut cfg: Config) -> Result<()> {
 fn dispatch() -> Result<()> {
     match env::args().nth(1).as_deref() {
         Some("__repo") | Some("__repo_inner") => isolate::repository(),
+        Some(mode @ ("__program" | "__program_inner")) => {
+            use std::os::unix::process::CommandExt;
+            if mode == "__program" {
+                isolate::enter()?;
+            }
+            let mut args = env::args_os().skip(2);
+            Err(Command::new(args.next().context("missing program")?)
+                .args(args)
+                .exec()
+                .into())
+        }
         Some("__remote") => remote::execute(),
         Some("__replay") => scheduler::replay(),
         Some("__execute") => {

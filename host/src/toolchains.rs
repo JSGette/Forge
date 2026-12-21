@@ -410,10 +410,7 @@ pub fn go(cfg: &Config, graph: &mut J, index: &mut Index) -> Result<()> {
             );
             a["executables"][name] = json!(path);
             if bound.contains(name)
-                || !matches!(
-                    name,
-                    "pack" | "builder" | "protoc" | "protoc-gen-go" | "zstd"
-                )
+                || !matches!(name, "pack" | "builder" | "protoc" | "protoc-gen-go")
             {
                 let tools = a["tools"].as_array_mut().unwrap();
                 if !tools.contains(&json!(path)) {

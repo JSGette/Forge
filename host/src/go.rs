@@ -225,13 +225,35 @@ pub fn analyze(cfg: &Config, index: &mut Index, cache: &go_cache::Cache) -> Resu
                 a["srcs"] = json!(direct(&l, r, "srcs"));
             }
             "copy_file" => {}
-            _ if r
-                .implementation
-                .as_ref()
-                .is_some_and(|(path, _)| path.ends_with("/zstd.bzl")) =>
-            {
+            _ if r.implementation.is_some() => {
+                let ty = "@bazel_lib//lib:zstd_toolchain_type";
+                ensure!(
+                    r.attrs["toolchains"] == json!([ty]),
+                    "unbound toolchains for {}",
+                    r.key
+                );
+                let [dep] = direct_deps.as_slice() else {
+                    bail!("expected one generated input on {}", r.key)
+                };
+                let input = format!("inputs/{}", id(&dep.key));
+                let out = r.attrs["out"].as_str().context("declared output")?;
+                let selected =
+                    json!({"types":{(ty):{"provider":{"zstdinfo":{"binary":"forge-tool:zstd"}}}}});
+                // Interpret the project's rule. Only the toolchain provider is native.
+                let commands = starlark::environment::Module::with_temp_heap(|module| {
+                    let providers = module.heap().alloc(json!({}));
+                    l.commands(
+                        &module,
+                        providers,
+                        r,
+                        &json!({"src":[input]}),
+                        out,
+                        &json!({(input):pkg(&dep.key)}),
+                        &selected,
+                    )
+                })?;
+                a["commands"] = commands;
                 a["kind"] = json!("zstd_compress");
-                tools.push("/usr/bin/zstd".into());
             }
             _ => bail!("unsupported rule {} {}", r.kind, r.key),
         }
