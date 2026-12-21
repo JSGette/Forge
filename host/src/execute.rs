@@ -108,28 +108,7 @@ impl Action {
         Ok(())
     }
     fn genrule(&self) -> Result<()> {
-        let a = &self.a;
-        let pkg = loader::pkg(s(&a["label"]));
-        let mut script = s(&a["attrs"]["cmd"]).to_string();
-        let re = regex::Regex::new(r"\$\(location ([^)]+)\)")?;
-        for cap in re.captures_iter(s(&a["attrs"]["cmd"])) {
-            let key = loader::label(pkg, &cap[1]);
-            let path = one(&a["locations"][&key]).with_context(|| key.clone())?;
-            let prefix = if path.ends_with(".py") {
-                "python3 "
-            } else {
-                ""
-            };
-            script = script.replace(&cap[0], &format!("{prefix}{}", shlex::try_quote(path)?));
-        }
-        let out = s(&a["out"]);
-        let srcs = strings(&a["inputs"]["srcs"]);
-        let args = shlex::try_join(srcs.iter().map(String::as_str))?;
-        script = script
-            .replace("$(OUTS)", out)
-            .replace("$@", out)
-            .replace("$(SRCS)", &args);
-        run(&mut shell(&script))
+        run(&mut shell(&genrule_script(&self.a)?))
     }
     fn package(&self) -> Result<()> {
         let opts = &self.a["package"];
@@ -475,4 +454,28 @@ pub fn execute() -> Result<()> {
         PathBuf::from(env::var("OUT")?).join(out.file_name().unwrap()),
     )?;
     Ok(())
+}
+
+pub fn genrule_script(a: &J) -> Result<String> {
+    let pkg = loader::pkg(s(&a["label"]));
+    let mut script = s(&a["attrs"]["cmd"]).to_string();
+    let re = regex::Regex::new(r"\$\(location ([^)]+)\)")?;
+    for cap in re.captures_iter(s(&a["attrs"]["cmd"])) {
+        let key = loader::label(pkg, &cap[1]);
+        let path = one(&a["locations"][&key]).with_context(|| key.clone())?;
+        let prefix = if path.ends_with(".py") {
+            "python3 "
+        } else {
+            ""
+        };
+        script = script.replace(&cap[0], &format!("{prefix}{}", shlex::try_quote(path)?));
+    }
+    let out = s(&a["out"]);
+    let srcs = strings(&a["inputs"]["srcs"]);
+    let args = shlex::try_join(srcs.iter().map(String::as_str))?;
+    script = script
+        .replace("$(OUTS)", out)
+        .replace("$@", out)
+        .replace("$(SRCS)", &args);
+    Ok(script)
 }

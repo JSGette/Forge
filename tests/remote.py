@@ -1,0 +1,141 @@
+"""Loopback HTTP AC/CAS and a REAPI worker using the upstream Python protobufs."""
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from threading import Thread
+import hashlib
+import subprocess
+import tempfile
+
+import grpc
+from build.bazel.remote.execution.v2 import remote_execution_pb2 as api
+from google.longrunning.operations_pb2 import Operation
+
+forge = Path(__file__).resolve().parents[1] / "forge"
+cache = {}
+blobs = {}
+runs = []
+
+
+def store(data):
+    digest = hashlib.sha256(data).hexdigest()
+    blobs[digest] = data
+    return api.Digest(hash=digest, size_bytes=len(data))
+
+
+class Cache(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path not in cache:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(cache[self.path])
+
+    def do_PUT(self):
+        data = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path.startswith("/ac/"):
+            result = api.ActionResult.FromString(data)
+            assert "/cas/" + result.output_files[0].digest.hash in cache
+        else:
+            assert self.path == "/cas/" + hashlib.sha256(data).hexdigest()
+        cache[self.path] = data
+        self.send_response(200)
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+def upload(request, context):
+    assert request.instance_name == "test"
+    reply = api.BatchUpdateBlobsResponse()
+    for part in request.requests:
+        assert store(part.data) == part.digest
+        reply.responses.add(digest=part.digest)
+    return reply.SerializeToString()
+
+
+def read(request, context):
+    reply = api.BatchReadBlobsResponse()
+    for digest in request.digests:
+        reply.responses.add(digest=digest, data=blobs[digest.hash])
+    return reply.SerializeToString()
+
+
+def unpack(digest, root):
+    d = api.Directory.FromString(blobs[digest.hash])
+    for f in d.files:
+        (root / f.name).write_bytes(blobs[f.digest.hash])
+    for sub in d.directories:
+        path = root / sub.name
+        path.mkdir()
+        unpack(sub.digest, path)
+
+
+def execute(request, context):
+    assert request.instance_name == "test"
+    action = api.Action.FromString(blobs[request.action_digest.hash])
+    cmd = api.Command.FromString(blobs[action.command_digest.hash])
+    runs.append(cmd.output_paths[0])
+    yield Operation(name="running").SerializeToString()
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work)
+        unpack(action.input_root_digest, root)
+        out = root / cmd.output_paths[0]
+        out.parent.mkdir(parents=True, exist_ok=True)
+        p = subprocess.run(cmd.arguments, cwd=root, capture_output=True)
+        response = api.ExecuteResponse()
+        response.result.exit_code = p.returncode
+        response.result.stderr_raw = p.stderr
+        if not p.returncode:
+            response.result.output_files.add(path=cmd.output_paths[0], digest=store(out.read_bytes()))
+        op = Operation(name="running", done=True)
+        op.response.Pack(response)
+        yield op.SerializeToString()
+
+
+http = HTTPServer(("127.0.0.1", 0), Cache)
+Thread(target=http.serve_forever, daemon=True).start()
+server = grpc.server(ThreadPoolExecutor(max_workers=2))
+server.add_generic_rpc_handlers([
+    grpc.method_handlers_generic_handler("build.bazel.remote.execution.v2.ContentAddressableStorage", {
+        "BatchUpdateBlobs": grpc.unary_unary_rpc_method_handler(
+            upload, request_deserializer=api.BatchUpdateBlobsRequest.FromString),
+        "BatchReadBlobs": grpc.unary_unary_rpc_method_handler(
+            read, request_deserializer=api.BatchReadBlobsRequest.FromString),
+    }),
+    grpc.method_handlers_generic_handler("build.bazel.remote.execution.v2.Execution", {
+        "Execute": grpc.unary_stream_rpc_method_handler(
+            execute, request_deserializer=api.ExecuteRequest.FromString),
+    })])
+port = server.add_insecure_port("127.0.0.1:0")
+server.start()
+try:
+    with tempfile.TemporaryDirectory() as folder:
+        src = Path(folder)
+        (src / "input").write_text("ok")
+        (src / "BUILD").write_text("""
+genrule(name="first",srcs=["input"],outs=["one"],cmd="cat $(SRCS) > $@")
+genrule(name="end",srcs=[":first"],outs=["two"],cmd="cat $(SRCS) > $@ && echo ! >> $@")
+""")
+        def build(name, *args, ok=True):
+            cmd = [forge, "build", "//:end", "--src", src, "--cache", src / name, *args]
+            p = subprocess.run(cmd, text=True, capture_output=True)
+            assert (p.returncode == 0) == ok, p.stderr
+            if ok:
+                assert (Path(p.stdout.strip()) / "two").read_text() == "ok!\n"
+            return p.stderr
+
+        endpoint = f"--remote_cache=http://127.0.0.1:{http.server_port}"
+        build("cold", endpoint)
+        assert len(cache) == 4
+        assert "run //" not in build("warm", endpoint)
+        cache["/cas/" + hashlib.sha256(b"ok").hexdigest()] = b"no"
+        assert "digest mismatch" in build("bad", endpoint, ok=False)
+        build("grpc", f"--remote_executor=grpc://127.0.0.1:{port}", "--remote_instance_name=test")
+        assert [Path(path).name for path in runs] == ["one", "two"]
+finally:
+    server.stop(0)
+    http.shutdown()
+print("Remote AC, CAS and REAPI tests passed")

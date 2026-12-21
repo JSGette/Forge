@@ -20,6 +20,7 @@ mod loader;
 mod namespace;
 mod platform;
 mod query;
+mod remote;
 mod telemetry;
 mod toolchains;
 fn list(v: &J) -> &[J] {
@@ -80,6 +81,9 @@ struct Config {
     target: String,
     worker: bool,
     sandbox: bool,
+    remote_cache: Option<remote::Cache>,
+    remote_executor: Option<String>,
+    remote_instance: String,
     fast_link: bool,
     go_linker: go_link::Linker,
     verify: bool,
@@ -211,6 +215,16 @@ impl Config {
                     cfg.go_linker = go_link::Linker::parse(&a["--go-linker=".len()..])?
                 }
                 "--fast-link" => cfg.fast_link = true,
+                "--remote_cache" => cfg.remote_cache = Some(remote::Cache::new(&value()?)?),
+                "--remote_executor" => {
+                    let url = value()?;
+                    ensure!(
+                        url.starts_with("grpc://") || url.starts_with("grpcs://"),
+                        "expected grpc:// or grpcs:// remote executor"
+                    );
+                    cfg.remote_executor = Some(url);
+                }
+                "--remote_instance_name" => cfg.remote_instance = value()?,
                 "--sandbox" => cfg.sandbox = true,
                 "--worker" => cfg.worker = true,
                 "--stop-worker" => cfg.stop = true,
@@ -285,6 +299,15 @@ impl Config {
         ensure!(
             !cfg.sandbox || (!cfg.worker && cfg.plan.is_none()),
             "--sandbox requires BUILD actions without a persistent worker"
+        );
+        ensure!(
+            (cfg.remote_cache.is_none() && cfg.remote_executor.is_none())
+                || (!cfg.modules.offline && cfg.plan.is_none()),
+            "remote services require an online BUILD invocation"
+        );
+        ensure!(
+            cfg.remote_executor.is_none() || !cfg.sandbox,
+            "the remote worker owns its sandbox policy"
         );
         ensure!(cfg.jobs > 0, "jobs must be positive");
         let default_target = cfg.target.is_empty();
@@ -483,6 +506,16 @@ impl Store<'_> {
                 out = cfg.cache.join(id).join("out")
             }
         }
+        if !entry.exists()
+            && let Some(cache) = &cfg.remote_cache
+        {
+            cache.restore(
+                &entry,
+                &self.pending[name].key,
+                &self.actions[name],
+                &mut self.index,
+            )?;
+        }
         if !out.is_dir() {
             return Ok(None);
         }
@@ -543,7 +576,11 @@ impl Store<'_> {
             }
             fs::write(tmp.join("action.json"), serde_json::to_vec(&a)?)?;
             let mut cmd = Command::new(&cfg.host);
-            cmd.arg("__execute");
+            cmd.arg(if cfg.remote_executor.is_some() {
+                "__remote"
+            } else {
+                "__execute"
+            });
             cmd
         };
         let t = cfg.tools.display();
@@ -575,6 +612,11 @@ impl Store<'_> {
             .env("SOURCE_DATE_EPOCH", "1577836800")
             .stdout(std::io::stderr())
             .stdin(Stdio::null());
+        if let Some(url) = &cfg.remote_executor {
+            cmd.env("FORGE_EXECUTOR", url)
+                .env("FORGE_INSTANCE", &cfg.remote_instance)
+                .env("FORGE_REMOTE_KEY", &job.key);
+        }
         bzlmod::llvm::action(&mut cmd, cfg);
         for dep in job.deps.keys() {
             cmd.env(format!("DEP_{dep}"), &self.results[dep]);
@@ -671,6 +713,11 @@ impl Store<'_> {
                 stage.join("class-delta"),
                 &json!({"from":from,"to":result,"members":members}),
             )?;
+        }
+        if let Some(cache) = &self.cfg.remote_cache
+            && !reuse
+        {
+            cache.upload(&stage.join("out"), &job.key, &self.actions[name])?;
         }
         fs::rename(&stage, &entry)?;
         if let Some(p) = pointer
@@ -829,6 +876,7 @@ fn build(mut cfg: Config) -> Result<()> {
     if let Some(cache) = &go
         && !cfg.verify
         && !cfg.sandbox
+        && cfg.remote_executor.is_none()
         && cfg.query.command.is_empty()
         && !cfg.run
         && !cfg.test
@@ -953,6 +1001,11 @@ fn build(mut cfg: Config) -> Result<()> {
     } else {
         system
     };
+    let system = if let Some(url) = &cfg.remote_executor {
+        sha(serde_json::to_vec(&(&system, url, &cfg.remote_instance))?)
+    } else {
+        system
+    };
     let mut store = Store {
         cfg: &cfg,
         index,
@@ -999,6 +1052,7 @@ fn build(mut cfg: Config) -> Result<()> {
     store.index.save()?;
     if let Some(cache) = &go
         && !cfg.sandbox
+        && cfg.remote_executor.is_none()
     {
         if store.changed_costs {
             publish(&cache.costs, &store.costs)?;
@@ -1034,6 +1088,7 @@ fn build(mut cfg: Config) -> Result<()> {
 fn dispatch() -> Result<()> {
     match env::args().nth(1).as_deref() {
         Some("__repo") | Some("__repo_inner") => isolate::repository(),
+        Some("__remote") => remote::execute(),
         Some("__replay") => scheduler::replay(),
         Some("__execute") => {
             if env::args().nth(2).as_deref() == Some("--sandbox") {
