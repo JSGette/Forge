@@ -123,4 +123,14 @@ genrule(name="amb",outs=["a"],cmd=select({
     (src / "empty").mkdir()
     (src / "empty/BUILD").write_text('filegroup(name="empty",srcs=glob(["*.in"],allow_empty=False))')
     assert "glob matched no files" in cli("query", "//empty", ok=False)
+    (src / "forward").mkdir()
+    (src / "forward/BUILD").write_text("""
+genrule(name="choose", outs=["selected"],cmd=select({
+    ":later":"echo $(COMPILATION_MODE)-$(FLAVOR) > $@",
+    "//conditions:default":"echo fallback > $@",
+}))
+config_setting(name="later", values={"define":"FLAVOR=green"})
+""")
+    assert (Path(cli("//forward:choose")) / "selected").read_text() == "fallback\n"
+    assert (Path(cli("//forward:choose","-c","opt","--define=FLAVOR=green")) / "selected").read_text() == "opt-green\n"
 print("Core tests passed")

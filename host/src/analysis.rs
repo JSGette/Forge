@@ -316,6 +316,15 @@ pub fn analyze(
                         a["python_locations"] = true.into();
                     }
                     a["locations"] = loc;
+                    let cmd = n.attrs["cmd_bash"].as_str().unwrap_or(s(&n.attrs["cmd"]));
+                    for (name, value) in &resolved.settings.defines {
+                        if cmd.contains(&format!("$({name})")) {
+                            a["make"][name] = value.clone().into();
+                        }
+                    }
+                    if cmd.contains("$(COMPILATION_MODE)") {
+                        a["make"]["COMPILATION_MODE"] = resolved.settings.mode().into();
+                    }
                 }
                 _ => {}
             }

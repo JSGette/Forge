@@ -145,6 +145,8 @@ impl Settings {
 #[derive(ProvidesStaticType, Default)]
 struct ContextData {
     settings: Settings,
+    pending: RefCell<HashSet<String>>,
+    late: Option<HashMap<String, J>>,
     project_conditions: bool,
     platform: String,
     declarations_only: bool,
@@ -179,28 +181,44 @@ fn bindings(builder: &mut GlobalsBuilder) {
         let rules = cx.rules.borrow();
         let mut matches: Vec<(String, BTreeSet<String>)> = vec![];
         let host = platform::conditions();
-        for key in strings(&keys.to_json_value()?) {
-            let absolute = label(&cx.pkg, &key);
-            if let Some(rule) = rules
+        let keys = strings(&keys.to_json_value()?);
+        let mut provisional = None;
+        for key in &keys {
+            let absolute = label(&cx.pkg, key);
+            let attrs = rules
                 .iter()
                 .find(|r| r.kind == "config_setting" && r.key == absolute)
-            {
-                let Some(mut tests) = cx.settings.predicates(&rule.attrs) else {
+                .map(|r| &r.attrs)
+                .or_else(|| cx.late.as_ref()?.get(&absolute));
+            if let Some(attrs) = attrs {
+                let Some(mut tests) = cx.settings.predicates(attrs) else {
                     continue;
                 };
-                let constraints = strings(&rule.attrs["constraint_values"]);
+                let constraints = strings(&attrs["constraint_values"]);
                 if !constraints.iter().all(|c| host.contains(c)) {
                     continue;
                 }
                 tests.extend(constraints);
                 if !tests.is_empty() {
-                    matches.push((key, tests));
+                    matches.push((key.clone(), tests));
                 }
-            } else if host.contains(&key)
+            } else if host.contains(key)
                 && (cx.project_conditions || !key.starts_with("//src/conditions:"))
             {
-                matches.push((key.clone(), BTreeSet::from([key])));
+                matches.push((key.clone(), BTreeSet::from([key.clone()])));
+            } else if cx.late.is_none() && pkg(&absolute) == cx.pkg && key != "//conditions:default"
+            {
+                cx.pending.borrow_mut().insert(absolute);
+                provisional.get_or_insert(key.clone());
             }
+        }
+        // An unknown local label may name a config_setting later in this BUILD.
+        // Discard the first evaluation and resolve it strictly on the second pass.
+        if matches.is_empty()
+            && !keys.iter().any(|k| k == "//conditions:default")
+            && let Some(key) = provisional
+        {
+            return Ok(vec![key]);
         }
         let mut selected = vec![];
         for (key, tests) in &matches {
@@ -488,10 +506,8 @@ impl Loader {
     fn load(&mut self, path: &str, p: &str) -> Result<FrozenModule> {
         self.watches.insert(path.into());
         self.go_inputs.path(&self.path(path))?;
-        let ast = parse(
-            path,
-            fs::read_to_string(self.path(path)).with_context(|| path.to_owned())?,
-        )?;
+        let source = fs::read_to_string(self.path(path)).with_context(|| path.to_owned())?;
+        let ast = parse(path, source.clone())?;
         let mut imports = HashMap::new();
         let mut opaque: IndexMap<String, BTreeSet<String>> = IndexMap::new();
         for l in ast.loads() {
@@ -539,7 +555,7 @@ impl Loader {
             }
             imports.insert(spec.into(), self.modules[&k].clone());
         }
-        let cx = ContextData {
+        let mut cx = ContextData {
             settings: self.resolution.settings.clone(),
             project_conditions: self.resolution.adapters.bazel,
             platform: self
@@ -572,7 +588,24 @@ impl Loader {
                 )?,
             );
         }
-        let module = evaluate(ast, &self.globals, Some(&self.base), &imports, &cx)?;
+        let mut module = evaluate(ast, &self.globals, Some(&self.base), &imports, &cx)?;
+        if !cx.pending.get_mut().is_empty() {
+            cx.late = Some(
+                cx.rules
+                    .take()
+                    .into_iter()
+                    .filter(|r| r.kind == "config_setting" && cx.pending.get_mut().contains(&r.key))
+                    .map(|r| (r.key, r.attrs))
+                    .collect(),
+            );
+            module = evaluate(
+                parse(path, source)?,
+                &self.globals,
+                Some(&self.base),
+                &imports,
+                &cx,
+            )?;
+        }
         self.watches.extend(cx.watches.into_inner());
         self.go_inputs.extend(cx.glob_inputs.into_inner());
         for r in cx.rules.into_inner() {

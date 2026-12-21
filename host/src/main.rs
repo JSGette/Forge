@@ -55,14 +55,14 @@ fn sha(b: impl AsRef<[u8]>) -> String {
 mod adapters;
 mod watches;
 use adapters::{Adapters, bazel, datadog};
-use bazel::{archives, history, java};
-use datadog::{go, go_cache, go_exec, go_link};
+
+use datadog::{go_exec, go_link};
 mod analysis;
 mod execute;
 mod rules_rs;
 mod scheduler;
 mod state;
-use history::{Java, Package};
+
 use state::{Index, publish, read};
 use std::env;
 use std::io::{BufRead, BufReader};
@@ -540,16 +540,14 @@ struct Job {
     paths: Vec<PathBuf>,
     record: String,
     deps: IndexMap<String, String>,
-    package: Option<Package>,
+    package: Option<bazel::history::Package>,
     system: String,
 }
 struct Running {
     job: Job,
     started: Instant,
     work: tempfile::TempDir,
-    java: Option<Java>,
-    pointer: Option<PathBuf>,
-    prev: Option<PathBuf>,
+    history: bazel::Incremental,
 }
 struct Store<'a> {
     cfg: &'a Config,
@@ -614,17 +612,8 @@ impl Store<'_> {
             if a["adapter"] == "go" && a["kind"] == "go_library" {
                 record = self.go_inputs(name, &deps, &mut paths);
             }
-            if a["kind"] == "rust_shared_library" {
-                paths.extend([
-                    cfg.root.join("ffi/Cargo.toml"),
-                    cfg.root.join("ffi/Cargo.lock"),
-                ])
-            }
-            if cfg.adapters.bazel && a["kind"] == "package_zip" {
-                package = Package::profile(a, &self.actions);
-                if let Some(p) = &package {
-                    paths.push(cfg.src.join(&p.source))
-                }
+            if cfg.adapters.bazel {
+                package = bazel::inputs(cfg, a, &self.actions, &mut paths);
             }
             record += &a.to_string();
         }
@@ -689,9 +678,7 @@ impl Store<'_> {
         let tmp = work.path();
         let out = tmp.join("stage/out");
         fs::create_dir_all(&out)?;
-        let mut java = None;
-        let mut prev = None;
-        let mut pointer = None;
+        let mut history = bazel::Incremental::default();
         let mut cmd = if let Some(plan) = &cfg.plan {
             telemetry::report("scheduler", format_args!("run {name} {}", &job.key[..12]));
             let mut cmd = Command::new("bash");
@@ -705,18 +692,9 @@ impl Store<'_> {
                 "scheduler",
                 format_args!("run {} {}", s(&a["label"]), &job.key[..12]),
             );
-            if a["kind"] == "java_binary" {
-                java = Some(Java::prepare(
-                    cfg,
-                    &mut self.index,
-                    &mut a,
-                    &job.paths,
-                    &job.record,
-                )?);
-                prev = a["delta"]["previous"].as_str().map(PathBuf::from)
-            }
-            if let Some(p) = &job.package {
-                pointer = p.prepare(cfg, &mut self.index, &job, &self.results, &mut a)?
+            if cfg.adapters.bazel {
+                history =
+                    bazel::Incremental::prepare(cfg, &mut self.index, &job, &self.results, &mut a)?;
             }
             fs::write(tmp.join("action.json"), serde_json::to_vec(&a)?)?;
             let mut cmd = Command::new(&cfg.host);
@@ -764,7 +742,7 @@ impl Store<'_> {
         if cfg.sandbox {
             let mut reads: BTreeSet<_> = job.paths.iter().cloned().collect();
             reads.extend(job.deps.keys().map(|k| self.results[k].clone()));
-            reads.extend(prev.iter().cloned());
+            reads.extend(history.previous.iter().cloned());
             reads.extend(cfg.llvm.iter().cloned());
             reads.insert(cfg.host.clone());
             let a = &self.actions[name];
@@ -785,9 +763,7 @@ impl Store<'_> {
                 job,
                 started,
                 work,
-                java,
-                pointer,
-                prev,
+                history,
             },
         );
         Ok(cmd)
@@ -797,26 +773,13 @@ impl Store<'_> {
             job,
             started,
             work,
-            java,
-            pointer,
-            prev,
+            history,
         } = self.running.remove(name).unwrap();
         let tmp = work.path();
         let entry = self.cfg.cache.join(&job.key);
         let stage = tmp.join("stage");
-        let mut out = stage.join("out");
-        let reuse = prev.is_some() && tmp.join("unchanged").is_file();
-        if let Some(p) = &prev {
-            java.as_ref().unwrap().validate(&mut self.index, p)?;
-            if reuse {
-                fs::remove_dir(&out)?;
-                out = p.join("out");
-                publish(
-                    stage.join("reuse"),
-                    &json!({"key":p.file_name().unwrap().to_string_lossy()}),
-                )?
-            }
-        }
+        let reuse = history.reuse(&mut self.index, tmp, &stage)?;
+        let out = reuse.as_ref().unwrap_or(&stage).join("out");
         ensure!(
             fs::read_dir(&out)?.next().is_some(),
             "{name} produced nothing"
@@ -839,29 +802,14 @@ impl Store<'_> {
             self.index.digest(&[out], "")?
         };
         fs::write(stage.join("digest"), &result)?;
-        if tmp.join("patched").is_file() {
-            let from = self
-                .index
-                .digest(&[prev.as_ref().unwrap().join("out")], "")?;
-            let members: J = serde_json::from_slice(&fs::read(tmp.join("patched"))?)?;
-            publish(
-                stage.join("class-delta"),
-                &json!({"from":from,"to":result,"members":members}),
-            )?;
-        }
+        history.delta(&mut self.index, tmp, &stage, &result)?;
         if let Some(cache) = &self.cfg.remote_cache
-            && !reuse
+            && reuse.is_none()
             && !self.actions[name]["outputs"].is_array()
         {
             cache.upload(&stage.join("out"), &job.key, &self.actions[name])?;
         }
         fs::rename(&stage, &entry)?;
-        if let Some(p) = pointer
-            && tmp.join("blocks").is_file()
-        {
-            let blocks: J = serde_json::from_slice(&fs::read(tmp.join("blocks"))?)?;
-            publish(p, &json!({"key":job.key,"digest":result,"blocks":blocks}))?;
-        }
         if let Some(w) = &mut self.index.watches {
             // A probe may have observed a missing or corrupt digest before
             // this action repaired it. Record the newly published file.
@@ -872,10 +820,8 @@ impl Store<'_> {
             self.costs[name] = json!((3 * old + ms + 2) / 4);
             self.changed_costs = true;
         }
-        let producer = if reuse { prev.unwrap() } else { entry };
-        if let Some(j) = java {
-            j.remember(&mut self.index, &producer)?
-        }
+        let producer = reuse.unwrap_or(entry);
+        history.remember(&mut self.index, tmp, &producer, &job.key, &result)?;
         self.results.insert(name.into(), producer.join("out"));
         if !self.actions.is_null() {
             telemetry::report(
@@ -1028,34 +974,9 @@ fn build_target(cfg: &mut Config) -> Result<()> {
         .open(cfg.cache.join(".lock"))?;
     lock.lock()?;
     if cfg.stop {
-        return java::stop(&cfg.cache);
+        return bazel::java::stop(&cfg.cache);
     }
-    let tool_lock = if cfg.modules.native_agent {
-        telemetry::phase("forge.toolchains");
-        let lock = bzlmod::agent::prepare(cfg)?;
-        telemetry::phase("forge.analysis");
-        Some(lock)
-    } else {
-        None
-    };
-    let go = if datadog::active(cfg) {
-        cfg.go_linker = if cfg.llvm.is_some() && cfg.go_linker != go_link::Linker::System {
-            go_link::Linker::Lld
-        } else {
-            cfg.go_linker.resolve(&cfg.root)?
-        };
-        telemetry::info(
-            "toolchains",
-            if cfg.go_linker == go_link::Linker::Lld {
-                "Go linker: lld"
-            } else {
-                "Go linker: system"
-            },
-        );
-        Some(go_cache::Cache::new(cfg))
-    } else {
-        None
-    };
+    let (tool_lock, go) = datadog::prepare(cfg)?;
     if let Some(cache) = &go
         && !cfg.verify
         && !cfg.sandbox
@@ -1086,10 +1007,7 @@ fn build_target(cfg: &mut Config) -> Result<()> {
         let mut graph = if cfg.resolved.rust.is_some() {
             rules_rs::graph(cfg, &mut index)?
         } else if let Some(cache) = &go {
-            let mut graph = go::analyze(cfg, &mut index, cache)?;
-            toolchains::go(cfg, &mut graph, &mut index)?;
-            go_link::configure(cfg, &mut graph);
-            graph
+            datadog::graph(cfg, &mut index, cache)?
         } else {
             state::graph(cfg)?
         };
@@ -1357,7 +1275,7 @@ fn dispatch() -> Result<()> {
             execute::execute()
         }
         Some("__seed") => {
-            archives::seed(Path::new(&env::args().nth(2).context("missing ZIP")?))?;
+            bazel::archives::seed(Path::new(&env::args().nth(2).context("missing ZIP")?))?;
             Ok(())
         }
         _ => {

@@ -278,3 +278,32 @@ impl Action {
             .arg(&self.out))
     }
 }
+
+// True when Java proved that the previously published output is unchanged.
+pub fn execute_action(ctx: &Action) -> Result<bool> {
+    match s(&ctx.a["kind"]) {
+        _ if !ctx.a["package"].is_null() => ctx.package()?,
+        "cc_binary" => ctx.cc()?,
+        "java_plugin" | "java_binary" => {
+            if java::compile(ctx)? {
+                fs::write(ctx.work.join("unchanged"), "")?;
+                return Ok(true);
+            }
+        }
+        "rust_shared_library" => ctx.rust(true)?,
+        "pkg_tar" => run(Command::new("tar")
+            .args([
+                "--sort=name",
+                "--mtime=@1577836800",
+                "--owner=0",
+                "--group=0",
+                "-cf",
+            ])
+            .arg(env::current_dir()?.join(&ctx.out))
+            .arg("-C")
+            .arg(&ctx.t)
+            .arg("platforms"))?,
+        kind => bail!("unhandled rule {kind}"),
+    }
+    Ok(false)
+}

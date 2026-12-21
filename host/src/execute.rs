@@ -112,16 +112,7 @@ pub fn execute() -> Result<()> {
     let a = &ctx.a;
     let out = &ctx.out;
     match s(&a["kind"]) {
-        _ if !a["package"].is_null() => ctx.package()?,
-        _ if !a["commands"].is_null() => ctx.custom()?,
-        "cc_binary" => ctx.cc()?,
-        "java_plugin" | "java_binary" => {
-            if java::compile(&ctx)? {
-                fs::write(ctx.work.join("unchanged"), "")?;
-                return Ok(());
-            }
-        }
-        "rust_shared_library" => ctx.rust(true)?,
+        _ if !a["commands"].is_null() && a["package"].is_null() => ctx.custom()?,
         "write_file" => fs::write(out, strings(&a["attrs"]["content"]).join("\n"))?,
         "copy_file" => {
             fs::copy(one(&a["inputs"]["src"])?, out)?;
@@ -131,19 +122,11 @@ pub fn execute() -> Result<()> {
             fs::set_permissions(out, fs::Permissions::from_mode(0o755))?;
         }
         "genrule" => ctx.genrule()?,
-        "pkg_tar" => run(Command::new("tar")
-            .args([
-                "--sort=name",
-                "--mtime=@1577836800",
-                "--owner=0",
-                "--group=0",
-                "-cf",
-            ])
-            .arg(env::current_dir()?.join(out))
-            .arg("-C")
-            .arg(&ctx.t)
-            .arg("platforms"))?,
-        k => bail!("unhandled rule {k}"),
+        _ => {
+            if bazel::execute_action(&ctx)? {
+                return Ok(());
+            }
+        }
     }
     let destination = PathBuf::from(env::var("OUT")?);
     let multiple = a["outputs"].is_array();
@@ -195,12 +178,16 @@ pub fn genrule_script(a: &J) -> Result<String> {
     let outputs = output_paths(a);
     let sources = strings(&a["inputs"]["srcs"]);
     let bin = analysis::BIN.trim_end_matches('/');
-    let rule_dir = Path::new(bin).join(pkg);
+    let rule_dir = if pkg.is_empty() {
+        PathBuf::from(bin)
+    } else {
+        Path::new(bin).join(pkg)
+    };
     let mut expanded = String::new();
     let mut offset = 0;
     // Scan once so an escaped dollar or a dollar in a filename isn't expanded twice.
     let re = regex::Regex::new(
-        r"\$(?:[$@<]|\((?:OUTS|SRCS|@D|RULEDIR|BINDIR|GENDIR|(?:locations?|execpaths?|rootpaths?)\s+[^)]+)\))",
+        r"\$(?:[$@<]|\((?:[A-Za-z_][A-Za-z0-9_]*|@D|(?:locations?|execpaths?|rootpaths?)\s+[^)]+)\))",
     )?;
     for token in re.find_iter(script) {
         expanded.push_str(&script[offset..token.start()]);
@@ -224,6 +211,10 @@ pub fn genrule_script(a: &J) -> Result<String> {
                 .to_string(),
             "$(@D)" | "$(RULEDIR)" => rule_dir.display().to_string(),
             "$(BINDIR)" | "$(GENDIR)" => bin.to_owned(),
+            expression if !expression.contains(char::is_whitespace) => {
+                let name = &expression[2..expression.len() - 1];
+                a["make"][name].as_str().unwrap_or(expression).to_owned()
+            }
             expression => {
                 let (mode, spec) = expression[2..expression.len() - 1]
                     .split_once(char::is_whitespace)

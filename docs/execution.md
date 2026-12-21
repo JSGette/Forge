@@ -8,6 +8,25 @@ The development driver enables the [Bazel source adapter](../host/src/adapters/b
 
 The Bazel adapter supplies the prepared repository layout, Java, native compilation and incremental packaging used to build Bazel itself. The Datadog adapter recognizes `go.work` together with `deps/go.MODULE.bazel`. A separate Go workspace can use the prepared Go tools with `--prepared-go` or an existing `go-tools/builder`. A lone `go.work` no longer requires Go tools. Standalone bootstrap is still limited to its supported Rust and Agent workspaces.
 
+## Building with the core
+
+Run the development driver from a workspace or pass `--src`. The [core integration test](../tests/core.py) contains complete BUILD and Starlark examples.
+
+```bash
+./forge build //pkg:pair //pkg:join --src ./project --adapters=none
+./forge build //app -c opt --define FLAVOR=green --src ./project --adapters=none
+./forge query 'attr("tags", "unit", tests(//:all_tests))' --src ./project --adapters=none
+./forge test //:quick //pkg/... --test_tag_filters=unit,-slow --test_env=MODE=ci --src ./project --adapters=none
+```
+
+- **Build roots.** `//pkg` expands to `//pkg:pkg`. The generic planner resolves root aliases and detects alias cycles. Multiple explicit build labels are deduplicated and run sequentially, with one result directory printed per successful label. Use `-k` or `--keep_going` to try the remaining roots after a failure. The scheduler still stops on errors within a root. Native Agent setup and `--dump` require one root.
+- **Generated files.** Local `genrule` supports `cmd_bash`, `cmd`, multiple outputs, individual output labels and filegroups. Single outputs keep the existing basename layout. Multiple outputs preserve package and relative paths under the result directory. The whole directory is cached locally. Remote caches skip these actions, remote execution rejects them and `run` requires one output.
+- **Make variables.** Use `$<`, `$@`, `$(@D)`, `$(SRCS)`, `$(OUTS)`, `$(RULEDIR)`, `$(GENDIR)`, `$(BINDIR)` and the singular and plural forms of `location`, `execpath` and `rootpath`. Use `$$` for a literal dollar. Root paths for generated workspace files omit the Forge output prefix. External runfiles paths remain partial.
+- **Configuration.** Package-local `config_setting` supports `define_values`, `values` for `define` and `compilation_mode`, and host constraints. A more specific matching condition wins. Incomparable matches with different values fail. Forge can reevaluate a package to resolve a later local declaration. General cross-package configuration dependencies, user-defined build settings and arbitrary transitions remain unsupported. `-c` selects `fastbuild` (default), `dbg` or `opt` for configuration and `$(COMPILATION_MODE)`. It does not change language compiler profiles. Repeated `--define NAME=VALUE` sets `$(NAME)` and `ctx.var`.
+- **Starlark actions.** A custom rule may declare a single default file with `ctx.actions.declare_file` and return it through `DefaultInfo`. The core exposes `ctx.label.name`, `ctx.label.package`, `ctx.actions.write(is_executable=True)`, argument lists for `run_shell` and environment maps for `run` and `run_shell`. Use `glob(..., allow_empty=False)` to reject empty results.
+
+For compatibility, the parser skips [known obsolete flags](../host/src/obsolete_flags.txt) marked both `DEPRECATED` and `NO_OP` in the pinned [BazelRulesModule](https://github.com/bazelbuild/bazel/blob/1d29529090d6bd00f701a6b752df43e5868f3a63/src/main/java/com/google/devtools/build/lib/bazel/rules/BazelRulesModule.java). A trailing equals sign in the list marks a flag that consumes a value. Other unknown flags fail, including unrecognized `--incompatible_*` switches. Arguments after `--` pass through unchanged.
+
 ## Inspect without building
 
 ```bash
@@ -29,7 +48,7 @@ The Bazel adapter supplies the prepared repository layout, Java, native compilat
 ./forge test //... --src . --offline --sandbox
 ```
 
-Forge executes the root binary after compilation, including on a local cache hit. Arguments following `--` retain their spelling. Tests support `sh_test` and `rust_test`. Patterns run each matching test sequentially and report failures after all matching targets have run. The two test argument flags `--test_arg` and `--test_filter` pass an argument directly to the program. Rust's default test harness interprets a positional argument as a substring filter. Test result caching, suites, sharding, retries and complete runfiles trees are pending.
+Forge executes the root binary after compilation, including on a local cache hit. Arguments following `--` retain their spelling. Tests support `sh_test` and `rust_test`. Multiple labels, patterns and nested `test_suite` targets expand to a deduplicated list. Empty suites select the package’s non-manual tests. Suite tags filter direct tests by size and tags, requiring all positive tags. Patterns skip manual targets. An explicit label can still select a manual test. `--test_tag_filters` accepts comma-separated alternatives and minus-prefixed exclusions. Use `--test_env=NAME=VALUE` to set a variable or `--test_env=NAME` to copy it from the driver environment. Tests run sequentially and continue after failures unless `--nokeep_going` is set. Use `query 'tests(//:suite)'` to inspect members and `attr("tags", "unit", ...)` to filter loaded rules. The two test argument flags `--test_arg` and `--test_filter` pass an argument directly to the program. Rust's default test harness interprets a positional argument as a substring filter. Test result caching, sharding, retries and complete runfiles trees are pending.
 
 Forge releases the build cache lock before launching a program or test. An unsandboxed program can invoke Forge again using the same cache. A single-output `genrule` with `executable = True` produces an executable file for both local and remote execution.
 

@@ -73,3 +73,39 @@ impl Store<'_> {
         record + " |"
     }
 }
+
+pub fn prepare(cfg: &mut Config) -> Result<(Option<fs::File>, Option<go_cache::Cache>)> {
+    let tool_lock = if cfg.modules.native_agent {
+        telemetry::phase("forge.toolchains");
+        let lock = bzlmod::agent::prepare(cfg)?;
+        telemetry::phase("forge.analysis");
+        Some(lock)
+    } else {
+        None
+    };
+    let go = if datadog::active(cfg) {
+        cfg.go_linker = if cfg.llvm.is_some() && cfg.go_linker != go_link::Linker::System {
+            go_link::Linker::Lld
+        } else {
+            cfg.go_linker.resolve(&cfg.root)?
+        };
+        telemetry::info(
+            "toolchains",
+            if cfg.go_linker == go_link::Linker::Lld {
+                "Go linker: lld"
+            } else {
+                "Go linker: system"
+            },
+        );
+        Some(go_cache::Cache::new(cfg))
+    } else {
+        None
+    };
+    Ok((tool_lock, go))
+}
+pub fn graph(cfg: &Config, index: &mut Index, cache: &go_cache::Cache) -> Result<J> {
+    let mut graph = go::analyze(cfg, index, cache)?;
+    toolchains::go(cfg, &mut graph, index)?;
+    go_link::configure(cfg, &mut graph);
+    Ok(graph)
+}
