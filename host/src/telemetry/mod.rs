@@ -32,6 +32,8 @@ struct Session {
     active: HashMap<String, usize>,
     phase: usize,
     logs: Vec<J>,
+    stream: Option<fs::File>,
+    stream_error: Option<std::io::Error>,
     command: String,
     epoch: u64,
     clock: Instant,
@@ -87,15 +89,21 @@ impl Session {
         self.spans[i].error = error;
     }
     fn log(&mut self, index: usize, level: &str, category: &str, message: &str) {
-        self.logs.push(json!({"time_unix_nano":self.now().to_string(),"trace_id":self.trace,"span_id":self.spans[index].id,"level":level,"category":category,"message":message}))
+        let record = json!({"time_unix_nano":self.now().to_string(),"trace_id":self.trace,"span_id":self.spans[index].id,"level":level,"category":category,"message":message});
+        if let Some(file) = &mut self.stream
+            && let Err(e) = writeln!(file, "{record}")
+        {
+            self.stream_error = Some(e);
+            self.stream = None;
+        }
+        if self.opt.endpoint.is_some() {
+            self.logs.push(record);
+        }
     }
     fn export(&self) -> Result<()> {
         let opt = &self.opt;
-        if let Some(path) = &opt.logs {
-            let mut out = fs::File::create(path)?;
-            for v in &self.logs {
-                writeln!(out, "{v}")?
-            }
+        if let Some(e) = &self.stream_error {
+            bail!("writing log stream: {e}");
         }
         if let Some(path) = &opt.profile {
             let events:Vec<_>=self.spans.iter().map(|p|{
@@ -139,26 +147,18 @@ impl Session {
     }
 }
 fn post(base: &str, kind: &str, bytes: &[u8]) -> Result<()> {
-    let mut proc = Command::new("curl")
-        .args([
-            "--proto",
-            "=https,http",
-            "-fsS",
-            "--max-time",
-            "20",
-            "-H",
-            "Content-Type: application/json",
-            "--data-binary",
-            "@-",
-            "--",
-        ])
-        .arg(format!("{}/v1/{kind}", base.trim_end_matches('/')))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .spawn()?;
-    let write = proc.stdin.take().unwrap().write_all(bytes);
-    ensure!(proc.wait()?.success(), "OTLP {kind} export failed");
-    write?;
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let client = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(20)))
+        .max_redirects(0)
+        .build()
+        .new_agent();
+    let response = client
+        .post(format!("{}/v1/{kind}", base.trim_end_matches('/')))
+        .header("Content-Type", "application/json")
+        .send(bytes)
+        .with_context(|| format!("OTLP {kind} export failed"))?;
+    ensure!(response.status().is_success(), "OTLP {kind} export failed");
     Ok(())
 }
 #[cfg(all(feature = "standalone", target_os = "linux"))]
@@ -216,6 +216,7 @@ pub fn start(cfg: &Config) -> Result<()> {
         parent = p.to_ascii_lowercase();
     }
     let mut ses = Session {
+        stream: opt.logs.as_ref().map(fs::File::create).transpose()?,
         opt,
         trace,
         invocation,
@@ -224,12 +225,13 @@ pub fn start(cfg: &Config) -> Result<()> {
         active: HashMap::new(),
         phase: 0,
         logs: vec![],
+        stream_error: None,
         epoch: SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos() as u64,
         clock: Instant::now(),
     };
     let name = format!("forge.{}", ses.command);
     let flags = json!({"forge.invocation_id":ses.invocation,"forge.target":cfg.target,"forge.flags.jobs":cfg.jobs,"forge.flags.verify":cfg.verify,
-        "forge.flags.graph":cfg.graph,"forge.flags.worker":cfg.worker,"forge.flags.fast_link":cfg.fast_link,
+        "forge.flags.graph":cfg.graph,"forge.flags.sandbox":cfg.sandbox,"forge.flags.worker":cfg.worker,"forge.flags.fast_link":cfg.fast_link,
         "forge.flags.go_linker":match cfg.go_linker{go_link::Linker::Auto=>"auto",go_link::Linker::Lld=>"lld",_=>"system"},
         "forge.flags.profile":ses.opt.profile.is_some(),"forge.flags.registry_count":cfg.modules.registry.len(),
         "forge.flags.offline":cfg.modules.offline,"forge.flags.ignore_dev_dependency":cfg.modules.nodev,
@@ -329,7 +331,38 @@ pub fn execute(name: &str, cmd: &mut Command) -> Result<()> {
         scope.spawn(|| capture("stdout", Box::new(out)));
         capture("stderr", Box::new(err))
     });
-    let status = child.wait()?;
+    // A per-PID wait avoids counting other actions running in parallel.
+    use std::os::unix::process::ExitStatusExt;
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
+    let mut raw = 0;
+    loop {
+        let pid = unsafe { libc::wait4(child.id() as _, &mut raw, 0, usage.as_mut_ptr()) };
+        if pid > 0 {
+            break;
+        }
+        let err = std::io::Error::last_os_error();
+        if err.kind() != std::io::ErrorKind::Interrupted {
+            return Err(err.into());
+        }
+    }
+    let usage = unsafe { usage.assume_init() };
+    let micros = |t: libc::timeval| t.tv_sec * 1_000_000 + i64::from(t.tv_usec);
+    let status = std::process::ExitStatus::from_raw(raw);
+    with(|s| {
+        if let Some(&i) = s.active.get(name) {
+            let attrs = &mut s.spans[i].attrs;
+            attrs["process.cpu.user_us"] = json!(micros(usage.ru_utime));
+            attrs["process.cpu.system_us"] = json!(micros(usage.ru_stime));
+            attrs["process.memory.max_rss_bytes"] =
+                json!(usage.ru_maxrss * if cfg!(target_os = "macos") { 1 } else { 1024 });
+            attrs["process.io.input_blocks"] = json!(usage.ru_inblock);
+            attrs["process.io.output_blocks"] = json!(usage.ru_oublock);
+            attrs["process.page_faults.major"] = json!(usage.ru_majflt);
+            attrs["process.page_faults.minor"] = json!(usage.ru_minflt);
+            attrs["process.context_switches.voluntary"] = json!(usage.ru_nvcsw);
+            attrs["process.context_switches.involuntary"] = json!(usage.ru_nivcsw);
+        }
+    });
     ensure!(status.success(), "{name} exited with {status}");
     Ok(())
 }

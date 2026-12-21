@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 from threading import Thread
 
 forge = Path(__file__).resolve().parents[1] / "forge"
@@ -110,6 +111,7 @@ def validate_otlp():
 with tempfile.TemporaryDirectory() as folder:
     tmp = Path(folder)
     (tmp / "BUILD").write_text('''
+genrule(name="live", outs=["live.txt"], cmd="echo ready; while ! test -f $SRC/release; do sleep .05; done; echo done > $@")
 genrule(name="ok", outs=["good"], cmd="echo hello; echo warning >&2; echo 42 > $@")
 genrule(name="fail", outs=["bad"], cmd="echo failure >&2; exit 2")
 ''')
@@ -161,6 +163,23 @@ genrule(name="fail", outs=["bad"], cmd="echo failure >&2; exit 2")
                 assert read_binary(tmp / "bin") == events[:-1]
         return logs, result.stdout.strip()
 
+    live = subprocess.Popen([forge, "build", "//:live", *args], stdout=subprocess.PIPE)
+    try:
+        for _ in range(150):
+            if (tmp / "logs").exists() and '"message":"ready"' in (tmp / "logs").read_text():
+                break
+            time.sleep(.02)
+        else:
+            raise AssertionError("action log was not streamed")
+        assert live.poll() is None
+    finally:
+        (tmp / "release").touch()
+        live.wait(timeout=10)
+    assert live.returncode == 0
+    stats = next(row["args"] for row in json.loads((tmp / "profile").read_text())["traceEvents"]
+                 if "process.cpu.user_us" in row["args"])
+    assert stats["process.memory.max_rss_bytes"] > 0
+    assert stats["process.io.input_blocks"] >= 0
     logs, out = invoke("//:ok", *publish)
     assert (Path(out) / "good").read_text().strip() == "42"
     assert {"stdout", "stderr"} <= {log["category"] for log in logs}
