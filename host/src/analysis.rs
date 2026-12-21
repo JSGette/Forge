@@ -1,6 +1,7 @@
 use super::*;
 use loader::*;
 mod custom;
+pub use custom::select_groups;
 pub const BIN: &str = "bazel-out/forge/bin/";
 #[path = "adapters/bazel/analysis.rs"]
 mod project;
@@ -46,6 +47,7 @@ struct Mapping<'a> {
     outputs: HashMap<String, String>,
     multi: HashMap<String, Vec<String>>,
     defaults: HashMap<String, Vec<String>>,
+    output_groups: HashMap<String, J>,
 }
 impl Mapping<'_> {
     fn files(&self, k: &str) -> Vec<String> {
@@ -66,7 +68,44 @@ impl Mapping<'_> {
             _ => self.expand(n, "srcs"),
         }
     }
+    fn provider_key<'b>(&'b self, mut key: &'b str) -> &'b str {
+        // Topology has already ruled out alias cycles.
+        while self.loader.nodes[key].kind == "alias" {
+            let Some(dep) = self.loader.nodes[key].edge("actual").first() else {
+                break;
+            };
+            key = dep;
+        }
+        key
+    }
+    fn locations(&self, n: &Rule) -> Result<J> {
+        let mut locations = json!({});
+        for (attr, refs) in n.refs() {
+            for (raw, dep) in refs.iter().zip(n.edge(&attr)) {
+                let key = self.loader.resolution.remap(pkg(&n.key), raw)?;
+                locations[raw] = if self.loader.outputs.contains_key(&key) {
+                    json!([format!("{BIN}{}", filename(&key))])
+                } else {
+                    json!(self.files(dep))
+                };
+            }
+        }
+        Ok(locations)
+    }
     fn expand(&self, r: &Rule, e: &str) -> Vec<String> {
+        if r.kind == "filegroup"
+            && e == "srcs"
+            && let Some(group) = r.attrs["output_group"]
+                .as_str()
+                .filter(|v| !matches!(*v, "" | "default"))
+        {
+            return r
+                .edge(e)
+                .iter()
+                .filter_map(|key| self.output_groups.get(self.provider_key(key)))
+                .flat_map(|groups| strings(&groups[group]))
+                .collect();
+        }
         if !r.edge(e).iter().any(|key| self.multi.contains_key(key)) {
             return r.edge(e).iter().flat_map(|x| self.files(x)).collect();
         }
@@ -211,6 +250,7 @@ pub fn analyze(
         outputs: HashMap::new(),
         multi: HashMap::new(),
         defaults: HashMap::new(),
+        output_groups: HashMap::new(),
     };
     // Keep provider objects on the same heap across the topological traversal.
     starlark::environment::Module::with_temp_heap(|module| -> Result<()> {
@@ -313,25 +353,13 @@ pub fn analyze(
                     a["collect"] = json!(files);
                 }
                 "genrule" | "sh_binary" | "sh_test" => {
-                    let mut loc = json!({});
+                    let mut loc = map.locations(n)?;
                     if let Some(paths) = map.multi.get(&n.key) {
                         a["outputs"] = json!(paths);
                     }
                     for file in strings(&n.attrs["outs"]) {
                         let key = label(pkg(&n.key), &file);
                         loc[&key] = json!([format!("{BIN}{}", filename(&key))]);
-                    }
-                    for k in n.refs().values().flatten() {
-                        let key = l.resolution.remap(pkg(&n.key), k)?;
-                        loc[k] = if l
-                            .outputs
-                            .get(&key)
-                            .is_some_and(|producer| map.multi.contains_key(producer))
-                        {
-                            json!([format!("{BIN}{}", filename(&key))])
-                        } else {
-                            json!(map.files(l.outputs.get(&key).unwrap_or(&key)))
-                        }
                     }
                     if resolved.adapters.bazel
                         && loc
@@ -380,6 +408,7 @@ pub fn analyze(
         }
         Ok(())
     })?;
+    custom::select_dependencies(&mut actions)?;
     Ok((
         json!({"root":root,"toolchains":bindings,"packages":l.packages,"modules":l.modules.keys().collect::<Vec<_>>(),"targets":targets,"actions":actions}),
         l.watches,

@@ -23,9 +23,51 @@ Run the development driver from a workspace or pass `--src`. The [core integrati
 - **Generated files.** Local `genrule` supports `cmd_bash`, `cmd`, multiple outputs, individual output labels and filegroups. Single outputs keep the existing basename layout. Multiple outputs preserve package and relative paths under the result directory. The whole directory is cached locally. Remote caches skip these actions, remote execution rejects them and `run` requires one output.
 - **Make variables.** Use `$<`, `$@`, `$(@D)`, `$(SRCS)`, `$(OUTS)`, `$(RULEDIR)`, `$(GENDIR)`, `$(BINDIR)` and the singular and plural forms of `location`, `execpath` and `rootpath`. Use `$$` for a literal dollar. Root paths for generated workspace files omit the Forge output prefix. External runfiles paths remain partial.
 - **Configuration.** Package-local `config_setting` supports `define_values`, `values` for `define` and `compilation_mode`, and host constraints. A more specific matching condition wins. Incomparable matches with different values fail. Forge can reevaluate a package to resolve a later local declaration. General cross-package configuration dependencies, user-defined build settings and arbitrary transitions remain unsupported. `-c` selects `fastbuild` (default), `dbg` or `opt` for configuration and `$(COMPILATION_MODE)`. It does not change language compiler profiles. Repeated `--define NAME=VALUE` sets `$(NAME)` and `ctx.var`.
-- **Starlark actions.** A custom rule may declare a single default file with `ctx.actions.declare_file` and return it through `DefaultInfo`. The core exposes `ctx.label.name`, `ctx.label.package`, `ctx.actions.write(is_executable=True)`, argument lists for `run_shell` and environment maps for `run` and `run_shell`. Use `glob(..., allow_empty=False)` to reject empty results.
+- **Starlark actions.** Local rules can produce multiple files, expose output groups and define tests. Use `glob(..., allow_empty=False)` to reject empty results.
 
 For compatibility, the parser skips [known obsolete flags](../host/src/obsolete_flags.txt) marked both `DEPRECATED` and `NO_OP` in the pinned [BazelRulesModule](https://github.com/bazelbuild/bazel/blob/1d29529090d6bd00f701a6b752df43e5868f3a63/src/main/java/com/google/devtools/build/lib/bazel/rules/BazelRulesModule.java). A trailing equals sign in the list marks a flag that consumes a value. Other unknown flags fail, including unrecognized `--incompatible_*` switches. For `run` and `test` with a target before `--`, remaining arguments pass through unchanged. In `test -- //... -//pkg/...`, they are target patterns.
+
+## Starlark rules and output groups
+
+The [action examples](../tests/starlark-actions.py) cover `attr.output`, `attr.output_list`, `ctx.outputs` and `ctx.actions.declare_file` with an optional sibling. Predeclared files have individual BUILD labels. A rule can return a subset through `DefaultInfo(files=depset(...))`. That subset determines what a consumer sees through the rule label. Private intermediate files stay in the action workspace. A provider-only rule can have an empty result directory.
+
+Forge checks that each declared file has one producer. It orders `write`, `expand_template`, `run` and `run_shell` by declared inputs and rejects cycles. All commands of a rule share one scheduler task and cache key. Single-file results use the basename layout. Local results with multiple files preserve package-relative paths under the workspace package directory. They bypass the remote action cache. For `run` on a multi-file rule, set `DefaultInfo(executable=...)`.
+
+Use `ctx.actions.args()` with `add`, `add_all` and `add_joined` for argument lists. `ctx.expand_location` resolves declared dependency labels and supports `short_paths=True`. The available files come from the rule's label attributes. Forge uses eager, deduplicated lists for `depset` and exposes `to_list()`. Use `ctx.attr.src[DefaultInfo].files` or `ctx.files.src` for the dependency's files.
+
+For example, put the following in `generate.bzl`.
+
+```python
+def _generate(ctx):
+    main = ctx.actions.declare_file("result.txt")
+    details = ctx.actions.declare_file("details.txt")
+    ctx.actions.write(main, "ready")
+    ctx.actions.write(details, ctx.var["COMPILATION_MODE"])
+    return [
+        DefaultInfo(files = depset([main])),
+        OutputGroupInfo(report = depset([details])),
+    ]
+
+generate = rule(implementation = _generate)
+```
+
+In `BUILD`, use a filegroup to make the report available under a separate label.
+
+```python
+load(":generate.bzl", "generate")
+
+generate(name = "example")
+filegroup(name = "report", srcs = [":example"], output_group = "report")
+```
+
+```bash
+./forge build //:example --adapters=none
+./forge build //:example --adapters=none --output_groups=report
+./forge build //:example --adapters=none --output_groups=+report
+./forge build //:report --adapters=none
+```
+
+An unprefixed group replaces the default selection. Use `+` or `-` to modify the selection, for example `--output_groups=+report,-default`. The core supports [named groups](../tests/output-groups.py) made of files generated by the current rule. Group selection can skip commands whose outputs are unused. Forge still schedules dependencies at rule granularity. Tree artifacts, arbitrary forwarded files in output groups and complete Bazel target objects remain unsupported.
 
 ## Workspace options
 
@@ -70,9 +112,11 @@ Forge applies `common`, then `build` for builds, tests, runs and configured or a
 ./forge test //... --src . --offline --sandbox
 ```
 
-`run` launches the root executable even on a compilation cache hit. `test` can reuse a previous result. Arguments following `--` retain their spelling. Tests support `sh_test` and `rust_test`. Multiple labels, patterns and nested `test_suite` targets expand to a deduplicated list. Empty suites select the package’s non-manual tests. Suite tags filter direct tests by size and tags, requiring all positive tags. Patterns skip manual targets. An explicit label can still select a manual test. `--test_tag_filters` accepts comma-separated alternatives and minus-prefixed exclusions. Use `--test_env=NAME=VALUE` to set a variable or `--test_env=NAME` to copy it from the driver environment. Tests run sequentially and continue after failures unless `--nokeep_going` is set. Use `query 'tests(//:suite)'` to inspect members and `attr("tags", "unit", ...)` to filter loaded rules. The two test argument flags `--test_arg` and `--test_filter` pass an argument directly to the program. Rust's default test harness interprets a positional argument as a substring filter.
+`run` launches the root executable even on a compilation cache hit. `test` can reuse a previous result. Arguments following `--` retain their spelling. Tests support `sh_test`, `rust_test` and Starlark rules declared with `test=True`. Multiple labels, patterns and nested `test_suite` targets expand to a deduplicated list. Empty suites select the package’s non-manual tests. Suite tags filter direct tests by size and tags, requiring all positive tags. Patterns skip manual targets. An explicit label can still select a manual test. `--test_tag_filters` accepts comma-separated alternatives and minus-prefixed exclusions. Use `--test_env=NAME=VALUE` to set a variable or `--test_env=NAME` to copy it from the driver environment. Tests run sequentially and continue after failures unless `--nokeep_going` is set. Use `query 'tests(//:suite)'` to inspect members and `attr("tags", "unit", ...)` to filter loaded rules. The two test argument flags `--test_arg` and `--test_filter` pass an argument directly to the program. Rust's default test harness interprets a positional argument as a substring filter.
 
-Shell targets run in a temporary `_main` directory under `RUNFILES_DIR`. Their tree includes source files, `data`, generated files and transitive `sh_library` dependencies. Use `$(location :file)` or `$(rootpath :file)` in rule `args` and `env` for a path relative to that directory. Use `$(rlocationpath :file)` with `RUNFILES_DIR`. Plural forms join paths with spaces. Rule `env` overrides `env_inherit` and `--test_env` overrides both. Command-line program arguments stay literal. External repository mappings, runfiles manifests and Rust runfiles trees remain unsupported.
+A [Starlark test](../tests/starlark-tests.py) must return `DefaultInfo(executable=...)`. Use `ctx.runfiles(files=..., transitive_files=...)` and its `merge` or `merge_all` methods to assemble runtime files. Pass the result through `DefaultInfo(runfiles=...)`. The generic planner supports source files, outputs of direct dependencies and files generated by the test rule itself.
+
+Shell targets and Starlark executables with runfiles run in a temporary `_main` directory under `RUNFILES_DIR`. Their tree includes source files, `data`, generated files and transitive `sh_library` dependencies. Use `$(location :file)` or `$(rootpath :file)` in rule `args` and `env` for a path relative to that directory. Use `$(rlocationpath :file)` with `RUNFILES_DIR`. Plural forms join paths with spaces. Rule `env` overrides `env_inherit` and `--test_env` overrides both. Command-line program arguments stay literal. External repository mappings, runfiles manifests and Rust runfiles trees remain unsupported.
 
 For `sh_test`, a `shard_count` above one sets `TEST_SHARD_INDEX` (zero-based), `TEST_TOTAL_SHARDS` and `TEST_SHARD_STATUS_FILE`. The test must touch that file to acknowledge sharding. Each attempt gets its own `TEST_TMPDIR`. `--runs_per_test=N` repeats all shards with a one-based `TEST_RUN_NUMBER`. Failed executions get up to three attempts for `flaky=True` and one otherwise. Override this limit with `--flaky_test_attempts=1` through `10` or reset it with `default`. These flags accept global counts only. See [the shell integration tests](../tests/runfiles.py).
 

@@ -25,14 +25,15 @@ def _pair(ctx):
     ctx.actions.write(log, "hidden")
     return [DefaultInfo(files=depset([f,g,f])), Info(list=depset([g]))]
 pair = rule(implementation=_pair, attrs={
-    "src":attr.label(allow_single_file=True), "header":attr.output(),
+    "src":attr.label(allow_single_file=True), "header":attr.output(mandatory=True),
     "parts":attr.output_list()})
 
 def _manifest(ctx):
     deps = [t[DefaultInfo].files for t in ctx.attr.srcs]
     all = depset(transitive=deps)
-    lines = ctx.actions.args()
-    lines.add("--mode", ctx.var["COMPILATION_MODE"], format="mode=%s")
+    if ctx.expand_location("$(locations :pair)", short_paths=True) != "pkg/a/file pkg/b/file":
+        fail("bad location expansion")
+    lines = ctx.actions.args().add("--mode", ctx.var["COMPILATION_MODE"], format="mode=%s")
     lines.add_all("--items", all, map_each=lambda f: f.basename,
         before_each="-f", uniquify=True, terminate_with="--")
     lines.add_joined(all, map_each=lambda f: f.basename, join_with=",", format_joined="files=%s")
@@ -61,9 +62,13 @@ def _bad(ctx):
         ctx.actions.run_shell(inputs=[one], outputs=[two], command="exit 9")
         ctx.actions.run_shell(inputs=[two], outputs=[one], command="exit 9")
 bad = rule(implementation=_bad)
+def _overwrite(ctx):
+    f = ctx.actions.declare_file("a/file")
+    ctx.actions.write(f, "bad")
+overwrite = rule(implementation=_overwrite,attrs={"src":attr.label()})
 ''')
     (pkg / "BUILD").write_text('''
-load(":rules.bzl","pair","manifest","scripts","bad")
+load(":rules.bzl","pair","manifest","scripts","bad","overwrite")
 pair(name="pair", src="demo.in", header="a/file", parts=["b/file","build.log"])
 alias(name="redirect",actual=":pair")
 genrule(name="joined",srcs=[":pair"],outs=["combined"],cmd="cat $(locations :pair) > $@")
@@ -73,6 +78,7 @@ scripts(name="scripts")
 bad(name="duplicate")
 bad(name="cycle")
 bad(name="missing")
+overwrite(name="overwrite",src=":pair")
 ''')
 
     def cli(*args, ok=True):
@@ -98,9 +104,13 @@ bad(name="missing")
     assert cli("run", "//pkg:scripts", "--sandbox") == "script"
     assert "multiple actions generate" in cli("//pkg:duplicate", ok=False)
     assert "cycle through" in cli("//pkg:cycle", ok=False)
+    assert "overwrites dependency" in cli("//pkg:overwrite", ok=False)
     assert "missing declared output" in cli("//pkg:missing", ok=False)
     graph, = json.loads(cli("aquery", "//pkg:pair"))
     assert [a["mnemonic"] for a in graph["commands"]] == ["TemplateExpand", "RunShell", "Write"]
     (pkg / "demo.in").write_text("changed\n")
     assert (Path(cli("//pkg:joined")) / "combined").read_text() == "changed\nsecond\n"
+    with (pkg / "BUILD").open("a") as out:
+        out.write('pair(name="incomplete")\n')
+    assert "missing mandatory attribute header" in cli("//pkg:incomplete", ok=False)
 print("Starlark action tests passed")

@@ -10,8 +10,22 @@ fn relative(path: &str) -> &str {
     path.strip_prefix(analysis::BIN).unwrap_or(path)
 }
 
-fn runfiles(cfg: &Config, a: &J, results: &HashMap<String, PathBuf>, root: &Path) -> Result<()> {
+fn runfiles(
+    cfg: &Config,
+    a: &J,
+    results: &HashMap<String, PathBuf>,
+    out: &Path,
+    root: &Path,
+) -> Result<()> {
     let mut generated = HashMap::new();
+    for path in strings(&a["runtime_outputs"]) {
+        let file = if a["outputs"].is_array() {
+            relative(&path)
+        } else {
+            basename(&path)
+        };
+        generated.insert(path.clone(), out.join(file));
+    }
     for (id, value) in a["deps"].as_object().context("missing dependencies")? {
         let dir = &results[id];
         if let Some(path) = value.as_str() {
@@ -83,7 +97,7 @@ struct Program<'a> {
     reads: BTreeSet<PathBuf>,
     args: Vec<String>,
     env: IndexMap<String, String>,
-    files: Option<(&'a J, &'a HashMap<String, PathBuf>)>,
+    files: Option<(&'a J, &'a HashMap<String, PathBuf>, &'a Path)>,
     settings: options::Settings,
 }
 
@@ -94,8 +108,8 @@ impl Program<'_> {
         let work = temp.path();
         let tree = work.join("runfiles");
         let workspace = tree.join("_main");
-        let cwd = if let Some((action, results)) = self.files {
-            runfiles(cfg, action, results, &workspace)?;
+        let cwd = if let Some((action, results, out)) = self.files {
+            runfiles(cfg, action, results, out, &workspace)?;
             &workspace
         } else if cfg.sandbox {
             work
@@ -208,7 +222,7 @@ pub fn launch(
             .settings(if cfg.test { &a["attrs"] } else { &J::Null })?,
     };
     if a["runfiles"].is_array() {
-        program.files = Some((a, results));
+        program.files = Some((a, results, out));
         let pattern =
             regex::Regex::new(r"\$(?:\$|\((locations?|rootpaths?|rlocationpaths?)\s+([^)]+)\))")?;
         for arg in &mut program.args {

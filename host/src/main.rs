@@ -118,6 +118,7 @@ struct Config {
     test_cache: program::CacheMode,
     test_output: program::Output,
     more_targets: Vec<String>,
+    output_groups: Vec<String>,
     keep_going: Option<bool>,
     test_tags: Vec<String>,
     runs: Option<u32>,
@@ -223,6 +224,16 @@ impl Config {
                     cfg.settings.mode = Some(mode);
                 }
                 "--output" => cfg.query.output = value()?,
+                "--output_groups" => {
+                    let groups = value()?;
+                    for group in groups.split(',') {
+                        ensure!(
+                            !group.trim_start_matches(['+', '-']).is_empty(),
+                            "empty output group"
+                        );
+                        cfg.output_groups.push(group.to_owned());
+                    }
+                }
                 "--test_tag_filters" => {
                     cfg.test_tags = value()?
                         .split(',')
@@ -368,7 +379,7 @@ impl Config {
                 a if a.starts_with("-j") => cfg.jobs = a[2..].parse()?,
                 "-h" | "--help" => {
                     println!(
-                        "forge query|cquery|aquery EXPR [--output label|label_kind|json]\nforge run LABEL [-- ARGS...]\nforge test LABEL... [--test_tag_filters=LIST] [--test_size_filters=LIST] [--test_lang_filters=LIST] [--test_timeout_filters=LIST] [--test_timeout=SECONDS] [--test_sharding_strategy=explicit|disabled|forced=N] [--test_env=NAME=VALUE] [--cache_test_results=auto|yes|no] [--test_output=all|errors|summary|streamed] [--runs_per_test=N] [--flaky_test_attempts=N] [-- ARGS...]\nforge build LABEL_OR_PATTERN... [-k] [-c fastbuild|dbg|opt] [--define NAME=VALUE]\nConfiguration: --workspace_rc --bazelrc=FILE --config=NAME --ignore_all_rc_files\nProject adapters: --adapters=bazel,datadog (default) or --adapters=none\nUse --sandbox for per-action filesystem and network isolation.\nRemote services: --remote_cache URL (http, https, grpc, grpcs), --remote_executor URL, --remote_instance_name NAME\nAuthentication: --credential_helper [DOMAIN=]PATH (repeatable), --credential_helper_timeout 10s, --credential_helper_cache_duration 30m"
+                        "forge query|cquery|aquery EXPR [--output label|label_kind|json]\nforge run LABEL [-- ARGS...]\nforge test LABEL... [--test_tag_filters=LIST] [--test_size_filters=LIST] [--test_lang_filters=LIST] [--test_timeout_filters=LIST] [--test_timeout=SECONDS] [--test_sharding_strategy=explicit|disabled|forced=N] [--test_env=NAME=VALUE] [--cache_test_results=auto|yes|no] [--test_output=all|errors|summary|streamed] [--runs_per_test=N] [--flaky_test_attempts=N] [-- ARGS...]\nforge build LABEL_OR_PATTERN... [--output_groups=LIST] [-k] [-c fastbuild|dbg|opt] [--define NAME=VALUE]\nConfiguration: --workspace_rc --bazelrc=FILE --config=NAME --ignore_all_rc_files\nProject adapters: --adapters=bazel,datadog (default) or --adapters=none\nUse --sandbox for per-action filesystem and network isolation.\nRemote services: --remote_cache URL (http, https, grpc, grpcs), --remote_executor URL, --remote_instance_name NAME\nAuthentication: --credential_helper [DOMAIN=]PATH (repeatable), --credential_helper_timeout 10s, --credential_helper_cache_duration 30m"
                     );
                     if cfg!(feature = "standalone") {
                         println!(
@@ -1040,6 +1051,7 @@ fn build_target(cfg: &mut Config) -> Result<()> {
         && cfg.query.command.is_empty()
         && !cfg.run
         && !cfg.test
+        && cfg.output_groups.is_empty()
         && !cfg.graph
         && cfg.dump.is_none()
         && let Some(out) = cache.hit()
@@ -1067,6 +1079,7 @@ fn build_target(cfg: &mut Config) -> Result<()> {
         } else {
             state::graph(cfg)?
         };
+        analysis::select_groups(&mut graph, cfg)?;
         graph["bzlmod"] = cfg.resolved.data.clone();
         if !cfg.resolved.roots.is_empty() {
             for a in graph["actions"].as_object_mut().unwrap().values_mut() {
@@ -1088,8 +1101,9 @@ fn build_target(cfg: &mut Config) -> Result<()> {
                     .unwrap()
                     .values()
                     .any(|a| a["label"] == graph["root"]
-                        && matches!(s(&a["kind"]), "rust_test" | "sh_test")),
-                "test requires a rust_test or sh_test target"
+                        && (matches!(s(&a["kind"]), "rust_test" | "sh_test")
+                            || a["attrs"]["_forge_test"] == true)),
+                "test requires a rust_test, sh_test or Starlark test target"
             );
         }
         if let Some(p) = &cfg.dump {

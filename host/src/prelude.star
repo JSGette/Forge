@@ -10,6 +10,17 @@ distribs = ignore
 def DefaultInfo(**fields):
     return struct(_forge_provider = DefaultInfo, **fields)
 
+def _runfiles(files = [], transitive_files = None):
+    contents = depset(files, transitive = [transitive_files] if transitive_files != None else [])
+    def merge(other):
+        return _runfiles(transitive_files = depset(transitive = [contents, other.files]))
+    def merge_all(others):
+        return _runfiles(transitive_files = depset(transitive = [contents] + [item.files for item in others]))
+    return struct(files = contents, merge = merge, merge_all = merge_all)
+
+def OutputGroupInfo(**fields):
+    return struct(_forge_provider = OutputGroupInfo, _forge_groups = fields, **fields)
+
 def transition(implementation, inputs, outputs):
     def apply(attr):
         settings = {"//command_line_option:platforms": [forge_platform()]}
@@ -62,7 +73,7 @@ def builtin(kind):
 
 def attribute(kind):
     def make(default = None, **kwargs):
-        return (kind, default)
+        return (kind, default, kwargs.get("mandatory", False))
     return make
 
 attr = struct(**{k: attribute(k) for k in ["label", "label_list", "output", "output_list", "string", "bool", "int", "string_list", "int_list", "string_dict", "string_list_dict"]})
@@ -74,6 +85,11 @@ def rule(implementation, attrs = {}, **kwargs):
     def register(**kw):
         values = dict(defaults)
         values.update(kw)
+        for key, spec in attrs.items():
+            if spec[2] and values.get(key) == None:
+                fail("missing mandatory attribute " + key + " for " + kw["name"])
+        if kwargs.get("test"):
+            values["_forge_test"] = True
         if kwargs.get("toolchains"):
             values["toolchains"] = kwargs["toolchains"]
         if kwargs.get("cfg") != None:
@@ -127,6 +143,7 @@ def make_args():
         else:
             items.append(arg_name_or_value)
         items.append(format % path(value) if format != None else path(value))
+        return result_args
     def convert(seq, map_each, format_each, uniquify):
         result = []
         seen = {}
@@ -145,7 +162,7 @@ def make_args():
     def add_all(arg_name_or_values, values = None, map_each = None, format_each = None, before_each = None, omit_if_empty = True, uniquify = False, terminate_with = None, **kwargs):
         words = convert(arg_name_or_values if values == None else values, map_each, format_each, uniquify)
         if not words and omit_if_empty:
-            return
+            return result_args
         if values != None:
             items.append(arg_name_or_values)
         for word in words:
@@ -154,15 +171,18 @@ def make_args():
             items.append(word)
         if terminate_with != None:
             items.append(terminate_with)
+        return result_args
     def add_joined(arg_name_or_values, values = None, *, join_with, map_each = None, format_each = None, format_joined = None, omit_if_empty = True, uniquify = False, **kwargs):
         words = convert(arg_name_or_values if values == None else values, map_each, format_each, uniquify)
         if not words and omit_if_empty:
-            return
+            return result_args
         if values != None:
             items.append(arg_name_or_values)
         text = join_with.join(words)
         items.append(format_joined % text if format_joined != None else text)
-    return struct(items = items, add = add, add_all = add_all, add_joined = add_joined)
+        return result_args
+    result_args = struct(items = items, add = add, add_all = add_all, add_joined = add_joined)
+    return result_args
 
 def toolchain_info(impl, attrs, paths):
     files = struct(**{k: file(v, "") for k, v in paths.items()})
@@ -206,7 +226,8 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
             for edge in edges.get(k, []):
                 info = dict(providers.get(edge["key"], {}))
                 if DefaultInfo not in info:
-                    info[DefaultInfo] = DefaultInfo(files = depset([file(p, owners.get(p, "")) for p in edge["files"]]))
+                    target_files = [file(p, owners.get(p, "")) for p in edge["files"]]
+                    info[DefaultInfo] = DefaultInfo(files = depset(target_files), default_runfiles = _runfiles(target_files))
                 targets.append(info)
             attrs[k] = targets if kind == "label_list" else (targets[0] if targets else None)
             if kind == "label":
@@ -218,6 +239,29 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
         else:
             empty = {"string": "", "bool": False, "int": 0, "string_list": [], "int_list": [], "string_dict": {}, "string_list_dict": {}}
             attrs[k] = values.get(k, empty.get(kind))
+    def expand_location(input, targets = [], short_paths = False):
+        # Label resolution has already happened on the dependency edges.
+        locations = {edge.get("spec", edge["key"]): edge["files"] for entries in edges.values() for edge in entries}
+        parts = input.split("$(")
+        text = parts[0]
+        for part in parts[1:]:
+            expression, close, rest = part.partition(")")
+            mode, space, spec = expression.partition(" ")
+            if mode not in ["location", "locations"] or not space or not close:
+                text += "$(" + part
+                continue
+            spec = spec.strip()
+            if not spec.startswith("//") and not spec.startswith("@"):
+                spec = "//" + pkg + ":" + spec.lstrip(":")
+            elif spec.startswith("//") and ":" not in spec:
+                spec += ":" + spec.split("/")[-1]
+            if spec not in locations:
+                fail("undeclared location " + spec)
+            paths = locations[spec]
+            if mode == "location" and len(paths) != 1:
+                fail("location requires one file for " + spec)
+            text += " ".join([p.removeprefix(bin_dir + "/") if short_paths else p for p in paths]) + rest
+        return text
     predeclared = list(declared.values())
     commands = []
     def flatten(arguments):
@@ -229,16 +273,30 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
                 argv.append(path(arg))
         return argv
     def run(executable, arguments = [], outputs = [], mnemonic = "Run", env = {}, inputs = [], tools = [], **kwargs):
-        commands.append(dict(mnemonic = mnemonic, argv = [path(executable)] + flatten(arguments), env = env, inputs = [path(executable)] + [path(x) for x in _as_list(inputs) + _as_list(tools)], outputs = [path(p) for p in outputs]))
+        commands.append(dict(mnemonic = mnemonic, argv = [path(executable)] + flatten(arguments), env = env, inputs = [path(executable)] + [path(x) for x in list(_as_list(inputs)) + list(_as_list(tools))], outputs = [path(p) for p in outputs]))
     def run_shell(command, outputs, env = {}, mnemonic = "RunShell", arguments = [], inputs = [], tools = [], **kwargs):
-        commands.append(dict(mnemonic = mnemonic, shell = command, arguments = flatten(arguments), env = env, inputs = [path(x) for x in _as_list(inputs) + _as_list(tools)], outputs = [path(p) for p in outputs]))
+        commands.append(dict(mnemonic = mnemonic, shell = command, arguments = flatten(arguments), env = env, inputs = [path(x) for x in list(_as_list(inputs)) + list(_as_list(tools))], outputs = [path(p) for p in outputs]))
     def write(output, content, is_executable = False):
         text = "\n".join(content.items) + "\n" if hasattr(content, "items") else content
         commands.append(dict(mnemonic = "Write", text = text, executable = is_executable, outputs = [path(output)]))
     def expand_template(template, output, substitutions = {}, is_executable = False):
         commands.append(dict(mnemonic = "TemplateExpand", template = template.path, inputs = [template.path], substitutions = substitutions, executable = is_executable, outputs = [output.path]))
     actions = struct(run = run, run_shell = run_shell, write = write, args = make_args, declare_file = declare_file, expand_template = expand_template)
-    result = impl(struct(label = target, var = variables, bin_dir = struct(path = bin_dir), genfiles_dir = struct(path = bin_dir), toolchains = {k: _provider(v) for k, v in bindings.items()}, actions = actions, files = struct(**files), file = struct(**single), executable = struct(**single), attr = struct(**attrs), outputs = struct(**outputs)))
+    result = impl(struct(
+        label = target,
+        var = variables,
+        bin_dir = struct(path = bin_dir),
+        genfiles_dir = struct(path = bin_dir),
+        toolchains = {k: _provider(v) for k, v in bindings.items()},
+        actions = actions,
+        runfiles = _runfiles,
+        expand_location = expand_location,
+        files = struct(**files),
+        file = struct(**single),
+        executable = struct(**single),
+        attr = struct(**attrs),
+        outputs = struct(**outputs),
+    ))
     provided = {}
     if type(result) == "struct":
         result = [result]
@@ -249,19 +307,30 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
         if key in provided:
             fail("duplicate provider on " + label)
         provided[key] = value
+    groups = getattr(provided.get(OutputGroupInfo), "_forge_groups", {})
+    group_files = {name: [f.path for f in _as_list(files)] for name, files in groups.items()}
     default = provided.get(DefaultInfo)
     executable = getattr(default, "executable", None)
     defaults = getattr(default, "files", None)
     if defaults == None:
-        defaults = predeclared or ([executable] if executable != None else declared.values())
+        defaults = predeclared or ([executable] if executable != None else ([] if groups else declared.values()))
     defaults = list(_as_list(defaults))
     if executable != None and executable.path not in [f.path for f in defaults]:
         defaults.append(executable)
-    if not defaults:
-        fail("expected a declared default output for " + label)
-    provided[DefaultInfo] = DefaultInfo(files = depset(defaults), executable = executable)
+    runtime = getattr(default, "runfiles", None) or getattr(default, "default_runfiles", None)
+    if values.get("_forge_test") and executable == None:
+        fail("test rule requires DefaultInfo(executable=...) for " + label)
+    provided[DefaultInfo] = DefaultInfo(files = depset(defaults), executable = executable, default_runfiles = runtime or _runfiles())
     providers[label] = provided
-    return dict(commands = commands, declared = declared.keys(), predeclared = [f.path for f in predeclared], defaults = [f.path for f in defaults], executable = executable.path if executable != None else None)
+    return dict(
+        commands = commands,
+        groups = group_files,
+        declared = declared.keys(),
+        predeclared = [f.path for f in predeclared],
+        defaults = [f.path for f in defaults],
+        executable = executable.path if executable != None else None,
+        runfiles = [f.path for f in runtime.files.to_list()] if runtime != None else None,
+    )
 
 platform_common = struct(ToolchainInfo = struct)
 

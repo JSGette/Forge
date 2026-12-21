@@ -44,7 +44,7 @@ impl Tests {
         suite_tags: &[String],
     ) -> Result<()> {
         match rule.kind.as_str() {
-            "rust_test" | "sh_test" => {
+            _ if rule.is_test() => {
                 let t = tags(&rule);
                 if matches(&t, filters, false) && matches(&t, suite_tags, true) {
                     self.selected.insert(rule.key);
@@ -65,7 +65,7 @@ impl Tests {
                 let tests = strings(&rule.attrs["tests"]);
                 if tests.is_empty() {
                     for r in toolchains::expand(l, &format!("//{p}:all"), "*")? {
-                        if matches!(r.kind.as_str(), "rust_test" | "sh_test") && !manual(&r) {
+                        if r.is_test() && !manual(&r) {
                             self.add(l, r, filters, &selected)?;
                         }
                     }
@@ -80,7 +80,7 @@ impl Tests {
                 self.expanded.insert(rule.key);
             }
             _ => bail!(
-                "test requires a rust_test, sh_test or test_suite, got {}",
+                "test requires a rust_test, sh_test, Starlark test or test_suite, got {}",
                 rule.key
             ),
         }
@@ -151,7 +151,7 @@ pub fn select(
                 continue;
             }
             match rule.kind.as_str() {
-                "test_suite" | "sh_test" | "rust_test" => {
+                _ if rule.kind == "test_suite" || rule.is_test() => {
                     matches.add(l, rule, tags, &[])?;
                 }
                 // Metadata declarations have no output action.
