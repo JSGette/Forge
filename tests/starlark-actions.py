@@ -1,0 +1,106 @@
+"""Declared outputs, command dependencies and providers without project adapters."""
+import json
+from pathlib import Path
+import tempfile
+import subprocess
+
+forge = Path(__file__).resolve().parents[1] / "forge"
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    pkg = src / "pkg"
+    pkg.mkdir()
+    (pkg / "demo.in").write_text("name=@name@;mode=@mode@\n")
+    (pkg / "rules.bzl").write_text('''
+Info = provider(fields = ["list"])
+def _pair(ctx):
+    f = ctx.outputs.header
+    g, log = ctx.outputs.parts
+    tmp = ctx.actions.declare_file("generated.in", sibling=f)
+    if tmp.dirname != f.dirname or tmp.is_source or ctx.file.src.extension != "in":
+        fail("bad file metadata")
+    ctx.actions.run_shell(inputs=depset([tmp]), outputs=[f, g],
+        arguments=[tmp, f, g], command='cat "$1" > "$2"; echo second > "$3"')
+    ctx.actions.expand_template(template=ctx.file.src, output=tmp,
+        substitutions={"@name@":ctx.attr.name, "@mode@":ctx.var["COMPILATION_MODE"]})
+    ctx.actions.write(log, "hidden")
+    return [DefaultInfo(files=depset([f,g,f])), Info(list=depset([g]))]
+pair = rule(implementation=_pair, attrs={
+    "src":attr.label(allow_single_file=True), "header":attr.output(),
+    "parts":attr.output_list()})
+
+def _manifest(ctx):
+    deps = [t[DefaultInfo].files for t in ctx.attr.srcs]
+    all = depset(transitive=deps)
+    lines = ctx.actions.args()
+    lines.add("--mode", ctx.var["COMPILATION_MODE"], format="mode=%s")
+    lines.add_all("--items", all, map_each=lambda f: f.basename,
+        before_each="-f", uniquify=True, terminate_with="--")
+    lines.add_joined(all, map_each=lambda f: f.basename, join_with=",", format_joined="files=%s")
+    lines.add(ctx.attr.other[Info].list.to_list()[0].basename)
+    ctx.actions.write(ctx.outputs.list, lines)
+manifest = rule(implementation=_manifest, attrs={
+    "srcs":attr.label_list(allow_files=True), "other":attr.label(), "list":attr.output()})
+
+def _scripts(ctx):
+    script = ctx.actions.declare_file("scripts/run.sh")
+    text = ctx.actions.declare_file("text.txt")
+    ctx.actions.write(text, "hello")
+    ctx.actions.write(script, "#!/bin/sh\\necho script\\n", is_executable=True)
+    return DefaultInfo(files=depset([text,script]), executable=script)
+scripts = rule(implementation=_scripts)
+
+def _bad(ctx):
+    one = ctx.actions.declare_file("one")
+    two = ctx.actions.declare_file("two")
+    if ctx.attr.name == "duplicate":
+        ctx.actions.write(one,"first")
+        ctx.actions.write(one,"second")
+    elif ctx.attr.name == "missing":
+        ctx.actions.write(one,"only")
+    else:
+        ctx.actions.run_shell(inputs=[one], outputs=[two], command="exit 9")
+        ctx.actions.run_shell(inputs=[two], outputs=[one], command="exit 9")
+bad = rule(implementation=_bad)
+''')
+    (pkg / "BUILD").write_text('''
+load(":rules.bzl","pair","manifest","scripts","bad")
+pair(name="pair", src="demo.in", header="a/file", parts=["b/file","build.log"])
+alias(name="redirect",actual=":pair")
+genrule(name="joined",srcs=[":pair"],outs=["combined"],cmd="cat $(locations :pair) > $@")
+filegroup(name="pick",srcs=[":build.log"])
+manifest(name="manifest",srcs=[":pair",":pick",":demo.in",":a/file"],other=":redirect",list="report")
+scripts(name="scripts")
+bad(name="duplicate")
+bad(name="cycle")
+bad(name="missing")
+''')
+
+    def cli(*args, ok=True):
+        result = subprocess.run([forge, *args, "--src", src, "--cache", src / ".cache",
+                                 "--adapters=none", "--offline"], capture_output=True,
+                                text=True, timeout=60)
+        assert (result.returncode == 0) == ok, result
+        return result.stdout.strip() if ok else result.stderr
+
+    result = Path(cli("build", "//pkg:pair", "--sandbox"))
+    assert (result / "pkg/a/file").read_text() == "name=pair;mode=fastbuild\n"
+    assert (result / "pkg/b/file").read_text() == "second\n"
+    assert (result / "pkg/build.log").read_text() == "hidden"
+    assert not (result / "pkg/a/generated.in").exists()
+    assert Path(cli("build", "//pkg:a/file", "--sandbox")) == result
+    assert (Path(cli("build", "//pkg:pick")) / "pkg/build.log").read_text() == "hidden"
+    joined = Path(cli("build", "//pkg:joined", "-c", "opt"))
+    assert (joined / "combined").read_text() == "name=pair;mode=opt\nsecond\n"
+    report = Path(cli("build", "//pkg:manifest"))
+    assert (report / "report").read_text().splitlines() == [
+        "--mode","mode=fastbuild","--items","-f","file","-f","build.log","-f","demo.in","--",
+        "files=file,file,build.log,demo.in","file"]
+    assert cli("run", "//pkg:scripts", "--sandbox") == "script"
+    assert "multiple actions generate" in cli("//pkg:duplicate", ok=False)
+    assert "cycle through" in cli("//pkg:cycle", ok=False)
+    assert "missing declared output" in cli("//pkg:missing", ok=False)
+    graph, = json.loads(cli("aquery", "//pkg:pair"))
+    assert [a["mnemonic"] for a in graph["commands"]] == ["TemplateExpand", "RunShell", "Write"]
+    (pkg / "demo.in").write_text("changed\n")
+    assert (Path(cli("//pkg:joined")) / "combined").read_text() == "changed\nsecond\n"
+print("Starlark action tests passed")

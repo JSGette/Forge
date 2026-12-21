@@ -1103,7 +1103,7 @@ fn build_target(cfg: &mut Config) -> Result<()> {
                     "remote execution requires single-output actions"
                 );
                 ensure!(
-                    !cfg.run || a["label"] != graph["root"],
+                    !cfg.run || a["label"] != graph["root"] || a["executable"].is_string(),
                     "run requires a single output"
                 );
             }

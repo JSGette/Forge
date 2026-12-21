@@ -187,7 +187,15 @@ pub fn launch(
     let mut program = Program {
         cfg,
         reads,
-        exe: out.join(basename(s(&a["out"]))),
+        exe: out.join(if a["outputs"].is_array() {
+            relative(
+                a["executable"]
+                    .as_str()
+                    .context("missing executable output")?,
+            )
+        } else {
+            basename(s(&a["out"]))
+        }),
         args: strings(if a["args"].is_array() {
             &a["args"]
         } else {

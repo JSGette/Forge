@@ -236,7 +236,7 @@ pub fn analyze(cfg: &Config, index: &mut Index, cache: &go_cache::Cache) -> Resu
                     bail!("expected one generated input on {}", r.key)
                 };
                 let input = format!("inputs/{}", id(&dep.key));
-                let out = r.attrs["out"].as_str().context("declared output")?;
+                r.attrs["out"].as_str().context("declared output")?;
                 let selected =
                     json!({"types":{(ty):{"provider":{"zstdinfo":{"binary":"forge-tool:zstd"}}}}});
                 // Interpret the project's rule. Only the toolchain provider is native.
@@ -247,7 +247,8 @@ pub fn analyze(cfg: &Config, index: &mut Index, cache: &go_cache::Cache) -> Resu
                         providers,
                         r,
                         &json!({"src":[input]}),
-                        out,
+                        "",
+                        &json!({"src":[{"key":dep.key,"files":[input]}]}),
                         &json!({(input):pkg(&dep.key)}),
                         &selected,
                     )

@@ -616,9 +616,35 @@ impl Loader {
         for r in cx.rules.into_inner() {
             let k = r.key.clone();
             validate(&k)?;
-            let mut outs = strings(&r.attrs["outs"]);
-            if let Some(o) = r.attrs["out"].as_str() {
-                outs.push(o.into())
+            let mut outs = vec![];
+            if r.implementation.is_some() {
+                for (field, kind) in &r.schema {
+                    match kind.as_str() {
+                        "output" if !r.attrs[field].is_null() => {
+                            outs.push(
+                                r.attrs[field]
+                                    .as_str()
+                                    .context("expected output name")?
+                                    .to_owned(),
+                            );
+                        }
+                        "output_list" => outs.extend(strings(&r.attrs[field])),
+                        _ => {}
+                    }
+                }
+                for name in &outs {
+                    ensure!(
+                        !name.contains(':')
+                            && !name.starts_with('@')
+                            && name.split('/').all(|c| !matches!(c, "" | "." | "..")),
+                        "invalid output name {name}"
+                    );
+                }
+            } else {
+                outs = strings(&r.attrs["outs"]);
+                if let Some(o) = r.attrs["out"].as_str() {
+                    outs.push(o.into())
+                }
             }
             if r.kind == "java_binary" {
                 outs.push(format!("{}_deploy.jar", name(&k)))
@@ -756,7 +782,8 @@ impl Loader {
         providers: Value<'v>,
         r: &Rule,
         inputs: &J,
-        out: &str,
+        directory: &str,
+        edges: &J,
         owners: &J,
         selected: &J,
     ) -> Result<J> {
@@ -777,7 +804,7 @@ impl Loader {
                 h.alloc(json!(r.schema)),
                 h.alloc(&r.attrs),
                 h.alloc(inputs),
-                h.alloc(out),
+                h.alloc(directory),
                 h.alloc(pkg(&r.key)),
                 h.alloc(owners),
                 h.alloc(
@@ -788,10 +815,16 @@ impl Loader {
                         .map(|(k, v)| (k.clone(), v["provider"].clone()))
                         .collect::<J>(),
                 ),
-                h.alloc(json!(r.edges)),
+                h.alloc(edges),
                 h.alloc(&r.key),
                 providers,
-                h.alloc(json!(self.resolution.settings.defines)),
+                h.alloc({
+                    let mut variables = json!(self.resolution.settings.defines);
+                    variables["COMPILATION_MODE"] = self.resolution.settings.mode().into();
+                    variables["BINDIR"] = analysis::BIN.trim_end_matches('/').into();
+                    variables["GENDIR"] = variables["BINDIR"].clone();
+                    variables
+                }),
             ];
             ev.eval_function(h.access_owned_frozen_value(&run), &args, &[])
                 .map_err(|e| anyhow!("{e}"))?

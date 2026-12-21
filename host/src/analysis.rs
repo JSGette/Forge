@@ -1,5 +1,6 @@
 use super::*;
 use loader::*;
+mod custom;
 pub const BIN: &str = "bazel-out/forge/bin/";
 #[path = "adapters/bazel/analysis.rs"]
 mod project;
@@ -14,6 +15,7 @@ fn output(n: &Rule) -> Result<String> {
     let base = name(&n.key);
     let a = &n.attrs;
     let out = match n.kind.as_str() {
+        _ if n.implementation.is_some() => base.to_owned(),
         "java_binary" => format!("{base}_deploy.jar"),
         "java_plugin" => format!("{base}.jar"),
         "rust_shared_library" => format!("lib{base}.so"),
@@ -43,10 +45,11 @@ struct Mapping<'a> {
     loader: &'a Loader,
     outputs: HashMap<String, String>,
     multi: HashMap<String, Vec<String>>,
+    defaults: HashMap<String, Vec<String>>,
 }
 impl Mapping<'_> {
     fn files(&self, k: &str) -> Vec<String> {
-        if let Some(paths) = self.multi.get(k) {
+        if let Some(paths) = self.defaults.get(k).or_else(|| self.multi.get(k)) {
             return paths.clone();
         }
         if let Some(o) = self.outputs.get(k) {
@@ -207,6 +210,7 @@ pub fn analyze(
         loader: &l,
         outputs: HashMap::new(),
         multi: HashMap::new(),
+        defaults: HashMap::new(),
     };
     // Keep provider objects on the same heap across the topological traversal.
     starlark::environment::Module::with_temp_heap(|module| -> Result<()> {
@@ -218,7 +222,7 @@ pub fn analyze(
             let out = output(n)?;
             map.outputs.insert(n.key.clone(), out.clone());
             owners[&out] = pkg(&n.key).into();
-            if n.kind == "genrule" {
+            if n.kind == "genrule" && n.implementation.is_none() {
                 let outs = strings(&n.attrs["outs"]);
                 ensure!(!outs.is_empty(), "{} requires outs", n.key);
                 if outs.len() > 1 {
@@ -267,35 +271,24 @@ pub fn analyze(
             let mut tools: BTreeSet<_> = ext.iter().filter_map(|x| external(&l, x)).collect();
             let mut a = json!({"label":n.key,"kind":n.kind,"out":out,"deps":depmap,"inputs":inputs,"attrs":n.attrs,"externals":ext});
             if n.implementation.is_some() {
-                let mut recorded = l
+                let directory = format!("{BIN}{}", pkg(&n.key));
+                let recorded = l
                     .commands(
                         &module,
                         providers,
                         n,
                         &inputs,
-                        &out,
+                        directory.trim_end_matches('/'),
+                        &map.target_inputs(n)?,
                         &owners,
                         &bindings[&n.key],
                     )
                     .with_context(|| n.key.clone())?;
-                let output = recorded["output"]
-                    .as_str()
-                    .context("missing action output")?;
-                if output != out {
-                    ensure!(
-                        output.starts_with(BIN)
-                            && !output
-                                .split('/')
-                                .any(|part| matches!(part, "" | "." | "..")),
-                        "invalid declared output {output}"
-                    );
-                    map.outputs.insert(n.key.clone(), output.to_owned());
-                    owners[output] = pkg(&n.key).into();
-                    a["out"] = output.into();
-                }
-                a["commands"] = recorded["commands"].take();
+                map.record(n, recorded, &mut owners, &mut a)
+                    .with_context(|| n.key.clone())?;
             }
             match n.kind.as_str() {
+                _ if n.implementation.is_some() => {}
                 "filegroup" | "sh_library" | "source" | "test_suite" => {
                     let files = if n.kind == "source" {
                         vec![filename(&n.key)]

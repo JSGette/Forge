@@ -145,7 +145,7 @@ pub fn execute() -> Result<()> {
             file.is_file() && !file.is_symlink(),
             "missing regular file {path}"
         );
-        if executable(a) {
+        if executable(a) || a["executable"] == path {
             fs::set_permissions(file, fs::Permissions::from_mode(0o755))?;
         }
         let dest = destination.join(if multiple {
@@ -262,9 +262,21 @@ pub fn run_steps(a: &J) -> Result<()> {
         for output in strings(&step["outputs"]) {
             ensure_parent(Path::new(&output))?;
         }
-        if let Some(text) = step["text"].as_str() {
+        if step["text"].is_string() || step["template"].is_string() {
             let output = one(&step["outputs"])?;
-            fs::write(output, text)?;
+            if let Some(template) = step["template"].as_str() {
+                let mut text = fs::read_to_string(template)?;
+                for (key, value) in step["substitutions"]
+                    .as_object()
+                    .context("template substitutions")?
+                {
+                    text =
+                        text.replace(key, value.as_str().context("expected string substitution")?);
+                }
+                fs::write(output, text)?;
+            } else {
+                fs::write(output, s(&step["text"]))?;
+            }
             if step["executable"] == true {
                 fs::set_permissions(output, fs::Permissions::from_mode(0o755))?;
             }

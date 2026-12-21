@@ -24,8 +24,36 @@ def transition(implementation, inputs, outputs):
         return value[0]
     return apply
 
-def depset(direct = [], transitive = [], **kwargs):
-    return direct + [x for dep in transitive for x in dep]
+def _as_list(value):
+    return value.to_list() if hasattr(value, "to_list") else value
+
+def depset(direct = [], order = "default", transitive = []):
+    if order not in ["default", "preorder", "postorder", "topological"]:
+        fail("unknown depset order " + order)
+    children = []
+    for dep in transitive:
+        if order != "default" and dep.order not in ["default", order]:
+            fail("incompatible depset orders")
+        children.append(dep.to_list())
+    values = []
+    seen = {}
+    if order == "topological":
+        groups = [reversed(group) for group in reversed(children)] + [reversed(direct)]
+    elif order == "preorder":
+        groups = [direct] + children
+    else:
+        groups = children + [direct]
+    for group in groups:
+        for value in group:
+            key = value.path if hasattr(value, "path") else value
+            if key not in seen:
+                seen[key] = True
+                values.append(value)
+    if order == "topological":
+        values = list(reversed(values))
+    def to_list():
+        return list(values)
+    return struct(order = order, to_list = to_list)
 
 def builtin(kind):
     def register(*args, **kwargs):
@@ -75,16 +103,66 @@ def Label(x):
     return forge_label(x)
 
 def file(p, owner):
-    return struct(path = p, short_path = p.removeprefix("bazel-out/forge/bin/"), basename = p.split("/")[-1], owner = struct(package = owner))
+    short = p.removeprefix("bazel-out/forge/bin/")
+    base = p.split("/")[-1]
+    return struct(
+        path = p,
+        short_path = short,
+        dirname = p.rpartition("/")[0],
+        basename = base,
+        extension = base.rpartition(".")[2] if "." in base else "",
+        is_source = short == p,
+        is_directory = False,
+        owner = struct(package = owner),
+    )
 
 def path(x):
-    return x if type(x) == "string" else x.path
+    return x.path if hasattr(x, "path") else str(x)
 
 def make_args():
     items = []
-    def add_all(seq, map_each = None):
-        items.extend([map_each(x) if map_each else x for x in seq])
-    return struct(items = items, add = items.append, add_all = add_all)
+    def add(arg_name_or_value, value = None, format = None):
+        if value == None:
+            value = arg_name_or_value
+        else:
+            items.append(arg_name_or_value)
+        items.append(format % path(value) if format != None else path(value))
+    def convert(seq, map_each, format_each, uniquify):
+        result = []
+        seen = {}
+        for x in _as_list(seq):
+            mapped = map_each(x) if map_each else x
+            if mapped == None:
+                continue
+            for v in (mapped if type(mapped) == "list" else [mapped]):
+                word = path(v)
+                if format_each != None:
+                    word = format_each % word
+                if not uniquify or word not in seen:
+                    result.append(word)
+                    seen[word] = True
+        return result
+    def add_all(arg_name_or_values, values = None, map_each = None, format_each = None, before_each = None, omit_if_empty = True, uniquify = False, terminate_with = None, **kwargs):
+        words = convert(arg_name_or_values if values == None else values, map_each, format_each, uniquify)
+        if not words and omit_if_empty:
+            return
+        if values != None:
+            items.append(arg_name_or_values)
+        for word in words:
+            if before_each != None:
+                items.append(before_each)
+            items.append(word)
+        if terminate_with != None:
+            items.append(terminate_with)
+    def add_joined(arg_name_or_values, values = None, *, join_with, map_each = None, format_each = None, format_joined = None, omit_if_empty = True, uniquify = False, **kwargs):
+        words = convert(arg_name_or_values if values == None else values, map_each, format_each, uniquify)
+        if not words and omit_if_empty:
+            return
+        if values != None:
+            items.append(arg_name_or_values)
+        text = join_with.join(words)
+        items.append(format_joined % text if format_joined != None else text)
+    return struct(items = items, add = add, add_all = add_all, add_joined = add_joined)
 
 def toolchain_info(impl, attrs, paths):
     files = struct(**{k: file(v, "") for k, v in paths.items()})
@@ -99,46 +177,71 @@ def _provider_field(v):
 def _provider(values):
     return struct(**{k: _provider_field(v) for k, v in values.items()})
 
-def record_commands(impl, schema, values, inputs, out, pkg, owners, bindings, edges, label, providers, variables):
+def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindings, edges, label, providers, variables):
     files = {}
     single = {}
-    attrs = {}
+    target = struct(name = label.rsplit(":", 1)[1], package = pkg)
+    attrs = {"name": target.name}
+    outputs = {}
+    declared = {}
+    bin_dir = "bazel-out/forge/bin"
+    def declare_file(name, sibling = None):
+        if any([part in ["", ".", ".."] for part in name.split("/")]):
+            fail("invalid output name " + name)
+        parent = directory
+        if sibling != None:
+            if sibling.owner.package != pkg:
+                fail("sibling must belong to the same package")
+            relative = sibling.short_path.rpartition("/")[0]
+            parent = bin_dir + ("/" + relative if relative else "")
+        result = file((parent + "/" if parent else "") + name, pkg)
+        if result.path in declared:
+            fail("duplicate declared output " + result.path)
+        declared[result.path] = result
+        return result
     for k, kind in schema.items():
         if kind in ["label", "label_list"]:
-            files[k] = [file(p, owners[p]) for p in inputs.get(k, [])]
-            targets = [providers.get(key, {}) for key in edges.get(k, [])]
+            files[k] = [file(p, owners.get(p, "")) for p in inputs.get(k, [])]
+            targets = []
+            for edge in edges.get(k, []):
+                info = dict(providers.get(edge["key"], {}))
+                if DefaultInfo not in info:
+                    info[DefaultInfo] = DefaultInfo(files = depset([file(p, owners.get(p, "")) for p in edge["files"]]))
+                targets.append(info)
             attrs[k] = targets if kind == "label_list" else (targets[0] if targets else None)
-            if kind == "label" and files[k]:
-                single[k] = files[k][0]
+            if kind == "label":
+                single[k] = files[k][0] if len(files[k]) == 1 else None
+        elif kind == "output":
+            outputs[k] = declare_file(values[k]) if values.get(k) != None else None
+        elif kind == "output_list":
+            outputs[k] = [declare_file(name) for name in values.get(k, [])]
         else:
-            attrs[k] = values.get(k)
+            empty = {"string": "", "bool": False, "int": 0, "string_list": [], "int_list": [], "string_dict": {}, "string_list_dict": {}}
+            attrs[k] = values.get(k, empty.get(kind))
+    predeclared = list(declared.values())
     commands = []
     def flatten(arguments):
         argv = []
         for arg in arguments:
             if hasattr(arg, "items"):
-                argv.extend([path(x) for x in arg.items])
+                argv.extend(arg.items)
             else:
                 argv.append(path(arg))
         return argv
-    def run(executable, arguments = [], outputs = [], mnemonic = "Run", env = {}, **kwargs):
-        commands.append(dict(mnemonic = mnemonic, argv = [path(executable)] + flatten(arguments), env = env, outputs = [path(p) for p in outputs]))
-    def run_shell(command, outputs, env = {}, mnemonic = "RunShell", arguments = [], **kwargs):
-        commands.append(dict(mnemonic = mnemonic, shell = command, arguments = flatten(arguments), env = env, outputs = [path(p) for p in outputs]))
+    def run(executable, arguments = [], outputs = [], mnemonic = "Run", env = {}, inputs = [], tools = [], **kwargs):
+        commands.append(dict(mnemonic = mnemonic, argv = [path(executable)] + flatten(arguments), env = env, inputs = [path(executable)] + [path(x) for x in _as_list(inputs) + _as_list(tools)], outputs = [path(p) for p in outputs]))
+    def run_shell(command, outputs, env = {}, mnemonic = "RunShell", arguments = [], inputs = [], tools = [], **kwargs):
+        commands.append(dict(mnemonic = mnemonic, shell = command, arguments = flatten(arguments), env = env, inputs = [path(x) for x in _as_list(inputs) + _as_list(tools)], outputs = [path(p) for p in outputs]))
     def write(output, content, is_executable = False):
-        commands.append(dict(mnemonic = "Write", text = content, executable = is_executable, outputs = [path(output)]))
-    declared = []
-    def declare_file(name, sibling = None):
-        if any([part in ["", ".", ".."] for part in name.split("/")]):
-            fail("invalid output name " + name)
-        directory = sibling.path.rsplit("/", 1)[0] if sibling != None else "bazel-out/forge/bin" + ("/" + pkg if pkg else "")
-        result = file(directory + "/" + name, pkg)
-        declared.append(result)
-        return result
-    actions = struct(run = run, run_shell = run_shell, write = write, args = make_args, declare_file = declare_file)
-    target = struct(name = label.rsplit(":", 1)[1], package = pkg)
-    result = impl(struct(label = target, var = variables, toolchains = {k: _provider(v) for k, v in bindings.items()}, actions = actions, files = struct(**files), file = struct(**single), executable = struct(**single), attr = struct(**attrs), outputs = struct(out = file(out, pkg))))
+        text = "\n".join(content.items) + "\n" if hasattr(content, "items") else content
+        commands.append(dict(mnemonic = "Write", text = text, executable = is_executable, outputs = [path(output)]))
+    def expand_template(template, output, substitutions = {}, is_executable = False):
+        commands.append(dict(mnemonic = "TemplateExpand", template = template.path, inputs = [template.path], substitutions = substitutions, executable = is_executable, outputs = [output.path]))
+    actions = struct(run = run, run_shell = run_shell, write = write, args = make_args, declare_file = declare_file, expand_template = expand_template)
+    result = impl(struct(label = target, var = variables, bin_dir = struct(path = bin_dir), genfiles_dir = struct(path = bin_dir), toolchains = {k: _provider(v) for k, v in bindings.items()}, actions = actions, files = struct(**files), file = struct(**single), executable = struct(**single), attr = struct(**attrs), outputs = struct(**outputs)))
     provided = {}
+    if type(result) == "struct":
+        result = [result]
     for value in (result or []):
         if not hasattr(value, "_forge_provider"):
             continue
@@ -146,17 +249,20 @@ def record_commands(impl, schema, values, inputs, out, pkg, owners, bindings, ed
         if key in provided:
             fail("duplicate provider on " + label)
         provided[key] = value
-    if "out" not in values and "outs" not in values and declared:
-        defaults = getattr(provided.get(DefaultInfo), "files", declared)
-        if len(defaults) != 1 or defaults[0].path not in [f.path for f in declared]:
-            fail("expected one declared default output for " + label)
-        out = defaults[0].path
-    if DefaultInfo not in provided:
-        provided[DefaultInfo] = DefaultInfo(files = depset([file(out, pkg)]))
+    default = provided.get(DefaultInfo)
+    executable = getattr(default, "executable", None)
+    defaults = getattr(default, "files", None)
+    if defaults == None:
+        defaults = predeclared or ([executable] if executable != None else declared.values())
+    defaults = list(_as_list(defaults))
+    if executable != None and executable.path not in [f.path for f in defaults]:
+        defaults.append(executable)
+    if not defaults:
+        fail("expected a declared default output for " + label)
+    provided[DefaultInfo] = DefaultInfo(files = depset(defaults), executable = executable)
     providers[label] = provided
-    if not any([out in cmd["outputs"] for cmd in commands]):
-        fail("missing declared output " + out)
-    return dict(commands = commands, output = out)
+    return dict(commands = commands, declared = declared.keys(), predeclared = [f.path for f in predeclared], defaults = [f.path for f in defaults], executable = executable.path if executable != None else None)
+
 platform_common = struct(ToolchainInfo = struct)
 
 def provider(doc = None, fields = None, **kwargs):
