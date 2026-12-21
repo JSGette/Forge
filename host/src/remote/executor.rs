@@ -115,12 +115,12 @@ pub fn execute() -> Result<()> {
         .enable_all()
         .build()?;
     runtime.block_on(async {
-        tokio::time::timeout(std::time::Duration::from_secs(300), send(blobs, key, out))
+        tokio::time::timeout(std::time::Duration::from_secs(300), send(blobs, key, &a))
             .await
             .context("REAPI timeout")?
     })
 }
-async fn send(blobs: Blobs, action: Digest, out: &str) -> Result<()> {
+async fn send(blobs: Blobs, action: Digest, a: &J) -> Result<()> {
     let url = env::var("FORGE_EXECUTOR")?;
     let instance = env::var("FORGE_INSTANCE")?;
     let mut client = grpc::Client::new(&url, &instance)?;
@@ -171,10 +171,11 @@ async fn send(blobs: Blobs, action: Digest, out: &str) -> Result<()> {
     let result = response.result.context("missing remote result")?;
     std::io::stderr().write_all(&result.stderr)?;
     std::io::stdout().write_all(&result.stdout)?;
-    let file = output(&result, out)?;
+    let mut file = output(&result, s(&a["out"]))?.clone();
+    file.executable |= execute::executable(a);
     let data = client
         .read(&file.digest)
         .await?
         .context("missing remote output blob")?;
-    save(Path::new(&env::var("OUT")?), file, &data)
+    save(Path::new(&env::var("OUT")?), &file, &data)
 }

@@ -376,7 +376,7 @@ fn native(
     fs::create_dir(&build)?;
     let log = tmp.join("python.log");
     let mut configure = Command::new(python.join("configure"));
-    llvm::action(&mut configure, cfg);
+    llvm::action(&mut configure, cfg)?;
     run_logged(
         configure
             .current_dir(&build)
@@ -389,7 +389,7 @@ fn native(
         &log,
     )?;
     let mut make = Command::new("make");
-    llvm::action(&mut make, cfg);
+    llvm::action(&mut make, cfg)?;
     run_logged(
         make.current_dir(&build)
             .arg(format!("-j{}", cfg.jobs.min(4)))

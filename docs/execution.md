@@ -25,6 +25,8 @@ These examples use the development driver with a prepared tools directory. The s
 
 Forge executes the root binary after compilation, including on a local cache hit. Arguments following `--` retain their spelling. Tests support `sh_test` and `rust_test`. Patterns run each matching test sequentially and report failures after all matching targets have run. The two test argument flags `--test_arg` and `--test_filter` pass an argument directly to the program. Rust's default test harness interprets a positional argument as a substring filter. Test result caching, suites, sharding, retries and complete runfiles trees are pending.
 
+Forge releases the build cache lock before launching a program or test. An unsandboxed program can invoke Forge again using the same cache. A single-output `genrule` with `executable = True` produces an executable file for both local and remote execution.
+
 ## Local isolation
 
 Linux standalone Rust builds enable `--sandbox` by default. Use `--no-sandbox` to retain only bootstrap isolation. Development builds, the Agent profile and macOS require an explicit `--sandbox`. The action key includes the isolation mode. A persistent Java worker and legacy shell plans cannot run in this mode.
@@ -36,6 +38,8 @@ On macOS the optional Seatbelt profile allows system reads, declared inputs, too
 ## Remote action cache
 
 Set `--remote_cache` to reuse outputs across machines while running cache misses locally. This works with `--sandbox` and requires network access. The local cache takes precedence. An explicit `--offline` invocation rejects remote caches. Use a trusted endpoint because a cache can supply executable code.
+
+For local execution, Forge fingerprints the contents and presence of `jdk/bin`, `proto/bin` and `rust/bin` under `--tools` in search order. Changing any of these directories can invalidate cached actions even when a command does not use the changed tool. Keep the tool directories stable during a build. Remote execution uses the worker’s tools.
 
 Both protocols publish single regular files up to 128 MiB and preserve the executable bit. Forge writes the blob to the content-addressable store (CAS) before publishing the action result (AC). Reads validate the output name, byte count and SHA-256 before atomic local publication. A missing result or blob triggers execution. Authentication failures, corrupt data and other service errors fail the build. Forge uses its own action fingerprints. Use a dedicated namespace. Bazel builds of the same target generally have different cache keys.
 

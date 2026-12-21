@@ -420,10 +420,7 @@ pub fn execute() -> Result<()> {
         "missing regular file {}",
         out.display()
     );
-    if a["attrs"]["is_executable"] == true
-        || a["attrs"]["is_executable"] == 1
-        || a["kind"] == "bazel_binary"
-    {
+    if executable(a) {
         fs::set_permissions(out, fs::Permissions::from_mode(0o755))?
     }
     fs::rename(
@@ -431,6 +428,13 @@ pub fn execute() -> Result<()> {
         PathBuf::from(env::var("OUT")?).join(out.file_name().unwrap()),
     )?;
     Ok(())
+}
+
+pub fn executable(a: &J) -> bool {
+    let enabled = |value: &J| value == true || value == 1;
+    enabled(&a["attrs"]["is_executable"])
+        || (a["kind"] == "genrule" && enabled(&a["attrs"]["executable"]))
+        || a["kind"] == "bazel_binary"
 }
 
 pub fn genrule_script(a: &J) -> Result<String> {

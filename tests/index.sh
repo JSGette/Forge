@@ -52,4 +52,22 @@ touch -r "$tmp/t" "$out/combined"
 check $'c\nb' hit
 grep -q '^corrupt ' "$tmp/log"
 check $'c\nb' rebuilt --verify
+# Recursive glob membership must track directories reached through symlinks.
+mkdir -p "$tmp/other/sub"
+ln -s "$tmp/other" "$src/pkg/link"
+echo d >"$tmp/other/sub/d.in"
+check $'c\nd\nb' rebuilt
+check $'c\nd\nb' hit
+echo e >"$tmp/other/sub/e.in"
+check $'c\nd\ne\nb' rebuilt
+rm "$tmp/other/sub/d.in"
+check $'c\ne\nb' rebuilt
+ln -s "$tmp/later" "$src/pkg/missing"
+check $'c\ne\nb' rebuilt
+mkdir -p "$tmp/later/nested"
+echo z >"$tmp/later/nested/z.in"
+check $'c\ne\nz\nb' rebuilt
+ln -s "$tmp/other" "$tmp/other/sub/loop"
+if ./forge //pkg:files --src "$src" --cache "$cache" >"$tmp/log" 2>&1; then exit 1; fi
+grep -qi 'loop' "$tmp/log"
 echo 'Persistent index tests passed'

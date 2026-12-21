@@ -180,16 +180,9 @@ pub fn provision(cfg: &mut Config, events: &[J], pem: Option<&[u8]>) -> Result<(
     Ok(())
 }
 
-pub fn action(cmd: &mut Command, cfg: &Config) {
-    let Some(dir) = &cfg.llvm else { return };
-    let t = cfg.tools.display();
-    cmd.env(
-        "PATH",
-        format!(
-            "{}/bin:{t}/jdk/bin:{t}/proto/bin:{t}/rust/bin:/usr/bin:/bin",
-            dir.display()
-        ),
-    );
+pub fn action(cmd: &mut Command, cfg: &Config) -> Result<()> {
+    cmd.env("PATH", cfg.action_path()?);
+    let Some(dir) = &cfg.llvm else { return Ok(()) };
     let bin = dir.join("bin");
     cmd.env("CC", bin.join("cc"))
         .env("CXX", bin.join("c++"))
@@ -200,6 +193,7 @@ pub fn action(cmd: &mut Command, cfg: &Config) {
             .env("MACOSX_DEPLOYMENT_TARGET", "13.0")
             .env("LIBZ_SYS_STATIC", "1");
     }
+    Ok(())
 }
 
 #[cfg(not(feature = "standalone"))]

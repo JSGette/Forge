@@ -155,14 +155,16 @@ try:
         (src / "input").write_text("ok")
         (src / "BUILD").write_text("""
 genrule(name="first",srcs=["input"],outs=["one"],cmd="cat $(SRCS) > $@")
-genrule(name="end",srcs=[":first"],outs=["two"],cmd="cat $(SRCS) > $@ && echo ! >> $@")
+genrule(name="end",executable=True,srcs=[":first"],outs=["two"],cmd="cat $(SRCS) > $@ && echo ! >> $@")
 """)
         def build(name, *args, ok=True):
             cmd = [forge, "build", "//:end", "--src", src, "--cache", src / name, *args]
             p = subprocess.run(cmd, text=True, capture_output=True)
             assert (p.returncode == 0) == ok, p.stderr
             if ok:
-                assert (Path(p.stdout.strip()) / "two").read_text() == "ok!\n"
+                result = Path(p.stdout.strip()) / "two"
+                assert result.read_text() == "ok!\n"
+                assert result.stat().st_mode & 0o111
             return p.stderr
 
         endpoint = f"--remote_cache=http://127.0.0.1:{http.server_port}"
@@ -200,6 +202,33 @@ echo '{"headers":{"Authorization":["Bearer reapi-test"]}}'
         assert calls.count('"uri"') == 2, calls
         assert "v2.ContentAddressableStorage" in calls and "v2.Execution" in calls
         assert [Path(path).name for path in runs] == ["one", "two"]
+
+        # A shell command can use a prepared tool via PATH without a tools label.
+        (src / "BUILD").write_text(
+            'genrule(name="version",outs=["v"],cmd="protoc --version > $@")')
+        def version(tools, local, expected, hit):
+            proc = subprocess.run(
+                [forge, "build", "//:version", "--src", src, "--cache", src / local,
+                 "--tools", tools, endpoint], capture_output=True, text=True, check=True)
+            assert (Path(proc.stdout.strip()) / "v").read_text().strip() == expected
+            assert ("run //:version" not in proc.stderr) == hit, proc.stderr
+
+        def install(tools, subdir, value):
+            program = tools / subdir / "bin/protoc"
+            program.parent.mkdir(parents=True, exist_ok=True)
+            program.write_text("#!/bin/sh\necho " + value + "\n")
+            program.chmod(0o755)
+
+        first, second = src / "tools-a", src / "tools-b"
+        install(first, "proto", "v1")
+        install(second, "proto", "v2")
+        version(first, "local", "v1", False)
+        version(second, "local", "v2", False)
+        version(second, "fresh", "v2", True)
+        install(second, "proto", "v3")
+        version(second, "fresh", "v3", False)
+        install(second, "jdk", "v4")
+        version(second, "fresh", "v4", False)
 finally:
     server.stop(0)
     http.shutdown()

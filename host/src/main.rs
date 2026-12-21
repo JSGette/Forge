@@ -118,6 +118,18 @@ struct Config {
     jobs: usize,
 }
 impl Config {
+    fn tool_bins(&self) -> [PathBuf; 3] {
+        ["jdk/bin", "proto/bin", "rust/bin"].map(|p| self.tools.join(p))
+    }
+    fn action_path(&self) -> Result<std::ffi::OsString> {
+        Ok(env::join_paths(
+            self.llvm
+                .iter()
+                .map(|p| p.join("bin"))
+                .chain(self.tool_bins())
+                .chain([PathBuf::from("/usr/bin"), PathBuf::from("/bin")]),
+        )?)
+    }
     fn output(&self, path: &Path) -> PathBuf {
         match (&self.output_cache, path.strip_prefix(&self.cache)) {
             (Some(base), Ok(sub)) => base.join(sub),
@@ -145,25 +157,27 @@ impl Config {
         let mut raw = env::args().skip(1);
         let options: Vec<_> = raw.by_ref().take_while(|x| x != "--").collect();
         let tail: Vec<_> = raw.collect();
-        let mut args = options.into_iter().flat_map(|x| {
-            if x.starts_with("--") && x.contains('=') {
-                x.splitn(2, '=').map(str::to_owned).collect()
-            } else {
-                vec![x]
-            }
-        });
-        while let Some(arg) = args.next() {
+        let mut args = options.into_iter();
+        while let Some(token) = args.next() {
+            // Split only option names. A separate value may itself look like --x=y.
+            let (arg, mut inline) = match token.split_once('=') {
+                Some((name, v)) if name.starts_with("--") => (name, Some(v)),
+                _ => (token.as_str(), None),
+            };
             let mut value = || {
-                args.next()
+                inline
+                    .take()
+                    .map(str::to_owned)
+                    .or_else(|| args.next())
                     .with_context(|| format!("missing value for {arg}"))
             };
-            match arg.as_str() {
+            match arg {
                 "build" if cfg.target.is_empty() => {}
                 "test" if cfg.target.is_empty() => cfg.test = true,
                 "run" if cfg.target.is_empty() => cfg.run = true,
                 "query" | "cquery" | "aquery" if cfg.target.is_empty() => {
                     cfg.inspect = arg == "query";
-                    cfg.query.command = arg.clone();
+                    cfg.query.command = arg.to_owned();
                 }
                 "--output" => cfg.query.output = value()?,
                 "--test_arg" | "--test_filter" => cfg.args.push(value()?),
@@ -176,7 +190,7 @@ impl Config {
                     );
                     cfg.modules.command = Some(sub)
                 }
-                "toolchains" => cfg.modules.command = Some(arg.clone()),
+                "toolchains" => cfg.modules.command = Some(arg.to_owned()),
                 "--credential_helper" | "--experimental_credential_helper" => {
                     cfg.credentials.helpers.push(value()?)
                 }
@@ -244,9 +258,6 @@ impl Config {
                 "--plan" => cfg.plan = Some(value()?.into()),
                 "--dump" => cfg.dump = Some(value()?.into()),
                 "--go-linker" => cfg.go_linker = go_link::Linker::parse(&value()?)?,
-                a if a.starts_with("--go-linker=") => {
-                    cfg.go_linker = go_link::Linker::parse(&a["--go-linker=".len()..])?
-                }
                 "--fast-link" => cfg.fast_link = true,
                 "--remote_cache" => cache_endpoint = Some(value()?),
                 "--remote_executor" => {
@@ -290,6 +301,7 @@ impl Config {
                 a if !a.starts_with('-') && cfg.target.is_empty() => cfg.target = a.into(),
                 _ => bail!("unexpected argument {arg}"),
             }
+            ensure!(inline.is_none(), "unexpected value for {arg}");
         }
         if !cfg.query.command.is_empty() {
             ensure!(
@@ -630,13 +642,8 @@ impl Store<'_> {
             });
             cmd
         };
-        let t = cfg.tools.display();
         cmd.current_dir(tmp)
             .env_clear()
-            .env(
-                "PATH",
-                format!("{t}/jdk/bin:{t}/proto/bin:{t}/rust/bin:/usr/bin:/bin"),
-            )
             .env("JAVA_HOME", cfg.tools.join("jdk"))
             .env("HOME", tmp)
             .env("TMPDIR", tmp)
@@ -665,7 +672,7 @@ impl Store<'_> {
                 .env("FORGE_INSTANCE", &cfg.remote_instance)
                 .env("FORGE_REMOTE_KEY", &job.key);
         }
-        bzlmod::llvm::action(&mut cmd, cfg);
+        bzlmod::llvm::action(&mut cmd, cfg)?;
         for dep in job.deps.keys() {
             cmd.env(format!("DEP_{dep}"), &self.results[dep]);
         }
@@ -919,7 +926,7 @@ fn build_target(cfg: &mut Config) -> Result<()> {
     if cfg.stop {
         return java::stop(&cfg.cache);
     }
-    let _tool_lock = if cfg.modules.native_agent {
+    let tool_lock = if cfg.modules.native_agent {
         telemetry::phase("forge.toolchains");
         let lock = bzlmod::agent::prepare(cfg)?;
         telemetry::phase("forge.analysis");
@@ -1063,6 +1070,24 @@ fn build_target(cfg: &mut Config) -> Result<()> {
     } else {
         sha(platform::TRIPLE)
     };
+    // PATH tools can be used without explicit labels. Keep missing slots so
+    // inserting a higher-priority tool invalidates local and remote cache hits.
+    let system = if cfg.remote_executor.is_none() {
+        let mut bins = Vec::new();
+        for dir in cfg.tool_bins() {
+            if let Some(watches) = &mut index.watches {
+                watches.path(&dir)?;
+            }
+            bins.push(if dir.try_exists()? {
+                Some(index.digest(&[dir], "")?)
+            } else {
+                None
+            });
+        }
+        sha(serde_json::to_vec(&(system, bins))?)
+    } else {
+        system
+    };
     let system = if cfg.llvm.is_some() {
         sha(serde_json::to_vec(&(system, &cfg.bootstrap["llvm"]))?)
     } else {
@@ -1185,6 +1210,9 @@ fn build_target(cfg: &mut Config) -> Result<()> {
         if cfg.test {
             cmd.env("TEST_SRCDIR", &cfg.src);
         }
+        // The build is published. Programs and tests may invoke Forge recursively.
+        drop(tool_lock);
+        drop(lock);
         return run(&mut cmd);
     }
     println!("{}", cfg.output(out).display());

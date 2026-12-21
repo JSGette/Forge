@@ -220,12 +220,29 @@ fn bindings(builder: &mut GlobalsBuilder) {
                 watches.insert(prefix.display().to_string());
             }
             if parent.to_string_lossy().contains(['*', '?', '[']) && prefix.is_dir() {
-                for f in walkdir::WalkDir::new(prefix) {
-                    let f = f?;
-                    if f.file_type().is_dir() || f.file_type().is_symlink() {
-                        cx.glob_inputs.borrow_mut().path(f.path())?;
-                        watches.insert(f.path().display().to_string());
-                    }
+                // glob_with follows directory links. Watch the same subtree,
+                // including dangling links that may become directories later.
+                let mut walk = walkdir::WalkDir::new(&prefix).follow_links(true);
+                if !parent.iter().any(|part| part == "**") {
+                    let fixed = prefix.strip_prefix(&folder)?.iter().count();
+                    walk = walk.max_depth(parent.iter().count() - fixed);
+                }
+                for entry in walk {
+                    let path = match entry {
+                        Ok(f) if f.file_type().is_dir() || f.path_is_symlink() => f.into_path(),
+                        Ok(_) => continue,
+                        Err(e) => {
+                            if !e
+                                .io_error()
+                                .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
+                            {
+                                return Err(e.into());
+                            }
+                            e.path().context("missing glob path")?.to_owned()
+                        }
+                    };
+                    cx.glob_inputs.borrow_mut().path(&path)?;
+                    watches.insert(path.display().to_string());
                 }
             }
             let pat = format!(
