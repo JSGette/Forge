@@ -27,6 +27,20 @@ Run the development driver from a workspace or pass `--src`. The [core integrati
 
 For compatibility, the parser skips [known obsolete flags](../host/src/obsolete_flags.txt) marked both `DEPRECATED` and `NO_OP` in the pinned [BazelRulesModule](https://github.com/bazelbuild/bazel/blob/1d29529090d6bd00f701a6b752df43e5868f3a63/src/main/java/com/google/devtools/build/lib/bazel/rules/BazelRulesModule.java). A trailing equals sign in the list marks a flag that consumes a value. Other unknown flags fail, including unrecognized `--incompatible_*` switches. For `run` and `test` with a target before `--`, remaining arguments pass through unchanged. In `test -- //... -//pkg/...`, they are target patterns.
 
+## Workspace options
+
+With `--adapters=none`, Forge reads `.bazelrc` in the workspace selected by `--src` (the current directory by default). With project adapters enabled, use `--workspace_rc` to opt in. Only load trusted files. RC options can configure remote services and credential helpers. Use `--noworkspace_rc` to skip automatic discovery or `--ignore_all_rc_files` to skip all files. Repeat `--bazelrc=FILE` for additional files in order. `--bazelrc=/dev/null` ends that list. Forge does not search for home or system rc files.
+
+```text
+common --jobs=4
+build --compilation_mode=dbg
+build:ci -c opt --define=FLAVOR=green
+test:ci --test_env=MODE=ci
+try-import %workspace%/local.bazelrc
+```
+
+Forge applies `common`, then `build` for builds, tests, runs and configured or action queries, then the matching command section, then command-line options. `--config=ci` expands matching named sections in place, including nested configurations. `--enable_platform_specific_config` adds the host's `linux` or `macos` configuration last when defined. File imports are read in place. Relative paths resolve against the importing file. `try-import` tolerates missing files. Quotes, comments, line continuations and `%workspace%` are supported. Startup options are outside this subset. Workspace selection, cache directories and project adapters must be specified on the command line. See [rc examples](../tests/rc.py).
+
 ## Inspect without building
 
 ```bash

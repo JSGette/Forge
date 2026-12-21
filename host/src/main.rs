@@ -18,6 +18,7 @@ mod namespace;
 mod platform;
 mod program;
 mod query;
+mod rc;
 mod remote;
 mod targets;
 mod telemetry;
@@ -177,19 +178,13 @@ impl Config {
         let mut explicit_src = false;
         let mut explicit_cache = false;
         let mut sandbox = None;
-        let mut raw = env::args().skip(1);
-        let mut args = raw.by_ref().take_while(|x| x != "--");
-        while let Some(token) = args.next() {
-            // Split only option names. A separate value may itself look like --x=y.
-            let (arg, mut inline) = match token.split_once('=') {
-                Some((name, v)) if name.starts_with("--") => (name, Some(v)),
-                _ => (token.as_str(), None),
-            };
+        let (options, mut tail) = rc::arguments()?;
+        for option in options {
+            let arg = option.name.as_str();
+            let mut parameter = option.value;
             let mut value = || {
-                inline
+                parameter
                     .take()
-                    .map(str::to_owned)
-                    .or_else(|| args.next())
                     .with_context(|| format!("missing value for {arg}"))
             };
             if let Some(takes_value) = obsolete(arg) {
@@ -359,7 +354,7 @@ impl Config {
                 a if a.starts_with("-j") => cfg.jobs = a[2..].parse()?,
                 "-h" | "--help" => {
                     println!(
-                        "forge query|cquery|aquery EXPR [--output label|label_kind|json]\nforge run LABEL [-- ARGS...]\nforge test LABEL... [--test_tag_filters=LIST] [--test_env=NAME=VALUE] [--runs_per_test=N] [--flaky_test_attempts=N] [-- ARGS...]\nforge build LABEL_OR_PATTERN... [-k] [-c fastbuild|dbg|opt] [--define NAME=VALUE]\nProject adapters: --adapters=bazel,datadog (default) or --adapters=none\nUse --sandbox for per-action filesystem and network isolation.\nRemote services: --remote_cache URL (http, https, grpc, grpcs), --remote_executor URL, --remote_instance_name NAME\nAuthentication: --credential_helper [DOMAIN=]PATH (repeatable), --credential_helper_timeout 10s, --credential_helper_cache_duration 30m"
+                        "forge query|cquery|aquery EXPR [--output label|label_kind|json]\nforge run LABEL [-- ARGS...]\nforge test LABEL... [--test_tag_filters=LIST] [--test_env=NAME=VALUE] [--runs_per_test=N] [--flaky_test_attempts=N] [-- ARGS...]\nforge build LABEL_OR_PATTERN... [-k] [-c fastbuild|dbg|opt] [--define NAME=VALUE]\nConfiguration: --workspace_rc --bazelrc=FILE --config=NAME --ignore_all_rc_files\nProject adapters: --adapters=bazel,datadog (default) or --adapters=none\nUse --sandbox for per-action filesystem and network isolation.\nRemote services: --remote_cache URL (http, https, grpc, grpcs), --remote_executor URL, --remote_instance_name NAME\nAuthentication: --credential_helper [DOMAIN=]PATH (repeatable), --credential_helper_timeout 10s, --credential_helper_cache_duration 30m"
                     );
                     if cfg!(feature = "standalone") {
                         println!(
@@ -389,10 +384,9 @@ impl Config {
                 }
                 _ => bail!("unexpected argument {arg}"),
             }
-            ensure!(inline.is_none(), "unexpected value for {arg}");
+            ensure!(parameter.is_none(), "unexpected value for {arg}");
         }
         // A test target before -- means the remainder is program arguments.
-        let mut tail: Vec<_> = raw.collect();
         if !cfg.run
             && (!cfg.test || cfg.target.is_empty())
             && !cfg.inspect
