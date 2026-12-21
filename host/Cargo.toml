@@ -15,10 +15,10 @@ regex = "1"
 shlex = "1"
 walkdir = "2"
 tempfile = "3"
-flate2 = {version = "1", features=["zlib"]}
 crc32fast = "1"
 prost = "0.14"
-tonic = {version = "0.14", default-features = false, features = ["channel","codegen","tls-ring","tls-native-roots"]}
+flate2 = {version = "1", features=["zlib"]}
+tonic = {version = "0.14", default-features = false, features = ["channel","codegen","tls-ring","tls-webpki-roots"]}
 tonic-prost = "0.14"
 tokio = {version = "1", features = ["rt","time"]}
 tokio-stream = "0.1"
@@ -33,7 +33,7 @@ opt-level = 2
 debug = 0
 
 [features]
-standalone = ["dep:libc", "dep:ureq", "dep:tar", "dep:lzma-rust2", "dep:rustls-pemfile", "dep:rustls", "dep:toml"]
+standalone = ["dep:libc", "dep:ureq", "dep:tar", "dep:lzma-rust2", "dep:rustls-pemfile", "dep:toml"]
 
 [dependencies.libc]
 version = "0.2"
@@ -62,7 +62,6 @@ optional = true
 
 [dependencies.rustls]
 version = "0.23"
-optional = true
 default-features = false
 features = ["ring", "std", "tls12"]
 
@@ -71,3 +70,6 @@ version = "1"
 optional = true
 default-features = false
 features = ["std", "parse", "serde"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustls-native-certs = "0.8"

@@ -25,7 +25,7 @@ crate.from_cargo(
     name = "{hub}",
     cargo_toml = "//{hub}:Cargo.toml",
     cargo_lock = "//{hub}:Cargo.lock",
-    platform_triples = ["x86_64-unknown-linux-gnu"],
+    platform_triples = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-apple-darwin"],
 )
 use_repo(crate, "{hub}")
 """

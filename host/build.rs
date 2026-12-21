@@ -12,8 +12,9 @@ fn main() {
             .unwrap();
     writeln!(out, "&[").unwrap();
     for path in paths.lines() {
-        let text = fs::read_to_string(root.parent().unwrap().join(path))
-            .unwrap_or_else(|e| panic!("{path}: {e}"));
+        let file = root.parent().unwrap().join(path);
+        println!("cargo:rerun-if-changed={}", file.display());
+        let text = fs::read_to_string(file).unwrap_or_else(|e| panic!("{path}: {e}"));
         writeln!(out, "({path:?}, {text:?}),").unwrap();
     }
     writeln!(out, "]").unwrap();

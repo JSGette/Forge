@@ -1,16 +1,37 @@
 #!/usr/bin/env bash
-# Linux x86-64, run once in a trusted, private workspace.
+# Run once in a trusted, private workspace.
 set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p ../scratch
-export TOOLS="$(realpath ../scratch)"
+export TOOLS="$(cd ../scratch && pwd -P)"
 t=$TOOLS
 mkdir -p "$t"/{deb,api,platforms}
+case "$(uname -s)-$(uname -m)" in
+    Linux-x86_64) triple=x86_64-unknown-linux-gnu ;;
+    Linux-aarch64|Linux-arm64) triple=aarch64-unknown-linux-gnu ;;
+    Darwin-arm64|Darwin-aarch64) triple=aarch64-apple-darwin ;;
+    Darwin-x86_64) triple=x86_64-apple-darwin ;;
+    *) echo "Unsupported Forge host" >&2; exit 2 ;;
+esac
+pins=host/src/bzlmod/linux/rust-$triple.lock
+if [[ $triple == x86_64-unknown-linux-gnu ]]; then
+    pins=host/src/bzlmod/linux/rust.lock
+elif [[ ${1:-} != --forge && ${1:-} != --standalone ]]; then
+    echo "The Bazel and Agent profiles require Linux x86-64. Use --forge or --standalone." >&2
+    exit 2
+fi
+checksum() {
+    if command -v sha256sum >/dev/null; then
+        sha256sum "$1"
+    else
+        shasum -a 256 "$1"
+    fi
+}
 fetch() {
     local file=$t/$1
-    if ! echo "$2  $file" | sha256sum --check --status 2>/dev/null; then
+    if [[ ! -f $file || $(checksum "$file") != "$2  "* ]]; then
         curl -fLsS --retry 3 "$3" -o "$file.part"
-        echo "$2  $file.part" | sha256sum -c -
+        [[ $(checksum "$file.part") == "$2  "* ]] || { echo "Checksum mismatch for $1" >&2; exit 1; }
         mv "$file.part" "$file"
     fi
 }
@@ -28,14 +49,14 @@ case "${1:-}" in
     *) echo "Usage: ./setup.sh [--forge|--agent|--standalone]" >&2; exit 2 ;;
 esac
 if [[ ! -x $t/rust/bin/cargo || ! -x $t/rust/bin/rustc ]]; then
-    # Share the release pins with the single-binary Linux bootstrap.
+    # Share the release pins with the single-binary bootstrap.
     while read -r version date name sha; do
         [[ $version == 1.100.1 ]] || continue
-        file=$name-$version-x86_64-unknown-linux-gnu
+        file=$name-$version-$triple
         fetch "$file.tar.xz" "$sha" "https://static.rust-lang.org/dist/$date/$file.tar.xz"
         tar -C "$t" -xf "$t/$file.tar.xz"
         "$t/$file/install.sh" --prefix="$t/rust" --disable-ldconfig
-    done < host/src/bzlmod/linux/rust.lock
+    done < "$pins"
 fi
 export PATH="$t/rust/bin:$PATH" CARGO_HOME="$t/cargo"
 if [[ ${1:-} == --standalone ]]; then

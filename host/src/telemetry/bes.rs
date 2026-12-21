@@ -353,7 +353,16 @@ async fn send(url: &str, id: StreamId, requests: Vec<Request>) -> Result<()> {
         .replacen("grpc://", "http://", 1);
     let mut endpoint = Endpoint::from_shared(address.clone())?;
     if address.starts_with("https://") {
-        endpoint = endpoint.tls_config(ClientTlsConfig::new().with_native_roots())?
+        #[cfg(target_os = "linux")]
+        let tls = {
+            let certs = rustls_native_certs::load_native_certs();
+            let mut store = rustls::RootCertStore::empty();
+            store.add_parsable_certificates(certs.certs);
+            ClientTlsConfig::new().trust_anchors(store.roots)
+        };
+        #[cfg(target_os = "macos")]
+        let tls = ClientTlsConfig::new().with_webpki_roots();
+        endpoint = endpoint.tls_config(tls)?
     }
     let mut client = tonic::client::Grpc::new(endpoint.connect().await?);
     client.ready().await?;

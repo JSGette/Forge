@@ -15,6 +15,7 @@ mod go_cache;
 mod go_exec;
 mod go_link;
 mod loader;
+mod platform;
 mod telemetry;
 mod toolchains;
 fn list(v: &J) -> &[J] {
@@ -103,7 +104,7 @@ impl Config {
             ..Default::default()
         };
         #[cfg(feature = "standalone")]
-        bzlmod::linux::defaults(&mut cfg);
+        bzlmod::bootstrap::defaults(&mut cfg);
         let mut explicit_src = false;
         let mut explicit_cache = false;
         let mut args = env::args().skip(1).flat_map(|x| {
@@ -201,8 +202,14 @@ impl Config {
                 "-h" | "--help" => {
                     if cfg!(feature = "standalone") {
                         println!(
-                            "Forge standalone for Linux x86-64\nforge build //:forge [-j N] [--src DIR] [--offline]\nforge test //:forge-tests [--offline]\nforge build //cmd/agent:agent [-j N] [--src DIR] [--tools DIR] [--cache DIR]\nforge mod resolve //cmd/agent:agent [--offline]\nWithout --src, use embedded Forge sources or fetch the pinned Agent checkout. Defaults to .forge/tools and .forge/cache.\nUse --dump FILE, --trace FILE, --profile FILE, --graph, --verify or --offline."
+                            "Forge standalone for {}\nforge build //:forge [-j N] [--src DIR] [--offline]\nforge test //:forge-tests [--offline]\nforge mod resolve //:forge [--offline]\nWithout --src, Forge uses its embedded sources. Defaults to .forge/tools and .forge/cache.\nUse --dump FILE, --trace FILE, --profile FILE, --graph, --verify or --offline.",
+                            platform::TRIPLE
                         );
+                        if platform::AGENT {
+                            println!(
+                                "forge build //cmd/agent:agent [-j N] [--src DIR] [--tools DIR] [--cache DIR]\nOmit --src to fetch the pinned Agent checkout."
+                            );
+                        }
                         std::process::exit(0)
                     }
                     println!(
@@ -244,7 +251,7 @@ impl Config {
         let default_target = cfg.target.is_empty();
         if default_target {
             cfg.target = if cfg!(feature = "standalone") {
-                if explicit_src && !cfg.src.join("go.work").is_file() {
+                if !platform::AGENT || (explicit_src && !cfg.src.join("go.work").is_file()) {
                     "//:forge"
                 } else {
                     "//cmd/agent:agent"
@@ -264,7 +271,7 @@ impl Config {
         );
         #[cfg(feature = "standalone")]
         {
-            bzlmod::linux::paths(&mut cfg)?;
+            bzlmod::bootstrap::paths(&mut cfg)?;
             return Ok(cfg);
         }
         #[cfg(not(feature = "standalone"))]
@@ -529,6 +536,8 @@ impl Store<'_> {
             .env("SOURCE_DATE_EPOCH", "1577836800")
             .stdout(std::io::stderr())
             .stdin(Stdio::null());
+        #[cfg(all(feature = "standalone", target_os = "macos"))]
+        bzlmod::bootstrap::sandbox::action(&mut cmd, cfg);
         for dep in job.deps.keys() {
             cmd.env(format!("DEP_{dep}"), &self.results[dep]);
         }
@@ -639,7 +648,7 @@ impl Store<'_> {
 }
 fn build(mut cfg: Config) -> Result<()> {
     #[cfg(feature = "standalone")]
-    bzlmod::linux::enter(&mut cfg)?;
+    bzlmod::bootstrap::enter(&mut cfg)?;
     ensure!(
         (!cfg.fast_link && cfg.go_linker == go_link::Linker::Auto)
             || (!cfg.inspect
@@ -847,7 +856,15 @@ fn build(mut cfg: Config) -> Result<()> {
         return Ok(());
     }
     telemetry::phase("forge.execution");
-    let system = index.digest(&[PathBuf::from("/var/lib/dpkg/status")], "")?;
+    let system = if cfg!(target_os = "linux") && Path::new("/var/lib/dpkg/status").is_file() {
+        index.digest(&[PathBuf::from("/var/lib/dpkg/status")], "")?
+    } else {
+        #[cfg(all(feature = "standalone", target_os = "macos"))]
+        let stamp = cfg.bootstrap["zig"].to_string();
+        #[cfg(not(all(feature = "standalone", target_os = "macos")))]
+        let stamp = String::new();
+        sha(format!("{}:{stamp}", platform::TRIPLE))
+    };
     let mut store = Store {
         cfg: &cfg,
         index,
@@ -922,7 +939,7 @@ fn dispatch() -> Result<()> {
         _ => {
             let cfg = Config::parse()?;
             #[cfg(feature = "standalone")]
-            bzlmod::linux::sandbox::start(cfg.modules.offline)?;
+            bzlmod::bootstrap::sandbox::start(cfg.modules.offline)?;
             telemetry::start(&cfg)?;
             let result = build(cfg);
             if let Err(e) = telemetry::finish(&result) {

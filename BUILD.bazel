@@ -37,7 +37,10 @@ rust_binary(
     srcs = SOURCES,
     compile_data = DATA,
     crate_features = ["standalone"],
-    rustc_flags = ["-Ctarget-feature=+crt-static", "-Cstrip=symbols"],
+    rustc_flags = select({
+        "@platforms//os:linux": ["-Ctarget-feature=+crt-static", "-Cstrip=symbols"],
+        "//conditions:default": [],
+    }),
     deps = DEPS + [":bundle"],
 )
 

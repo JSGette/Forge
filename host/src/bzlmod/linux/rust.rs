@@ -2,7 +2,12 @@
 use super::*;
 use rules_rs::TRIPLE;
 const SOURCES: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/sources.rs"));
-const PINS: &str = include_str!("rust.lock");
+const PINS: &str = match (platform::MACOS, platform::ARM) {
+    (true, true) => include_str!("rust-aarch64-apple-darwin.lock"),
+    (true, false) => include_str!("rust-x86_64-apple-darwin.lock"),
+    (false, true) => include_str!("rust-aarch64-unknown-linux-gnu.lock"),
+    (false, false) => include_str!("rust.lock"),
+};
 
 pub fn sources(root: &Path) -> Result<(PathBuf, J)> {
     let digest = sha(serde_json::to_vec(SOURCES)?);
@@ -103,6 +108,7 @@ pub fn provision(cfg: &mut Config) -> Result<()> {
                 extract(&file, s(&component["archive"]), &prefix, dir)
                     .with_context(|| format!("installing {name}"))?;
             }
+            #[cfg(target_os = "linux")]
             for (alias, target) in [("cc", "/usr/bin/gcc"), ("c++", "/usr/bin/g++")] {
                 std::os::unix::fs::symlink(target, dir.join("bin").join(alias))?;
             }

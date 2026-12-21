@@ -161,7 +161,7 @@ fn post(base: &str, kind: &str, bytes: &[u8]) -> Result<()> {
     write?;
     Ok(())
 }
-#[cfg(feature = "standalone")]
+#[cfg(all(feature = "standalone", target_os = "linux"))]
 pub fn relocate(o: &Options) {
     with(|session| session.opt = o.clone());
 }

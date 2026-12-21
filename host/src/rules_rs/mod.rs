@@ -1,4 +1,4 @@
-//! Native rules_rs analysis and execution for a registered Linux Rust toolchain.
+//! Native rules_rs analysis and execution for a registered native Rust toolchain.
 use super::*;
 mod cargo;
 mod graph;
@@ -6,7 +6,7 @@ mod rustc;
 pub use graph::graph;
 pub use rustc::execute;
 
-pub(crate) const TRIPLE: &str = "x86_64-unknown-linux-gnu";
+pub(crate) use platform::TRIPLE;
 const CRATES: &str = "@rules_rs//rs:extensions.bzl%crate";
 const TOOLCHAIN: &str = "@rules_rs//rs/toolchains:module_extension.bzl%toolchains";
 
@@ -52,7 +52,7 @@ pub(crate) fn select(cfg: &Config, events: &[J]) -> Result<(String, J)> {
             && cfg.modules.target.is_none()
             && cfg.modules.registry.is_empty()
             && cfg.modules.lock != "error",
-        "rules_rs requires a registered local Linux toolchain and Cargo lockfile"
+        "rules_rs requires a registered native toolchain and Cargo lockfile"
     );
     let mut registered = cfg.modules.extra.clone();
     for e in events.iter().filter(|e| e["op"] == "register_toolchains") {

@@ -26,7 +26,7 @@ impl Downloads {
                 ureq::Agent::config_builder()
                     .https_only(true)
                     .tls_config(tls.build())
-                    .timeout_global(Some(std::time::Duration::from_secs(180)))
+                    .timeout_global(Some(std::time::Duration::from_secs(900)))
                     .build()
                     .new_agent(),
             )
@@ -93,6 +93,7 @@ impl Downloads {
             Ok(())
         })
     }
+    #[cfg(target_os = "linux")]
     pub fn unpack(&self, pin: &str, dest: &Path) -> Result<()> {
         let file = fs::read(self.dir.join(pin))?;
         let payload = deb_payload(&file)?;
@@ -104,6 +105,7 @@ impl Downloads {
 
 // The locked Debian packages are ar containers with XZ-compressed tar payloads.
 // Maintainer scripts and host package databases are deliberately unused.
+#[cfg(target_os = "linux")]
 fn deb_payload(data: &[u8]) -> Result<&[u8]> {
     let mut ar = data
         .strip_prefix(b"!<arch>\n")

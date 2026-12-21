@@ -1,6 +1,7 @@
 """Offline BUILD integration checks for the seven rules_rs Rust wrappers."""
 import ctypes
 import json
+import sys
 from pathlib import Path
 import subprocess
 import tempfile
@@ -105,7 +106,8 @@ fn verify() { assert_eq!(message(), "total=42"); }
     wrong = subprocess.run([*check[:2], "//:example", *check[3:]], text=True, capture_output=True)
     assert wrong.returncode and "requires a rust_test" in wrong.stderr, wrong.stderr
     result, _ = build("//:shared")
-    assert ctypes.CDLL(str(result / "libshared.so")).number() == 42
+    shared = "libshared.dylib" if sys.platform == "darwin" else "libshared.so"
+    assert ctypes.CDLL(str(result / shared)).number() == 42
     result, _ = build("//:stat")
     assert (result / "libstat.a").read_bytes()[:8] == b"!<arch>\n"
     write("value", "33")
@@ -128,19 +130,19 @@ crate.from_cargo(
     name = "workspace",
     cargo_toml = "//:Cargo.toml",
     cargo_lock = "//:Cargo.lock",
-    platform_triples = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin"],
+    platform_triples = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-apple-darwin"],
 )
 crate.from_cargo(
     name = "second",
     cargo_toml = "//other:Cargo.toml",
     cargo_lock = "//other:Cargo.lock",
-    platform_triples = ["x86_64-unknown-linux-gnu"],
+    platform_triples = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-apple-darwin"],
 )
 crate.annotation(crate = "raw", version = "1.0.0", repositories = ["workspace"],
                  crate_features = ["custom"], rustc_flags = ["--cfg", "annotated"],
                  build_script_env_files = ["//:raw.env"])
 crate.annotation(crate = "app", crate_features = ["member_feature"])
-crate.annotation_select(crate = "raw", triples = ["aarch64-apple-darwin"],
+crate.annotation_select(crate = "raw", triples = ["wasm32-unknown-unknown"],
                         rustc_flags = ["--wrong-flag"])
 crate.annotation(crate = "other", gen_binaries = ["other-tool"])
 use_repo(crate, "second", deps = "workspace")

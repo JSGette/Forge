@@ -2,7 +2,7 @@
 # Build one of the workspace's rules_rs targets. Print only its result directory.
 set -euo pipefail
 cd "$(dirname "$0")"
-tools=$(realpath ../scratch)
+tools=$(cd ../scratch && pwd -P)
 export PATH="$tools/rust/bin:$PATH" CARGO_HOME="$tools/cargo"
 jobs=${FORGE_JOBS:-${CARGO_BUILD_JOBS:-4}}
 seed=${FORGE_BOOTSTRAP:-"$PWD/forge-host"}

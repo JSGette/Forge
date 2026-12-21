@@ -1,6 +1,19 @@
 # Forge
 
-Forge is an experimental local build system for Linux x86-64. The [Rust driver](host/src/main.rs) evaluates Starlark, resolves modules, constructs the action graph and runs compilers. The [scheduler](host/src/scheduler.rs) runs in the same process. Forge builds itself from [BUILD.bazel](BUILD.bazel) and [MODULE.bazel](MODULE.bazel) using the supported subset of [rules_rs](docs/self-hosting.md).
+Forge is an experimental local build system for Linux and macOS. The [Rust driver](host/src/main.rs) evaluates Starlark, resolves modules, constructs the action graph and runs compilers. The [scheduler](host/src/scheduler.rs) runs in the same process. Forge builds itself from [BUILD.bazel](BUILD.bazel) and [MODULE.bazel](MODULE.bazel) using the supported subset of [rules_rs](docs/self-hosting.md).
+
+## Native platforms
+
+The Rust driver builds for its own platform. On Apple Silicon use the ARM64 slice of a Universal 2 executable to produce native ARM64 outputs.
+
+| Host | Standalone Forge and `rules_rs` | Verification |
+| --- | --- | --- |
+| Linux x86-64 | Static ELF, Debian sysroot | Cold self-build and offline rebuild |
+| Linux ARM64 | Static ELF, Debian ARM64 sysroot | ARM64 unit tests and C compile, link and execution under QEMU. Native self-build pending. |
+| macOS 13+ Apple Silicon | Mach-O ARM64, pinned Zig C tools | Cross-linked and checked the ad hoc signature. Native execution pending. |
+| macOS 13+ Intel | Mach-O x86-64, pinned Zig C tools | Cross-linked and checked library dependencies. Native execution pending. |
+
+The Bazel and Datadog Agent profiles remain Linux x86-64 only. The verification results below refer to that platform unless indicated otherwise.
 
 ## What works
 
@@ -22,7 +35,7 @@ Forge is an experimental local build system for Linux x86-64. The [Rust driver](
 - **Telemetry.** Export happens when the command ends. The profile measures elapsed spans. BES sends the build tool stream with a subset of Bazel events.
 - **Starlark and rules.** Forge implements the subset of macros, attributes, `select` branches, providers and `ctx.actions` signatures exercised by the supported profiles. Some unrelated rules only register names. External labels can be leaves in `inspect`. An unsupported configuration can produce an incorrect graph.
 - **Bazel bootstrap.** The Java adapter groups libraries into a shared compilation and uses pinned dependencies. This reduces compiler launches and weakens strict dependency checks. ABI changes and unsupported edits fall back to full Java compilation. Incremental packaging requires a compatible ZIP32 layout.
-- **Rust self-build.** The [rules_rs adapter](docs/self-hosting.md) supports Cargo workspaces and multiple hubs on Linux x86-64 GNU. The static executable provisions pinned Rust distributions and a Linux sysroot. The development launcher uses host tools. Both use Cargo metadata for Cargo dependencies. Annotation support is partial. Cross builds and the full upstream extension suite are unsupported.
+- **Rust self-build.** The [rules_rs adapter](docs/self-hosting.md) supports Cargo workspaces and multiple hubs. The standalone executable provisions the native Rust distribution and either a Debian sysroot or Zig for macOS. The development launcher uses host tools. Both use Cargo metadata for Cargo dependencies. Annotation support is partial. Cross builds and the full upstream extension suite are unsupported.
 - **Go bootstrap.** The standalone Agent binary needs network access on the first build and Linux user, PID and mount namespaces. The development launcher uses host tools. Forge supports the pinned Linux amd64 configuration with Go 1.27.5. Keep both the tools directory and the cache to rebuild offline. The binary needs its adjacent `lib/` directory. The daemon and integrations have not been tested.
 - **Linking.** GCC uses the system linker by default when the optional LLD kit is absent. `./install-lld.sh` enables local LLD detection. `--fast-link` drops Go DWARF data and limits debugging.
 - **Reproducibility.** The measurements apply to the pinned commits and the tested toolchains. Separate environments have produced different native library bytes. Other upstream revisions need validation.
@@ -31,13 +44,13 @@ Forge is an experimental local build system for Linux x86-64. The [Rust driver](
 
 - General Bazel compatibility, arbitrary workspaces, arbitrary repository commands, Bazel lockfile updates, full extension replay, configuration transitions, aspects, visibility enforcement and execution groups.
 - A general `bazel test` or `bazel query` replacement, building Bazel's entire test suite, or producing Datadog release packages and installing a service.
-- macOS, Windows, cross-compilation, remote execution, shared remote caches, automatic cache eviction and sandboxing.
+- Windows, cross-compilation with Forge, remote execution, shared remote caches, automatic cache eviction and per-action sandboxing.
 
-**Use a trusted checkout and a private cache.** The standalone driver isolates its toolchain and source tree. It can write to the specified cache, tools and report locations and access the network in online mode. Development builds use the host filesystem.
+**Use a trusted checkout and a private cache.** The standalone Linux driver isolates its toolchain and source tree. On macOS, build scripts have access to the host filesystem and network even with `--offline`. It can write to the specified cache, tools and report locations and access the network in online mode. Development builds use the host filesystem.
 
 ## Build Forge
 
-With the **static Linux x86-64 executable** named `forge` in an empty writable directory, run the following commands. The first run needs network access. Linux must allow unprivileged user, PID and mount namespaces. Offline runs also require network namespaces.
+Place the **standalone executable for your platform** in an empty writable directory, name it `forge` and give it execute permission. The first run needs network access. Linux must allow unprivileged user, PID and mount namespaces. Offline Linux runs also require network namespaces. On macOS the archive test requires Python 3. A self-build produces a single native executable, even when started from Universal 2.
 
 ```bash
 ./forge build //:forge -j4
@@ -48,7 +61,7 @@ The build prints the directory containing the new `forge` executable. It uses th
 
 ### Bootstrap a development checkout
 
-On Linux x86-64 install Git, Bash, curl, tar, xz, a C/C++ toolchain, binutils, pkg-config, make and zlib development headers. Run these commands from a Forge checkout.
+On Linux install Git, Bash, curl, tar, xz, a C/C++ toolchain, binutils, pkg-config, make and zlib development headers. For development on macOS install the Xcode Command Line Tools. Run these commands from a Forge checkout.
 
 ```bash
 ./setup.sh --forge

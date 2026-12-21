@@ -70,11 +70,20 @@ fn expand(l: &mut Loader, pattern: &str, kind: &str) -> Result<Vec<Rule>> {
 }
 
 type Constraints = BTreeMap<String, String>;
+
+fn constraint_label(label: &str) -> &str {
+    match label {
+        "@platforms//cpu:arm64" => "@platforms//cpu:aarch64",
+        "@platforms//os:macos" => "@platforms//os:osx",
+        _ => label,
+    }
+}
+
 fn platform(l: &mut Loader, id: &str, seen: &mut HashSet<String>) -> Result<Constraints> {
     if id == HOST {
         return Ok(Constraints::from([
-            ("@platforms//cpu".into(), "@platforms//cpu:x86_64".into()),
-            ("@platforms//os".into(), "@platforms//os:linux".into()),
+            ("@platforms//cpu".into(), platform::CPU.into()),
+            ("@platforms//os".into(), platform::OS.into()),
         ]));
     }
     ensure!(seen.insert(id.to_owned()), "platform cycle at {id}");
@@ -106,14 +115,14 @@ fn platform(l: &mut Loader, id: &str, seen: &mut HashSet<String>) -> Result<Cons
             own.insert(setting.clone()),
             "conflicting constraints on {id}"
         );
-        values.insert(setting, k);
+        values.insert(setting, constraint_label(&k).to_owned());
     }
     Ok(values)
 }
 fn matches(l: &Loader, r: &Rule, field: &str, values: &Constraints) -> Result<bool> {
     for v in strings(&r.attrs[field]) {
         let k = key(l, &r.key, &v)?;
-        if !values.values().any(|x| *x == k) {
+        if !values.values().any(|x| x == constraint_label(&k)) {
             return Ok(false);
         }
     }

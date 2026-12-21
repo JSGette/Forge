@@ -204,9 +204,9 @@ fn finalize(cfg: &Config, actions: &mut J, toolchain: &str) -> Result<()> {
         let kind = s(&a["kind"]);
         let output = match kind {
             "rust_library" => format!("lib{crate_name}-{suffix}.rlib"),
-            "rust_proc_macro" => format!("lib{crate_name}-{suffix}.so"),
+            "rust_proc_macro" => format!("lib{crate_name}-{suffix}.{}", platform::DYLIB),
             "rust_static_library" => format!("lib{crate_name}.a"),
-            "rust_shared_library" => format!("lib{crate_name}.so"),
+            "rust_shared_library" => format!("lib{crate_name}.{}", platform::DYLIB),
             "cargo_build_script" => "directives".to_owned(),
             "rust_binary" | "rust_test" => name(s(&a["label"])).to_owned(),
             _ => bail!("unsupported Rust action {kind}"),

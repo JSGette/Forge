@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import platform
 from pathlib import Path
 import subprocess
 import sys
@@ -11,9 +12,12 @@ work = Path(sys.argv[2]).resolve()
 work.mkdir(parents=True, exist_ok=True)
 target = "//:forge"
 cache = work / ".forge/cache"
+darwin = sys.platform == "darwin"
+arch = {"arm64": "aarch64"}.get(platform.machine(), platform.machine())
+triple = arch + ("-apple-darwin" if darwin else "-unknown-linux-gnu")
 
 
-def invoke(driver, *args, ok=True, source=None):
+def linux_command(driver, args, source):
     cmd = ["bwrap", "--die-with-parent", "--proc", "/proc", "--dev", "/dev",
            "--ro-bind", driver, "/forge", "--bind", work, "/work", "--chdir", "/work",
            "--clearenv", "--setenv", "PATH", "/missing", "--setenv", "CC", "/missing/gcc",
@@ -30,14 +34,28 @@ def invoke(driver, *args, ok=True, source=None):
             cmd += ["--ro-bind", cert, "/roots.pem", "--setenv", "SSL_CERT_FILE", "/roots.pem"]
     if source:
         cmd += ["--ro-bind", source, "/project"]
-    p = subprocess.run(cmd + ["/forge", *args], text=True, capture_output=True)
+    return cmd + ["/forge", *args]
+
+
+def invoke(driver, *args, ok=True, source=None):
+    if darwin:
+        cmd = [driver, *(str(source) if arg == "/project" else arg for arg in args)]
+        env = {k: v for k, v in os.environ.items()
+               if k.upper() in ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE")}
+        env.update(PATH="/missing", HOME=str(work), CC="/missing/cc", RUSTC="/missing/rustc")
+        if args[:2] == ("test", "//:forge-tests"):
+            # The ZIP test generates its fixtures with the host's Python 3.
+            env["PATH"] = str(Path(sys.executable).parent) + ":/usr/bin:/bin"
+        p = subprocess.run(cmd, cwd=work, env=env, text=True, capture_output=True)
+    else:
+        p = subprocess.run(linux_command(driver, args, source), text=True, capture_output=True)
     if (p.returncode == 0) != ok:
         raise AssertionError(f"{args} returned {p.returncode}\n{p.stderr[-3000:]}\n{p.stdout[-500:]}")
     return p
 
 
 def result(p):
-    path = work / Path(p.stdout.strip()).relative_to("/work") / "forge"
+    path = work / Path(p.stdout.strip()).relative_to(work if darwin else "/work") / "forge"
     assert path.is_file()
     return path
 
@@ -54,6 +72,15 @@ def verify_graph():
     mod = graph["bzlmod"]
     bootstrap = mod["bootstrap"]
     assert bootstrap["source"]["embedded"]
+    assert bootstrap["rust"]["triple"] == triple
+    assert bootstrap["extension"]["cpu"] == arch
+    assert bootstrap["extension"]["os"] == ("macos" if darwin else "linux")
+    if darwin:
+        zig = bootstrap["zig"]
+        assert zig["sha256"] == bootstrap["extension"]["sha256"]
+        assert (Path(zig["directory"]) / "dist/zig").is_file()
+    else:
+        assert bootstrap["packages"]
     assert bootstrap["rust"]["registration"] == mod["toolchains"][0]
     assert bootstrap["rust"]["version"] == mod["rust"]["version"]
     assert mod["hubs"]["crates"]["registry"]["mode"] == "locked-directory"

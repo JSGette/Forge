@@ -22,6 +22,7 @@ emit(name = "generated", out = "gen")
 filegroup(name = "files", srcs = glob(["**/*.in"]))
 combine(name = "producer", srcs = [":files"] + select({
     "//src/conditions:linux": [":gen"],
+    "//src/conditions:darwin": [":gen"],
     "//conditions:default": [":missing"],
 }))
 genrule(name = "unused", srcs = [":absent"], outs = ["unused.txt"], cmd = "exit 1")
@@ -33,16 +34,16 @@ first=$(run)
 [[ $(cat "$first/bazel") == $'from_glob\nfrom_bzl' ]]
 [[ $(run) == "$first" ]]
 grep -q '^hit ' "$tmp/log"
-sed -i s/from_bzl/modified/ "$tmp/src/macro.bzl"
+sed -i.bak s/from_bzl/modified/ "$tmp/src/macro.bzl"
 second=$(run)
 [[ $(cat "$second/bazel") == $'from_glob\nmodified' ]]
 echo added >"$tmp/src/c.in"
 third=$(run)
 [[ $(cat "$third/bazel") == $'from_glob\nadded\nmodified' ]]
-sed -i 's/":gen"/":unknown"/' "$tmp/src/BUILD"
+sed -i.bak 's/":gen"/":unknown"/' "$tmp/src/BUILD"
 if run --graph; then exit 1; fi
 grep -q 'missing target //src:unknown' "$tmp/log"
-sed -i 's/":unknown"/":producer"/' "$tmp/src/BUILD"
+sed -i.bak 's/":unknown"/":producer"/' "$tmp/src/BUILD"
 if run --graph; then exit 1; fi
 grep -q 'cycle through' "$tmp/log"
 echo 'Starlark frontend tests passed'

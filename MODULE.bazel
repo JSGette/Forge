@@ -16,7 +16,12 @@ crate.from_cargo(
     name = "crates",
     cargo_toml = "//:host/Cargo.toml",
     cargo_lock = "//:host/Cargo.lock",
-    platform_triples = ["x86_64-unknown-linux-gnu"],
+    platform_triples = [
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-apple-darwin",
+    ],
     incompatible_no_root_alias_targets = True,
     incompatible_no_root_crate_data = True,
 )

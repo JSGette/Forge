@@ -43,7 +43,7 @@ Forge does not update Bazel lockfiles, replay recorded extension inputs, check y
 
 ## Toolchain binding
 
-The [resolver](../host/src/toolchains.rs) reads `register_toolchains` and `register_execution_platforms` in module order. It loads declaration packages, checks target and execution constraints, supports a single platform parent, and chooses the first compatible registration for each type. It supports explicit targets, `:all` and recursive package patterns. The host is Linux x86-64. Execution platform selection does not provide emulation or remote execution.
+The [resolver](../host/src/toolchains.rs) reads `register_toolchains` and `register_execution_platforms` in module order. It loads declaration packages, checks target and execution constraints, supports a single platform parent, and chooses the first compatible registration for each type. It supports explicit targets, `:all` and recursive package patterns. The host constraints come from the running executable. The resolver accepts `arm64` and `aarch64` for ARM64, and `osx` and `macos` for macOS. Execution platform selection does not provide emulation or remote execution.
 
 Starlark rules can declare `toolchains = ["//tools:type"]` and read `ctx.toolchains["//tools:type"]`. A toolchain implementation can return `platform_common.ToolchainInfo` with scalar fields and source executables. The [registration fixture](../tests/bzlmod.py) switches execution platforms, resolves an external toolchain and checks the resulting file. Generated executable targets, execution groups, optional types, `target_settings` and configuration transitions need more work. Platform matching does not change all existing `select` branches.
 
@@ -68,11 +68,15 @@ The JSON fields `mode` and `discovery` distinguish profile-specific behavior fro
 
 ### Standalone Linux toolchain
 
-The standalone distribution first evaluates an embedded [bootstrap MODULE.bazel](../host/src/bzlmod/linux/MODULE.bazel) with the Forge Starlark evaluator. A [native extension](../host/src/bzlmod/linux/mod.rs) selects a registered `linux.sysroot` matching the OS and CPU. The extension requires the matching `use_repo` and `register_toolchains` declarations. The SHA-256 of [debian.lock](../host/src/bzlmod/linux/debian.lock) pins 136 Debian 13 package paths and hashes. The bootstrap module also declares the optional Agent source archive and its hash. The upstream checkout stays unchanged.
+The standalone distribution first evaluates an embedded [bootstrap MODULE.bazel](../host/src/bzlmod/linux/MODULE.bazel) with the Forge Starlark evaluator. A [native extension](../host/src/bzlmod/linux/mod.rs) selects a registered `linux.sysroot` matching the OS and CPU. The extension requires the matching `use_repo` and `register_toolchains` declarations. The SHA-256 of [debian.lock](../host/src/bzlmod/linux/debian.lock) pins 136 Debian 13 package paths and hashes for x86-64. The [ARM64 lock](../host/src/bzlmod/linux/debian-arm64.lock) pins 135 packages. The bootstrap module also declares the optional Agent source archive and its hash. The upstream checkout stays unchanged.
 
 Rust downloads the packages over HTTPS, verifies SHA-256, extracts the XZ tar members and publishes a complete sysroot by rename. Package maintainer scripts never run. Extraction and selection use neither apt nor a host package database. The Linux namespace exposes the pinned toolchain as read-only `/usr`, its lock as `/var/lib/dpkg/status`, a read-only `/src`, and the two private writable stores at `/tools` and `/cache`. Paths in the action dump are inside this filesystem. The registration, package pins and source appear under `bzlmod.bootstrap` and in `mod resolve`. The package lock replaces host package state in action keys.
 
 The bootstrap implements this specific extension and archive format. Upstream mirrors can retire files. Updating Debian packages requires refreshing the package paths and hashes, updating the module's lock hash and rebuilding the binary. The read-only mounts isolate build inputs from ambient host software. Use trusted sources and storage. This is not a security boundary for hostile projects or a guarantee of byte-identical output across kernels.
+
+### Standalone macOS toolchain
+
+The same bootstrap module registers two `darwin.zig` toolchains. The [macOS installer](../host/src/bzlmod/linux/macos.rs) selects the native CPU, verifies the archive by SHA-256 and publishes Zig alongside the Rust toolchain. The driver script and archive digest determine the C toolchain directory. See [native platform selection](self-hosting.md#native-platform-selection) for host triples, library formats and offline constraints.
 
 ### Native Agent resolution
 

@@ -38,11 +38,11 @@ def rule(implementation, attrs = {}, **kwargs):
 
 def select(options, **kwargs):
     for k in options:
-        if k in ["@rules_rs//rs/platforms/config:x86_64-unknown-linux-gnu", "@rules_rust//rust/platform:x86_64-unknown-linux-gnu", "//:linux_x86_64", "@io_bazel_rules_go//go/platform:linux", "@io_bazel_rules_go//go/platform:linux_amd64", "@io_bazel_rules_go//go/platform:amd64", "//src/conditions:linux", "//src/conditions:linux_x86_64", "@platforms//os:linux", "@platforms//cpu:x86_64", "@rules_go//go/platform:linux", "@rules_go//go/platform:linux_amd64", "@rules_go//go/platform:amd64"]:
+        if k in _HOST_CONDITIONS:
             return options[k]
     if "//conditions:default" in options:
         return options["//conditions:default"]
-    fail("no Linux selection in " + str(options.keys()))
+    fail("no host selection in " + str(options.keys()))
 
 def glob(include, exclude = [], **kwargs):
     return forge_glob(include, exclude)

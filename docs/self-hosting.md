@@ -2,9 +2,9 @@
 
 Forge runs the Starlark loader, analysis, scheduler, cache and telemetry in one Rust process. Individual actions still execute in child processes. The previous Rattle compiler, executable and scheduler protocol have been removed.
 
-## Rebuild from a single static executable
+## Rebuild from a single executable
 
-Put the executable `forge` in a new writable directory on Linux x86-64. The bootstrap needs HTTPS access, a working DNS resolver and a kernel allowing unprivileged user, mount and PID namespaces. The build directory must permit execution. Offline mode also creates a network namespace. The binary includes public TLS roots. If the network uses a private certificate authority, set `SSL_CERT_FILE` to a PEM trust bundle.
+Use a native `forge` executable in an empty writable directory that permits execution. The initial bootstrap needs HTTPS and DNS. On Linux the kernel must allow unprivileged user, mount and PID namespaces. Offline mode on Linux also creates a network namespace. The binary includes public TLS roots. If the network uses a private certificate authority, set `SSL_CERT_FILE` to a PEM trust bundle.
 
 ```bash
 out=$(./forge build //:forge -j4 --dump graph.json --trace trace.json)
@@ -12,18 +12,33 @@ out=$(./forge build //:forge -j4 --dump graph.json --trace trace.json)
 "$out/forge" build //:forge --offline
 ```
 
-The [source packaging action](../host/build.rs) embeds the build inputs declared in [BUILD.bazel](../BUILD.bazel), including the module file, Rust sources, dependency lock, upstream Starlark and test fixture. It embeds no precompiled dependency artifacts. Omitting `--src` rebuilds the exact source snapshot shipped in the executable. Use `--src /absolute/path/to/checkout` to build edited sources. Without a label or an explicit source path, the default target remains the Datadog Agent.
+The [source packaging action](../host/build.rs) embeds the build inputs declared in [BUILD.bazel](../BUILD.bazel), including the module file, Rust sources, dependency lock, upstream Starlark and test fixture. It embeds no precompiled dependency artifacts. Omitting `--src` rebuilds the exact source snapshot shipped in the executable. Use `--src /absolute/path/to/checkout` to build edited sources. Without a label or explicit source path the default is the Datadog Agent on Linux x86-64 and `//:forge` elsewhere.
 
-1. Forge evaluates its [bootstrap module](../host/src/bzlmod/linux/MODULE.bazel). It fetches SHA-256 pinned Debian archives, unpacks them without maintainer scripts and mounts a private root with the source and system tools read-only. This provides the native compiler, linker, C headers, libraries and Python needed by the tests.
-2. The [rules_rs selector](../host/src/rules_rs/mod.rs) reads the project's `rust.toolchain`, `use_repo` and `register_toolchains` declarations. The [installer](../host/src/bzlmod/linux/rust.rs) fetches rustc, Cargo and rust-std from static.rust-lang.org using the release dates and SHA-256 values in [rust.lock](../host/src/bzlmod/linux/rust.lock). Each distribution has its own directory. The lock lists thirteen Rust versions. Self-hosting uses 1.100.1, and a separate test workspace also ran with 1.92.0. Installation uses Rust archive readers and atomic publication.
+1. Forge evaluates its [bootstrap module](../host/src/bzlmod/linux/MODULE.bazel). On Linux it fetches SHA-256 pinned Debian archives, unpacks them without maintainer scripts and mounts a private root with the source and system tools read-only. This provides the native compiler, linker, C headers, libraries and Python needed by the tests. On macOS it selects a pinned Zig archive for the native CPU and installs compiler and archiver wrappers. The wrappers use Zig’s bundled headers and linker.
+2. The [rules_rs selector](../host/src/rules_rs/mod.rs) reads the project's `rust.toolchain`, `use_repo` and `register_toolchains` declarations. The [installer](../host/src/bzlmod/linux/rust.rs) fetches rustc, Cargo and rust-std from static.rust-lang.org using the release dates and SHA-256 values in the matching lockfile below. Each distribution has its own directory. The lock lists thirteen Rust versions. Self-hosting uses 1.100.1, and a separate test workspace also ran with 1.92.0. Installation uses Rust archive readers and atomic publication.
 3. For crates.io lockfiles Forge downloads the archives listed in `Cargo.lock`, including platform-specific packages, checks their hashes and publishes a Cargo directory source. The bundled Cargo runs `metadata --locked --offline` against that source. This step does not contact the sparse index. Git sources, alternate registries and explicit Cargo configuration use Cargo's own resolver and may require extra credentials or tools.
-4. Forge schedules the reachable crates, build scripts and source packaging action, then links the next static driver. It records the toolchain, package pins and source identity in `graph.json`. The output is a directory under `.forge/cache`. Retain that directory and `.forge/tools` to rebuild without networking.
+4. Forge schedules the reachable crates, build scripts and source packaging action, then links the next native driver. It records the toolchain, package pins and source identity in `graph.json`. The output is a directory under `.forge/cache`. Retain that directory and `.forge/tools` to rebuild without networking.
 
 Use a private cache and only run trusted projects. Build scripts execute project code. The toolchain installation and extracted registry are persistent local state, not a sandbox against malicious code in a previous build.
 
+## Native platform selection
+
+The [platform module](../host/src/platform.rs) supplies the host constraints, BUILD `select` conditions, Cargo metadata filter and Rust build script environment. The compiler host triple must match the running executable. The native toolchain is recorded under `bzlmod.bootstrap` in the graph dump. Each toolchain has a separate cache identity.
+
+| Rust distribution lock | C toolchain registration | Dynamic libraries |
+| --- | --- | --- |
+| [x86_64-unknown-linux-gnu](../host/src/bzlmod/linux/rust.lock) | `@linux_amd64//:all` | `.so` |
+| [aarch64-unknown-linux-gnu](../host/src/bzlmod/linux/rust-aarch64-unknown-linux-gnu.lock) | `@linux_arm64//:all` | `.so` |
+| [aarch64-apple-darwin](../host/src/bzlmod/linux/rust-aarch64-apple-darwin.lock) | `@macos_arm64//:all` | `.dylib` |
+| [x86_64-apple-darwin](../host/src/bzlmod/linux/rust-x86_64-apple-darwin.lock) | `@macos_amd64//:all` | `.dylib` |
+
+Linux produces static executables. macOS targets version 13 or later and uses the system `libSystem`. Run the matching slice on a Universal 2 installation. A self-build outputs only the active architecture. Apple Developer ID signing and notarization are separate release steps. macOS may require approval for a downloaded binary.
+
+On macOS, Forge installs Zig 0.14.1 from ziglang.org and uses the system shell. Build actions have a controlled PATH but retain normal user access to the filesystem and network. `--offline` disables bootstrap downloads and uses offline Cargo metadata. It cannot block network calls made by arbitrary build scripts. Python 3 is required for the archive test. The macOS ports have been cross-linked on Linux and still need native validation. See the [verification matrix](../README.md#native-platforms).
+
 ## Bootstrap from a development checkout
 
-From a trusted checkout on Linux x86-64, run the following commands.
+From a trusted checkout on the target machine, run the following commands.
 
 ```bash
 ./setup.sh --forge
@@ -38,9 +53,9 @@ From a trusted checkout on Linux x86-64, run the following commands.
 
 | Target | Build rule | Result |
 |---|---|---|
-| `//:forge` | `rust_binary` | Static self-hosting driver named `forge`, also used for Agent builds. |
+| `//:forge` | `rust_binary` | Native self-hosting driver named `forge`. Linux x86-64 also supports Agent builds. |
 | `//:forge-dev` | `rust_binary` | Development driver. `./build-host.sh` installs it atomically as `forge-host` beside the launcher. |
-| `//:forge-standalone` | `alias` | Compatibility label for `//:forge`. `./build-standalone.sh` checks the ELF program headers and installs `dist/forge`. |
+| `//:forge-standalone` | `alias` | Compatibility label for `//:forge`. `./build-standalone.sh` checks ELF program headers or Mach-O library dependencies and installs `dist/forge`. |
 | `//:forge-tests` | `rust_test` | Inherits the development binary’s crate, sources and dependencies. Run it with `./forge test //:forge-tests` or `./tests/host.sh`. The archive integration test uses Python and the checkout. |
 
 The launcher prints the directory containing the requested output. The wrappers use `.self/cache` by default. Set `FORGE_SELF_CACHE` and `FORGE_JOBS` to change their cache and concurrency. Use the development driver for the Bazel bootstrap and general local development.
@@ -61,7 +76,7 @@ rust_test(name = "math_test", crate = ":math")
 
 Run `./forge test //:math_test --src /path/to/project --offline` from the Forge checkout. Tests run from the source root, including on cache hits. The exit status reflects test failures. Use `build` to produce the executable without running it.
 
-| Rule | Behavior on Linux x86-64 GNU |
+| Rule | Native behavior |
 | --- | --- |
 | `rust_binary` | Compiles an executable with the target name. |
 | `rust_library` | Produces an rlib and exposes it to direct Rust consumers. |
@@ -75,7 +90,7 @@ Run `./forge test //:math_test --src /path/to/project --offline` from the Forge 
 
 ### Cargo workspaces
 
-Each `crate.from_cargo` declaration creates a hub. The [resolver](../host/src/rules_rs/cargo.rs) invokes `cargo metadata --locked --all-features --filter-platform x86_64-unknown-linux-gnu` for each one. The lockfile must be beside the workspace manifest. After the initial registry fetch, `--offline` allows a fresh action cache. Forge schedules reachable crates and runs rustc directly. Cargo build scripts from package metadata run inside their crate's action.
+Each `crate.from_cargo` declaration creates a hub. The [resolver](../host/src/rules_rs/cargo.rs) invokes `cargo metadata --locked --all-features --filter-platform <host-triple>` for each one. The lockfile must be beside the workspace manifest. After the initial registry fetch, `--offline` allows a fresh action cache. Forge schedules reachable crates and runs rustc directly. Cargo build scripts from package metadata run inside their crate's action.
 
 - Load `all_crate_deps`, `aliases` and `crate_data` from `@hub//package-name:data.bzl`. The normal, development and build sets are separate. Use `aliases = aliases()` for renamed dependencies.
 - `@hub//:packages.bzl` maps BUILD package paths to Cargo package names. Root `defs.bzl` and `data.bzl` are available unless disabled with `incompatible_no_root_crate_data`.
@@ -85,15 +100,15 @@ Each `crate.from_cargo` declaration creates a hub. The [resolver](../host/src/ru
 
 ### Boundaries
 
-This is a Linux implementation of the compilation rules. It does not implement all upstream attributes, arbitrary module extension code, rules_rust integrations such as bindgen, Prost and PyO3, Miri, toolchain redistribution, target transitions or cross compilation. The adapter uses Cargo's all-features graph and one platform. Full host/target feature separation, arbitrary annotation patches and lint generation are unsupported. Build scripts consume selected Cargo directives. Runtime runfiles, native link providers and generated inputs from arbitrary Bazel rules are incomplete.
+The adapter implements native compilation rules. It does not implement all upstream attributes, arbitrary module extension code, rules_rust integrations such as bindgen, Prost and PyO3, Miri, toolchain redistribution, target transitions or cross compilation. The adapter uses Cargo's all-features graph and one platform. Full host/target feature separation, arbitrary annotation patches and lint generation are unsupported. Build scripts consume selected Cargo directives. Runtime runfiles, native link providers and generated inputs from arbitrary Bazel rules are incomplete.
 
-Development builds use the host C toolchain, linker, system headers, Cargo registry and local filesystem. Build scripts execute trusted code. Use a fresh cache when changing system tools outside the recorded inputs. The static driver supports pinned GNU x86-64 distributions listed in `rust.lock`. It uses official Rust archives, including when a project prefers a redistributed toolchain.
+Development builds use the host C toolchain, linker, system headers, Cargo registry and local filesystem. Build scripts execute trusted code. Use a fresh cache when changing system tools outside the recorded inputs. The standalone driver supports versions in the corresponding host lockfile. It uses official Rust archives, including when a project prefers a redistributed toolchain.
 
 ## Verification
 
-- `python3 tests/standalone-self.py dist/forge EMPTY_WORK` runs the static driver inside an empty Bubblewrap filesystem. The test needs network access for the first build. It checks hashes, rejects a bad archive and an unknown compiler version, checks telemetry, removes the root artifact from the cache, recompiles with the generated executable offline and compares the two generations. It also executes the Forge tests and a separate Rust project. Bubblewrap is only a test dependency.
+- `python3 tests/standalone-self.py dist/forge EMPTY_WORK` runs the standalone driver inside an empty Bubblewrap filesystem on Linux. On macOS it runs in an empty working directory with a cleared PATH for builds and a Python interpreter for the archive test. The test needs network access for the first build. It checks hashes, rejects a bad archive and an unknown compiler version, checks telemetry, removes the root artifact from the cache, recompiles with the generated executable offline and compares the two generations. It also executes the Forge tests and a separate Rust project. Bubblewrap is only a test dependency.
 
 - `./tests/self-host.sh` starts with an empty action cache and an offline Cargo wrapper that only accepts metadata queries. It builds Forge, moves the root output aside and uses the new executable to build Forge again. It checks that only the root rebuilt, compares binary bytes and verifies the next invocation is a cache hit.
 - `python3 tests/rules-rs.py` checks compile data, feature flags, registration, versions, repository imports and lockfiles.
 - `python3 tests/rules-rs-workspace.py` exercises the seven wrappers, successful and failing tests, script output relocation, incremental changes, two hubs, local and metadata-derived crates, annotations and generated binaries.
-- `python3 tests/rules-rs-upstream.py /path/to/rules_rs-0.2.7` copies six fixture trees from an extracted upstream release into a temporary workspace. It supplies a Linux MODULE file and builds the original targets without editing their BUILD files, manifests, lockfiles or Rust sources. The fixtures cover renamed and hyphenated dependencies, a self dev-dependency, an unversioned package, a vendored override and a workspace path dependency.
+- `python3 tests/rules-rs-upstream.py /path/to/rules_rs-0.2.7` copies six fixture trees from an extracted upstream release into a temporary workspace. It supplies a multi-platform MODULE file and builds the original targets without editing their BUILD files, manifests, lockfiles or Rust sources. The fixtures cover renamed and hyphenated dependencies, a self dev-dependency, an unversioned package, a vendored override and a workspace path dependency.

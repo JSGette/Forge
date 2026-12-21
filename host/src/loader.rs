@@ -297,7 +297,7 @@ fn external(sym: &str) -> String {
         "strip_prefix" => "struct(from_pkg=forge_strip_from_pkg)".into(),
         "env_vars" => "struct(PACKAGE_VERSION=None, CI_COMMIT_SHA=None)".into(),
         "selects" => "struct(with_or = forge_with_or, config_setting_group = builtin('config_setting_group'))".into(),
-        "HOST_CONSTRAINTS" => "['@platforms//os:linux','@platforms//cpu:x86_64']".into(),
+        "HOST_CONSTRAINTS" => json!([platform::OS,platform::CPU]).to_string(),
         "MINIMUM_JAVA_COMPILATION_RUNTIME_VERSION" => "25".into(),
         "MINIMUM_JAVA_RUNTIME_VERSION" => "8".into(),
         "DEFAULT_TOOLCHAIN_CONFIGURATION" => "dict(jvm_opts=[])".into(),
@@ -332,7 +332,11 @@ impl Loader {
         ])
         .with(bindings)
         .build();
-        let mut prelude = include_str!("prelude.star").to_owned();
+        let mut prelude = format!(
+            "_HOST_CONDITIONS = {}\n{}",
+            json!(platform::conditions()),
+            include_str!("prelude.star")
+        );
         for k in NATIVE.split_whitespace() {
             prelude += &format!("{k} = builtin('{k}')\n")
         }

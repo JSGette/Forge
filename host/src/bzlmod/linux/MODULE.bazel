@@ -10,8 +10,16 @@ linux.sysroot(
     lock = "//:debian.lock",
     sha256 = "0feffe1b91790a144d77f57cb5f86f16bcb78b6ad7bfee9501ee7a9a6a742a5a",
 )
-use_repo(linux, "linux_amd64")
-register_toolchains("@linux_amd64//:all")
+linux.sysroot(
+    name = "linux_arm64",
+    os = "linux",
+    cpu = "aarch64",
+    mirror = "https://deb.debian.org/debian",
+    lock = "//:debian-arm64.lock",
+    sha256 = "b3efa682682beb326ee4c5ec8129f66d02e6a1a29653d980bc4aeecfa38b8384",
+)
+use_repo(linux, "linux_amd64", "linux_arm64")
+register_toolchains("@linux_amd64//:all", "@linux_arm64//:all")
 
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 http_archive(
@@ -20,3 +28,21 @@ http_archive(
     sha256 = "47943667b807e8138c42c5f4c692cecd0d7332214c11b25cfa57f9d397e55934",
     strip_prefix = "datadog-agent-c5aebd27aec2f3175bfa467ec20d1110291465c5",
 )
+
+darwin = use_extension("@forge//bootstrap:darwin.bzl", "darwin")
+darwin.zig(
+    name = "macos_arm64",
+    os = "macos",
+    cpu = "aarch64",
+    url = "https://ziglang.org/download/0.14.1/zig-aarch64-macos-0.14.1.tar.xz",
+    sha256 = "39f3dc5e79c22088ce878edc821dedb4ca5a1cd9f5ef915e9b3cc3053e8faefa",
+)
+darwin.zig(
+    name = "macos_amd64",
+    os = "macos",
+    cpu = "x86_64",
+    url = "https://ziglang.org/download/0.14.1/zig-x86_64-macos-0.14.1.tar.xz",
+    sha256 = "b0f8bdfb9035783db58dd6c19d7dea89892acc3814421853e5752fe4573e5f43",
+)
+use_repo(darwin, "macos_arm64", "macos_amd64")
+register_toolchains("@macos_arm64//:all", "@macos_amd64//:all")

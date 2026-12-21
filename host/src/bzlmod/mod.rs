@@ -7,9 +7,10 @@ use starlark::{
 };
 use std::collections::{BTreeMap, VecDeque};
 pub mod agent;
-mod extension;
 #[cfg(feature = "standalone")]
-pub mod linux;
+#[path = "linux/mod.rs"]
+pub mod bootstrap;
+mod extension;
 mod registry;
 mod resolve;
 

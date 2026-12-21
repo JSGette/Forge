@@ -23,7 +23,7 @@ fn qualified(p: &J) -> String {
 pub fn resolve(cfg: &Config, attrs: &J, hub: &str, events: &[J]) -> Result<(J, J)> {
     ensure!(
         list(&attrs["platform_triples"]).iter().any(|p| p == TRIPLE),
-        "expected Linux x86_64 Rust target"
+        "crate.from_cargo platform_triples must include {TRIPLE}"
     );
     let manifest = cfg.src.join(bzlmod::file_label(s(&attrs["cargo_toml"]))?);
     let lock = cfg.src.join(bzlmod::file_label(s(&attrs["cargo_lock"]))?);
@@ -48,7 +48,7 @@ pub fn resolve(cfg: &Config, attrs: &J, hub: &str, events: &[J]) -> Result<(J, J
         .arg(&manifest);
     #[cfg(feature = "standalone")]
     let registry = if attrs["cargo_config"].is_null() {
-        bzlmod::linux::rust::registry(cfg, &lock, &mut cmd)?
+        bzlmod::bootstrap::rust::registry(cfg, &lock, &mut cmd)?
     } else {
         json!({"mode":"cargo"})
     };
