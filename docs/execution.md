@@ -38,7 +38,15 @@ For compatibility, the parser skips [known obsolete flags](../host/src/obsolete_
 - `query` reads the loader's target graph. It evaluates macros and host selections. It can expand `//pkg:all`, `//pkg:*` and `//pkg/...` over declared rules. Implicit files appear through dependency edges.
 - `cquery` adds toolchain selections for general Starlark targets. Rust and Go use their adapter's analyzed action graph. A Rust dependency closure may include transitive search paths. Configuration information is limited to the data Forge actually resolves.
 - `aquery` returns the analyzed actions as JSON. It can provision dependencies and toolchains. It stops before scheduling compilation. Each action can represent several low-level commands.
-- Use one root expression with an optional `deps(label[, depth])` and outer `kind("regex", ...)` or `filter("regex", ...)` filters. Patterns are supported by the loader queries. Action queries require a single buildable root. Output formats are `label`, `label_kind` and `json`. Regular expressions match Forge kind names or full labels. Set algebra, arbitrary nesting, reverse dependency queries and Bazel's complete configuration graph are outside this subset.
+- Use `deps(expr[, depth])` for dependencies or `rdeps(universe, expr[, depth])` for reverse dependencies in the transitive closure of a universe. Depth zero selects only starting nodes. `labels(attr, expr)` follows the named dependency attribute. `somepath(from, to)` prints one shortest path in traversal order. `allpaths(from, to)` returns the set of nodes on any matching path.
+- Combine operands with `union` (`+`), `intersect` (`^`) or `except` (`-`). Put spaces around operators. Operators are left associative and have equal precedence. Use parentheses for grouping and `set(//a //b)` for a collection of labels or patterns. Nest `kind`, `attr` and `filter` calls to select results. Quote regular expressions containing spaces, commas or parentheses. Output formats are `label`, `label_kind` and `json`.
+- Multi-root expressions work with `query` and loader-backed `cquery`. Action queries and language-specific analyzed queries require one buildable root. `tests()` accepts one label or pattern in `query`. See [query examples](../tests/query.py).
+
+```bash
+./forge query 'rdeps(//..., //pkg:input, 2)' --src ./project --adapters=none
+./forge query 'somepath(//app, //lib:util)' --src ./project --adapters=none
+./forge query 'deps(//app) except deps(//lib:util)' --src ./project --adapters=none
+```
 
 ## Run programs and tests
 

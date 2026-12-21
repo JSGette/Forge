@@ -956,11 +956,7 @@ fn build(mut cfg: Config) -> Result<()> {
     {
         let mut loader = loader::Loader::new(&cfg.src)?;
         loader.resolution = cfg.resolved.clone();
-        if cfg.query.tests {
-            let targets = targets::expand(&mut loader, &cfg)?;
-            return cfg.query.show_tests(&mut loader, targets);
-        }
-        return cfg.query.loaded(&mut loader, &cfg.target);
+        return cfg.query.loaded(&mut loader);
     }
     if cfg.test || !cfg.more_targets.is_empty() || query::pattern(&cfg.target) {
         ensure!(
@@ -1075,7 +1071,7 @@ fn build_target(cfg: &mut Config) -> Result<()> {
             }
         }
         if !cfg.query.command.is_empty() {
-            return cfg.query.show(&graph, &[s(&graph["root"]).to_owned()]);
+            return cfg.query.analyzed(&graph);
         }
         if cfg.test {
             ensure!(
