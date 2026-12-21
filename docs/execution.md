@@ -70,11 +70,36 @@ Forge applies `common`, then `build` for builds, tests, runs and configured or a
 ./forge test //... --src . --offline --sandbox
 ```
 
-Forge executes the root binary after compilation, including on a local cache hit. Arguments following `--` retain their spelling. Tests support `sh_test` and `rust_test`. Multiple labels, patterns and nested `test_suite` targets expand to a deduplicated list. Empty suites select the package’s non-manual tests. Suite tags filter direct tests by size and tags, requiring all positive tags. Patterns skip manual targets. An explicit label can still select a manual test. `--test_tag_filters` accepts comma-separated alternatives and minus-prefixed exclusions. Use `--test_env=NAME=VALUE` to set a variable or `--test_env=NAME` to copy it from the driver environment. Tests run sequentially and continue after failures unless `--nokeep_going` is set. Use `query 'tests(//:suite)'` to inspect members and `attr("tags", "unit", ...)` to filter loaded rules. The two test argument flags `--test_arg` and `--test_filter` pass an argument directly to the program. Rust's default test harness interprets a positional argument as a substring filter. Test result caching is pending.
+`run` launches the root executable even on a compilation cache hit. `test` can reuse a previous result. Arguments following `--` retain their spelling. Tests support `sh_test` and `rust_test`. Multiple labels, patterns and nested `test_suite` targets expand to a deduplicated list. Empty suites select the package’s non-manual tests. Suite tags filter direct tests by size and tags, requiring all positive tags. Patterns skip manual targets. An explicit label can still select a manual test. `--test_tag_filters` accepts comma-separated alternatives and minus-prefixed exclusions. Use `--test_env=NAME=VALUE` to set a variable or `--test_env=NAME` to copy it from the driver environment. Tests run sequentially and continue after failures unless `--nokeep_going` is set. Use `query 'tests(//:suite)'` to inspect members and `attr("tags", "unit", ...)` to filter loaded rules. The two test argument flags `--test_arg` and `--test_filter` pass an argument directly to the program. Rust's default test harness interprets a positional argument as a substring filter.
 
 Shell targets run in a temporary `_main` directory under `RUNFILES_DIR`. Their tree includes source files, `data`, generated files and transitive `sh_library` dependencies. Use `$(location :file)` or `$(rootpath :file)` in rule `args` and `env` for a path relative to that directory. Use `$(rlocationpath :file)` with `RUNFILES_DIR`. Plural forms join paths with spaces. Rule `env` overrides `env_inherit` and `--test_env` overrides both. Command-line program arguments stay literal. External repository mappings, runfiles manifests and Rust runfiles trees remain unsupported.
 
 For `sh_test`, a `shard_count` above one sets `TEST_SHARD_INDEX` (zero-based), `TEST_TOTAL_SHARDS` and `TEST_SHARD_STATUS_FILE`. The test must touch that file to acknowledge sharding. Each attempt gets its own `TEST_TMPDIR`. `--runs_per_test=N` repeats all shards with a one-based `TEST_RUN_NUMBER`. Failed executions get up to three attempts for `flaky=True` and one otherwise. Override this limit with `--flaky_test_attempts=1` through `10` or reset it with `default`. These flags accept global counts only. See [the shell integration tests](../tests/runfiles.py).
+
+### Test selection and execution
+
+`--test_size_filters`, `--test_timeout_filters` and `--test_lang_filters` take comma-separated alternatives with optional minus-prefixed exclusions. The filters apply together after expanding suites. Supported languages are `sh` and `rust`.
+
+| Size | Default timeout class | Seconds |
+| --- | --- | ---: |
+| `small` | `short` | 60 |
+| `medium` (default) | `moderate` | 300 |
+| `large` | `long` | 900 |
+| `enormous` | `eternal` | 3600 |
+
+The rule's `timeout` overrides the class selected by `size`. Use `--test_timeout=30` to set every class to 30 seconds, or `--test_timeout=15,60,-1,-1` to keep the last two defaults. Each attempt receives `TEST_SIZE` and `TEST_TIMEOUT`. Forge stops the test process group on timeout. `--test_sharding_strategy=explicit` uses the declared count, `disabled` runs once per repetition and `forced=N` overrides the count. Multi-shard tests must implement the shard status protocol.
+
+### Local test results
+
+Forge stores test results separately from build outputs, under `test-results` in the private cache. Each shard and repetition has a separate entry. The key covers the action, executable, declared inputs, dependencies, test arguments, environment, timeout, sandbox and retry settings. An unsandboxed test inherits the host environment, so changing an unrelated variable may cause a miss. Changes to undeclared inputs can go undetected. Tag tests that depend on external state with `external` or `no-cache` to bypass reuse.
+
+| Option | Reuse policy |
+| --- | --- |
+| `--cache_test_results=auto` (default) | Reuse successes for a single requested run. Retry failures and execute repeated runs. |
+| `--cache_test_results=yes` or `-t` | Also reuse repeated runs and failed exit statuses. |
+| `--cache_test_results=no`, `--nocache_test_results` or `-t-` | Execute each test and invalidate its previous result. |
+
+`--test_output=all` (Forge default) prints test logs on completion or replays cached logs. `errors` prints logs only for failing attempts. `summary` suppresses logs. `streamed` prints live output and bypasses the result cache. Logs can contain sensitive data. Entries include only the final attempt and are written locally with a checksum. Forge skips caching timeouts and logs larger than 1 MiB. See [cache checks](../tests/test-cache.py) and [test option examples](../tests/test-options.py).
 
 Forge releases the build cache lock before launching a program or test. An unsandboxed program can invoke Forge again using the same cache. A single-output `genrule` with `executable = True` produces an executable file for both local and remote execution.
 

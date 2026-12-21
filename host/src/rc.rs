@@ -9,7 +9,10 @@ pub struct OptionWord {
 }
 
 impl OptionWord {
-    fn parse(token: String, rest: &mut impl Iterator<Item = String>) -> Result<Self> {
+    fn parse(
+        token: String,
+        rest: &mut std::iter::Peekable<impl Iterator<Item = String>>,
+    ) -> Result<Self> {
         if token.starts_with("--")
             && let Some((name, value)) = token.split_once('=')
         {
@@ -45,8 +48,27 @@ impl OptionWord {
                             | "--nocache_test_results"
                     ))
         });
-        let value = if takes_value { rest.next() } else { None };
+        let mode = token == "--cache_test_results"
+            && rest.peek().is_some_and(|s| {
+                matches!(
+                    s.as_str(),
+                    "yes" | "no" | "auto" | "1" | "0" | "true" | "false"
+                )
+            });
+        let value = if takes_value || mode {
+            rest.next()
+        } else {
+            None
+        };
         Ok(Self { name: token, value })
+    }
+
+    fn boolean(&self) -> Result<bool> {
+        match self.value.as_deref() {
+            Some("false" | "0" | "no") => Ok(false),
+            None | Some("true" | "1" | "yes") => Ok(true),
+            _ => bail!("expected a boolean for {}", self.name),
+        }
     }
 
     fn required(&self) -> Result<&str> {
@@ -136,7 +158,7 @@ impl Expansion {
             let section = config.map_or_else(|| base.clone(), |name| format!("{base}:{name}"));
             for line in rc.lines.iter().filter(|l| l.section == section) {
                 found = true;
-                let mut words = line.words.iter().cloned();
+                let mut words = line.words.iter().cloned().peekable();
                 while let Some(token) = words.next() {
                     ensure!(
                         token.starts_with('-') && token != "--",
@@ -187,14 +209,8 @@ impl Expansion {
                 ensure!(self.section(rc, Some(name))?, "undefined rc config {name}");
                 self.stack.pop();
             }
-            "--enable_platform_specific_config" => {
-                self.platform = match option.value.as_deref() {
-                    Some("false" | "0") => false,
-                    None | Some("true" | "1") => true,
-                    _ => bail!("expected a boolean for {}", option.name),
-                };
-            }
-            "--noenable_platform_specific_config" => self.platform = false,
+            "--enable_platform_specific_config" => self.platform = option.boolean()?,
+            "--noenable_platform_specific_config" => self.platform = !option.boolean()?,
             _ => self.args.push(option.clone()),
         }
         Ok(())
@@ -203,7 +219,7 @@ impl Expansion {
 
 pub fn arguments() -> Result<(Vec<OptionWord>, Vec<String>)> {
     let mut raw = env::args().skip(1);
-    let mut args = raw.by_ref().take_while(|v| v != "--");
+    let mut args = raw.by_ref().take_while(|v| v != "--").peekable();
     let mut cli = vec![];
     let mut command = "build".to_owned();
     let mut workspace = env::current_dir()?;
@@ -215,9 +231,9 @@ pub fn arguments() -> Result<(Vec<OptionWord>, Vec<String>)> {
     while let Some(token) = args.next() {
         let opt = OptionWord::parse(token, &mut args)?;
         match opt.name.as_str() {
-            "--ignore_all_rc_files" => skip = true,
-            "--workspace_rc" => workspace_rc = Some(true),
-            "--noworkspace_rc" => workspace_rc = Some(false),
+            "--ignore_all_rc_files" => skip = opt.boolean()?,
+            "--workspace_rc" => workspace_rc = Some(opt.boolean()?),
+            "--noworkspace_rc" => workspace_rc = Some(!opt.boolean()?),
             "--bazelrc" => {
                 let path = opt.required()?;
                 if path == "/dev/null" {

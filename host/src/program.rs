@@ -1,5 +1,9 @@
 //! Runtime inputs belong to one invocation. Never write into a cached output.
 use super::*;
+mod options;
+mod results;
+pub use options::Options;
+pub use results::{CacheMode, Output};
 use std::os::unix::fs::symlink;
 
 fn relative(path: &str) -> &str {
@@ -79,18 +83,25 @@ struct Program<'a> {
     reads: BTreeSet<PathBuf>,
     args: Vec<String>,
     env: IndexMap<String, String>,
-    files: Option<PathBuf>,
+    files: Option<(&'a J, &'a HashMap<String, PathBuf>)>,
+    settings: options::Settings,
 }
 
 impl Program<'_> {
-    fn attempt(&self, run_number: u32, shard: u32, count: u32) -> Result<()> {
+    fn attempt(&self, run_number: u32, shard: u32, count: u32) -> Result<results::Outcome> {
         let cfg = self.cfg;
         let temp = tempfile::tempdir_in(&cfg.cache)?;
         let work = temp.path();
-        let cwd = self
-            .files
-            .as_deref()
-            .unwrap_or(if cfg.sandbox { work } else { &cfg.src });
+        let tree = work.join("runfiles");
+        let workspace = tree.join("_main");
+        let cwd = if let Some((action, results)) = self.files {
+            runfiles(cfg, action, results, &workspace)?;
+            &workspace
+        } else if cfg.sandbox {
+            work
+        } else {
+            &cfg.src
+        };
         let mut cmd = if cfg.sandbox {
             fs::write(work.join("sandbox.json"), serde_json::to_vec(&self.reads)?)?;
             let mut cmd = Command::new(&cfg.host);
@@ -111,10 +122,10 @@ impl Program<'_> {
         };
         cmd.args(&self.args).args(&cfg.args).envs(&self.env);
         if cfg.test {
-            cmd.envs(&cfg.test_env);
+            cmd.stdin(Stdio::null()).envs(&cfg.test_env);
         }
-        if let Some(root) = &self.files {
-            cmd.env("RUNFILES_DIR", root.parent().unwrap())
+        if self.files.is_some() {
+            cmd.env("RUNFILES_DIR", &tree)
                 .env_remove("RUNFILES_MANIFEST_FILE")
                 .env_remove("RUNFILES_MANIFEST_ONLY");
         }
@@ -123,13 +134,16 @@ impl Program<'_> {
             let tmp = work.join("test-tmp");
             fs::create_dir(&tmp)?;
             cmd.env("TEST_TMPDIR", tmp)
+                .env("TEST_SIZE", &self.settings.size)
+                .env("TEST_TIMEOUT", self.settings.timeout.to_string())
                 .env("TEST_TARGET", &cfg.target)
                 .env(
                     "TEST_SRCDIR",
-                    self.files
-                        .as_ref()
-                        .map(|p| p.parent().unwrap())
-                        .unwrap_or(&cfg.src),
+                    if self.files.is_some() {
+                        &tree
+                    } else {
+                        &cfg.src
+                    },
                 )
                 .env(
                     "TEST_WORKSPACE",
@@ -145,16 +159,22 @@ impl Program<'_> {
                     .env("TEST_SHARD_STATUS_FILE", &status);
             }
         }
-        run(&mut cmd)?;
+        let outcome = results::execute(&mut cmd, cfg, self.settings.timeout)?;
         ensure!(
             count == 1 || status.is_file(),
             "test did not touch TEST_SHARD_STATUS_FILE"
         );
-        Ok(())
+        Ok(outcome)
     }
 }
 
-pub fn launch(cfg: &Config, a: &J, out: &Path, results: &HashMap<String, PathBuf>) -> Result<()> {
+pub fn launch(
+    cfg: &Config,
+    a: &J,
+    out: &Path,
+    results: &HashMap<String, PathBuf>,
+    index: &mut Index,
+) -> Result<()> {
     let mut reads = BTreeSet::from([cfg.host.clone(), out.to_owned()]);
     reads.extend(
         strings(&a["sources"])
@@ -175,14 +195,12 @@ pub fn launch(cfg: &Config, a: &J, out: &Path, results: &HashMap<String, PathBuf
         }),
         env: IndexMap::new(),
         files: None,
+        settings: cfg
+            .test_options
+            .settings(if cfg.test { &a["attrs"] } else { &J::Null })?,
     };
-    let tree;
     if a["runfiles"].is_array() {
-        tree = tempfile::tempdir_in(&cfg.cache)?;
-        let root = tree.path().join("_main");
-        runfiles(cfg, a, results, &root)?;
-        program.reads.insert(tree.path().to_owned());
-        program.files = Some(root);
+        program.files = Some((a, results));
         let pattern =
             regex::Regex::new(r"\$(?:\$|\((locations?|rootpaths?|rlocationpaths?)\s+([^)]+)\))")?;
         for arg in &mut program.args {
@@ -199,34 +217,45 @@ pub fn launch(cfg: &Config, a: &J, out: &Path, results: &HashMap<String, PathBuf
         }
     }
     if !cfg.test {
-        return program.attempt(1, 0, 1);
+        ensure!(program.attempt(1, 0, 1)?.passed, "program failed");
+        return Ok(());
     }
-    let shards = match &a["attrs"]["shard_count"] {
-        J::Null => 1,
-        v => u32::try_from(v.as_i64().context("invalid shard_count")?)
-            .context("invalid shard_count")?
-            .max(1),
-    };
+    let shards = program.settings.shards;
     let flaky = &a["attrs"]["flaky"];
     let attempts = cfg
         .attempts
         .unwrap_or(if flaky == true || flaky == 1 { 3 } else { 1 });
-    let mut failed = 0;
+    let mut cache = results::Cache::new(&program, a, index, attempts)?;
+    let mut failed = 0u64;
     for run_number in 1..=cfg.runs.unwrap_or(1) {
         for shard in 0..shards {
+            if let Some(passed) = cache.lookup(cfg, run_number, shard)? {
+                failed += u64::from(!passed);
+                continue;
+            }
             for attempt in 1..=attempts {
-                match program.attempt(run_number, shard, shards) {
-                    Ok(()) => break,
-                    Err(err) => {
-                        eprintln!(
-                            "{} run {run_number}, shard {shard}, attempt {attempt}: {err:#}",
+                let outcome = program
+                    .attempt(run_number, shard, shards)
+                    .with_context(|| {
+                        format!(
+                            "{} run {run_number}, shard {shard}, attempt {attempt}",
                             cfg.target
-                        );
-                        if attempt == attempts {
-                            failed += 1;
-                        }
+                        )
+                    })?;
+                if !outcome.passed {
+                    eprintln!(
+                        "{} run {run_number}, shard {shard}, attempt {attempt}: FAILED",
+                        cfg.target
+                    );
+                    if attempt < attempts {
+                        continue;
                     }
+                    failed += 1;
+                } else if cfg.test_output == Output::Summary {
+                    eprintln!("{} run {run_number}, shard {shard}: PASSED", cfg.target);
                 }
+                cache.store(cfg, run_number, shard, outcome)?;
+                break;
             }
         }
     }

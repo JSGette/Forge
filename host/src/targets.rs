@@ -79,7 +79,10 @@ impl Tests {
                 self.stack.remove(&rule.key);
                 self.expanded.insert(rule.key);
             }
-            _ => bail!("{} is not a supported test or test_suite", rule.key),
+            _ => bail!(
+                "test requires a rust_test, sh_test or test_suite, got {}",
+                rule.key
+            ),
         }
         Ok(())
     }
@@ -108,6 +111,13 @@ pub fn expand(l: &mut Loader, cfg: &Config) -> Result<IndexSet<String>> {
         }
     }
     if cfg.test {
+        let mut filtered = IndexSet::new();
+        for key in selected {
+            if cfg.test_options.includes(&l.rules[&key])? {
+                filtered.insert(key);
+            }
+        }
+        selected = filtered;
         ensure!(
             !selected.is_empty(),
             "no supported tests matched {}",

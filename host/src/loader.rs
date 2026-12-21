@@ -263,8 +263,11 @@ fn bindings(builder: &mut GlobalsBuilder) {
                 id = Some(label(&cx.pkg, v.unpack_str().context("name")?))
             } else if ((kind.starts_with("rust_") || kind == "cargo_build_script")
                 && RUST_ATTR.split_whitespace().any(|a| a == k))
-                || (matches!(kind, "sh_test" | "sh_binary")
-                    && matches!(k, "env" | "env_inherit" | "shard_count" | "flaky"))
+                || (matches!(kind, "sh_test" | "sh_binary" | "rust_test")
+                    && matches!(
+                        k,
+                        "env" | "env_inherit" | "shard_count" | "flaky" | "timeout"
+                    ))
                 || schema.contains_key(k)
                 || EDGES
                     .split_whitespace()

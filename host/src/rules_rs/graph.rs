@@ -108,6 +108,13 @@ fn local(cfg: &Config, l: &Loader, r: &Rule, actions: &mut J) -> Result<J> {
         json!({"local":true,"entry":entry,"sources":sources,"dir":dir,"pkg":package,"crate":crate_name,
             "deps":{},"externs":{},"build_deps":{},"script":null,"edition":cfg.resolved.data["rust"]["edition"]})
     };
+    if r.kind == "rust_test" {
+        for field in ["tags", "size", "timeout", "flaky", "shard_count"] {
+            if !attrs[field].is_null() {
+                a["attrs"][field] = attrs[field].clone();
+            }
+        }
+    }
     a["kind"] = json!(r.kind);
     a["label"] = json!(r.key);
     for (field, key) in [
