@@ -43,9 +43,6 @@ def invoke(driver, *args, ok=True, source=None):
         env = {k: v for k, v in os.environ.items()
                if k.upper() in ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE")}
         env.update(PATH="/missing", HOME=str(work), CC="/missing/cc", RUSTC="/missing/rustc")
-        if args[:2] == ("test", "//:forge-tests"):
-            # The ZIP test generates its fixtures with the host's Python 3.
-            env["PATH"] = str(Path(sys.executable).parent) + ":/usr/bin:/bin"
         p = subprocess.run(cmd, cwd=work, env=env, text=True, capture_output=True)
     else:
         p = subprocess.run(linux_command(driver, args, source), text=True, capture_output=True)
@@ -89,7 +86,10 @@ def verify_graph():
     else:
         assert (install / "bin/ld.lld").is_file()
         assert bootstrap["extension"]["cpu"] == arch
-        assert bootstrap["packages"]
+        assert bootstrap["extension"]["profile"] == "rust"
+        names = {Path(path).name.split("_")[0] for _, path in bootstrap["packages"]}
+        assert {"libc6", "libc6-dev", "dash"} <= names
+        assert names.isdisjoint({"gcc", "g++", "python3", "git", "make", "binutils"})
     assert bootstrap["rust"]["registration"] == mod["toolchains"][0]
     assert bootstrap["rust"]["version"] == mod["rust"]["version"]
     assert mod["hubs"]["crates"]["registry"]["mode"] == "locked-directory"

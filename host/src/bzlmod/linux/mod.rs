@@ -10,6 +10,12 @@ use super::llvm::MODULE;
 #[cfg(target_os = "macos")]
 pub use sandbox::enter;
 #[cfg(target_os = "linux")]
+const RUST_LOCK: &str = if platform::ARM {
+    include_str!("sysroot-arm64.lock")
+} else {
+    include_str!("sysroot.lock")
+};
+#[cfg(target_os = "linux")]
 const LOCK: &str = if platform::ARM {
     include_str!("debian-arm64.lock")
 } else {
@@ -73,7 +79,7 @@ pub fn paths(cfg: &mut Config) -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn toolset(events: &[J]) -> Result<&J> {
+fn toolset(events: &[J], rust: bool) -> Result<&J> {
     let ext = "@forge//bootstrap:linux.bzl%linux";
     for registration in events
         .iter()
@@ -95,6 +101,7 @@ fn toolset(events: &[J]) -> Result<&J> {
             e["ext"] == ext
                 && e["tag"] == "sysroot"
                 && e["attrs"]["name"] == repo
+                && e["attrs"]["profile"] == if rust { "rust" } else { "agent" }
                 && e["attrs"]["os"] == std::env::consts::OS
                 && e["attrs"]["cpu"] == std::env::consts::ARCH
         }) {
@@ -114,6 +121,7 @@ fn install(
     sys: &Path,
     tag: &J,
     downloads: &fetch::Downloads,
+    lock: &str,
     packages: &[(&str, &str)],
 ) -> Result<()> {
     telemetry::report(
@@ -128,7 +136,7 @@ fn install(
                 .with_context(|| format!("unpacking {path}"))?;
         }
         let bin = dest.join("usr/bin");
-        if !bin.join("awk").exists() {
+        if bin.join("gawk").exists() && !bin.join("awk").exists() {
             std::os::unix::fs::symlink("gawk", bin.join("awk"))?;
         }
         let mut roots = fs::File::create(dest.join("roots.pem"))?;
@@ -139,7 +147,7 @@ fn install(
                 roots.write_all(b"\n")?;
             }
         }
-        fs::write(dest.join("debian.lock"), LOCK)?;
+        fs::write(dest.join("debian.lock"), lock)?;
         Ok(())
     })
 }
@@ -147,18 +155,20 @@ fn install(
 pub fn enter(cfg: &mut Config) -> Result<()> {
     telemetry::phase("forge.bzlmod.bootstrap");
     let events = eval("forge_linux/MODULE.bazel", MODULE.into())?;
-    let tag = toolset(&events)?;
+    let rust = cfg.target != "//cmd/agent:agent"
+        && (cfg.src.as_os_str().is_empty() || !cfg.src.join("go.work").is_file());
+    let tag = toolset(&events, rust)?;
+    let (name, lock) = if rust {
+        ("sysroot", RUST_LOCK)
+    } else {
+        ("debian", LOCK)
+    };
+    let arch = if platform::ARM { "-arm64" } else { "" };
     ensure!(
-        tag["lock"]
-            == (if platform::ARM {
-                "//:debian-arm64.lock"
-            } else {
-                "//:debian.lock"
-            })
-            && tag["sha256"] == sha(LOCK),
+        tag["lock"] == format!("//:{name}{arch}.lock") && tag["sha256"] == sha(lock),
         "invalid bootstrap package lock"
     );
-    let packages = LOCK
+    let packages = lock
         .lines()
         .map(|line| line.split_once(' ').context("invalid package pin"))
         .collect::<Result<Vec<_>>>()?;
@@ -173,15 +183,13 @@ pub fn enter(cfg: &mut Config) -> Result<()> {
     let downloads = fetch::Downloads::new(root.join("downloads"), cfg.modules.offline, pem)?;
     let sys = root.join(s(&tag["sha256"]));
     if !sys.is_dir() {
-        install(&sys, tag, &downloads, &packages)?;
+        install(&sys, tag, &downloads, lock, &packages)?;
     }
     ensure!(
-        fs::read(sys.join("debian.lock"))? == LOCK.as_bytes(),
+        fs::read(sys.join("debian.lock"))? == lock.as_bytes(),
         "corrupted sysroot lock"
     );
     let mut origin = json!({"local":true});
-    let rust = cfg.target != "//cmd/agent:agent"
-        && (cfg.src.as_os_str().is_empty() || !cfg.src.join("go.work").is_file());
     if rust && cfg.src.as_os_str().is_empty() {
         (cfg.src, origin) = rust::sources(&root)?;
     } else if cfg.src.as_os_str().is_empty() {
@@ -241,7 +249,10 @@ pub fn enter(cfg: &mut Config) -> Result<()> {
 fn registered_native_bootstrap() -> Result<()> {
     let events = eval("bootstrap/MODULE.bazel", MODULE.into())?;
     #[cfg(target_os = "linux")]
-    assert_eq!(toolset(&events)?["sha256"], sha(LOCK));
+    {
+        assert_eq!(toolset(&events, false)?["sha256"], sha(LOCK));
+        assert_eq!(toolset(&events, true)?["sha256"], sha(RUST_LOCK));
+    }
     let temp = tempfile::tempdir()?;
     let (src, _) = rust::sources(temp.path())?;
     assert!(fs::read_to_string(src.join("MODULE.bazel"))?.contains(platform::TRIPLE));

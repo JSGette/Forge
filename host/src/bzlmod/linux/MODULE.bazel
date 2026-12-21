@@ -3,6 +3,7 @@ module(name = "forge_bootstrap", version = "1")
 # Native bootstrap extension evaluated before the application's MODULE.bazel.
 linux = use_extension("@forge//bootstrap:linux.bzl", "linux")
 linux.sysroot(
+    profile = "agent",
     name = "linux_amd64",
     os = "linux",
     cpu = "x86_64",
@@ -11,6 +12,7 @@ linux.sysroot(
     sha256 = "0feffe1b91790a144d77f57cb5f86f16bcb78b6ad7bfee9501ee7a9a6a742a5a",
 )
 linux.sysroot(
+    profile = "agent",
     name = "linux_arm64",
     os = "linux",
     cpu = "aarch64",
@@ -18,8 +20,26 @@ linux.sysroot(
     lock = "//:debian-arm64.lock",
     sha256 = "b3efa682682beb326ee4c5ec8129f66d02e6a1a29653d980bc4aeecfa38b8384",
 )
-use_repo(linux, "linux_amd64", "linux_arm64")
-register_toolchains("@linux_amd64//:all", "@linux_arm64//:all")
+linux.sysroot(
+    profile = "rust",
+    name = "rust_linux_amd64",
+    os = "linux",
+    cpu = "x86_64",
+    mirror = "https://deb.debian.org/debian",
+    lock = "//:sysroot.lock",
+    sha256 = "56a0af2dffdc60df3ec452f06941c7c301e58c0e605c01b39dd778b948b658a2",
+)
+linux.sysroot(
+    profile = "rust",
+    name = "rust_linux_arm64",
+    os = "linux",
+    cpu = "aarch64",
+    mirror = "https://deb.debian.org/debian",
+    lock = "//:sysroot-arm64.lock",
+    sha256 = "5028f618f39f158f5f38132a2861e4366b0c70b26d19edada66d845dd8062b77",
+)
+use_repo(linux, "rust_linux_amd64", "rust_linux_arm64", "linux_amd64", "linux_arm64")
+register_toolchains("@rust_linux_amd64//:all", "@rust_linux_arm64//:all", "@linux_amd64//:all", "@linux_arm64//:all")
 
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 http_archive(

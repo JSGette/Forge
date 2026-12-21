@@ -465,14 +465,103 @@ pub fn patch_package(dest: &Path, a: &J) -> Result<J> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Generate independent ZIP32 local and directory records without a host interpreter.
+    fn zip(files: &[(&str, &[u8], u16)]) -> Result<Vec<u8>> {
+        let mut data = Vec::new();
+        let mut directory = Vec::new();
+        for &(name, raw, method) in files {
+            let encoded = if method == 8 {
+                deflate(raw, 6, true)?
+            } else {
+                raw.to_vec()
+            };
+            let mut fields = Vec::new();
+            for n in [20u16, 0, method, 0, 33] {
+                fields.extend(n.to_le_bytes());
+            }
+            for n in [
+                crc32fast::hash(raw),
+                encoded.len() as u32,
+                raw.len() as u32,
+                name.len() as u32,
+            ] {
+                fields.extend(n.to_le_bytes());
+            }
+            directory.extend(b"PK\x01\x02\x14\x03");
+            directory.extend(&fields);
+            directory.extend([0; 6]);
+            directory.extend((0o600u32 << 16).to_le_bytes());
+            directory.extend((data.len() as u32).to_le_bytes());
+            directory.extend(name.as_bytes());
+            data.extend(b"PK\x03\x04");
+            data.extend(fields);
+            data.extend(name.as_bytes());
+            data.extend(encoded);
+        }
+        let start = data.len();
+        data.extend(&directory);
+        data.extend(b"PK\x05\x06\0\0\0\0");
+        for _ in 0..2 {
+            data.extend((files.len() as u16).to_le_bytes());
+        }
+        data.extend((directory.len() as u32).to_le_bytes());
+        data.extend((start as u32).to_le_bytes());
+        data.extend([0; 2]);
+        Ok(data)
+    }
+
+    fn fixtures(dir: &Path) -> Result<()> {
+        let mut classes = (0..390)
+            .map(|i| (format!("p/C{i:03}.class"), b"abcde".repeat(100 + i)))
+            .collect::<Vec<_>>();
+        let jar = |files: &[(String, Vec<u8>)], method| {
+            zip(&files
+                .iter()
+                .map(|(n, b)| (n.as_str(), b.as_slice(), method))
+                .collect::<Vec<_>>())
+        };
+        let package = |files: &[(String, Vec<u8>)], key: &[u8]| {
+            zip(&[
+                (SERVER, &jar(files, 0)?, 8),
+                ("embedded_tools/data", b"unchanged", 0),
+                (KEY, key, 0),
+            ])
+        };
+        fs::write(
+            dir.join("base.zip"),
+            package(&classes, b"0123456789abcdef0123456789abcdef")?,
+        )?;
+        for (i, edits) in [
+            vec![
+                (0, b"first".to_vec()),
+                (127, b"boundary".to_vec()),
+                (389, b"last".repeat(4096)),
+            ],
+            vec![(128, b"next".repeat(512)), (129, b"new".to_vec())],
+            vec![(256, b"smaller".to_vec())],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut names = vec![];
+            for (id, value) in edits {
+                classes[id].1 = value;
+                names.push(classes[id].0.clone());
+            }
+            fs::write(dir.join(format!("names{i}")), names.join("\n"))?;
+            fs::write(dir.join(format!("jar{i}")), jar(&classes, 8)?)?;
+            fs::write(
+                dir.join(format!("expected{i}")),
+                package(&classes, &(0..32).collect::<Vec<_>>())?,
+            )?;
+        }
+        Ok(())
+    }
     #[test]
     fn repeated_updates_across_boundaries() -> Result<()> {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let folder = tempfile::tempdir()?;
         let dir = folder.path();
-        run(Command::new("python3")
-            .arg(root.join("tests/archives.py"))
-            .arg(dir))?;
+        fixtures(dir)?;
         let base = dir.join("base.zip");
         let actual = dir.join("patched.zip");
         let key = dir.join("key");
