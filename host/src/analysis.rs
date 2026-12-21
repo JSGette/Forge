@@ -127,13 +127,15 @@ pub fn groups(l: &Loader, go: bool) -> Result<Vec<Group<'_>>> {
         let action = if material.is_empty()
             && matches!(
                 kind,
-                "sh_binary" | "sh_test" | "filegroup" | "sh_library" | "source"
+                "sh_binary" | "sh_test" | "filegroup" | "sh_library" | "source" | "test_suite"
             ) {
             true
         } else if go {
             datadog::material(kind)?
         } else {
             match kind {
+                "sh_binary" if !l.resolution.prepared => true,
+                "sh_test" => true,
                 "alias" | "source" | "filegroup" | "external" | "sh_binary" | "sh_library" => false,
                 "custom" | "genrule" | "copy_file" | "write_file" => true,
                 _ if l.resolution.adapters.bazel => project::material(kind)?,
@@ -182,6 +184,11 @@ pub fn analyze(
     let mut l = Loader::new(src)?;
     l.resolution = resolved.clone();
     let actual = l.unalias(target)?;
+    if l.rules.get(&actual).is_some_and(|r| r.kind == "test_suite") {
+        // A suite build collects its test executables without running them.
+        let tests = targets::select(&mut l, &actual, true, false, &[])?;
+        l.rules.get_mut(&actual).unwrap().attrs["tests"] = json!(tests);
+    }
     let root = l.visit(&actual)?;
     let bindings = toolchains::bind(&mut l)?;
     let mut owners = json!({});
@@ -289,9 +296,11 @@ pub fn analyze(
                 a["commands"] = recorded["commands"].take();
             }
             match n.kind.as_str() {
-                "filegroup" | "sh_library" | "source" => {
+                "filegroup" | "sh_library" | "source" | "test_suite" => {
                     let files = if n.kind == "source" {
                         vec![filename(&n.key)]
+                    } else if n.kind == "test_suite" {
+                        strings(&inputs["tests"])
                     } else {
                         strings(&inputs["srcs"])
                     };

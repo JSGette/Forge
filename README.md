@@ -48,7 +48,7 @@ Use [`--adapters=none`](docs/execution.md#project-adapters) with the development
 
 | Area | Current boundary |
 | --- | --- |
-| [Commands](docs/execution.md) | `query`, `cquery` and `aquery` support selected filters and dependency expressions. `run` launches a root executable. `test` runs Rust and shell tests, including recursive patterns, tag filters and nested test suites. |
+| [Commands](docs/execution.md) | `build` and `test` expand recursive patterns and exclusions. `query` supports set operations, paths and reverse dependencies. Analyzed action queries require one root. `run` and `test` prepare shell runfiles. Tests support nested suites, tag filters, repeated runs, retries and shell test sharding. |
 | [Remote services](docs/execution.md#remote-action-cache) | HTTP(S) and gRPC(S) caches support single-file results up to 128 MiB using Forge keys. Authenticated gRPC cache tests passed with bazel-remote 2.6.4, including ByteStream transfers. Remote execution supports graphs of single-output native genrules. |
 | Starlark | Local `load()`, macros and `glob()` work. Rules can pass custom providers and change the target platform for toolchain selection. Support for `select()`, configuration settings, custom rules, providers, `depset`, runfiles and `ctx.actions` is partial. Some rules only register names. External labels may be leaves in `inspect`. Unsupported configurations can produce incorrect graphs. |
 | Bzlmod | Overrides, module extensions, repository rules, lockfile reading and toolchain providers cover selected use cases. `mod show_repo` can report only repositories known to the resolver. A successful `mod graph` does not guarantee a buildable project. |
@@ -66,7 +66,7 @@ Use [`--adapters=none`](docs/execution.md#project-adapters) with the development
 ## What is unsupported
 
 - **General Bazel compatibility** including arbitrary workspaces and rulesets, full extension replay, Bazel lockfile updates, arbitrary transitions, aspects, execution groups and visibility enforcement.
-- **Complete Bazel command semantics** including query set algebra, full configuration graphs, test sharding, and `.bazelrc` processing.
+- **Complete Bazel command semantics** including full configuration graphs, test result caching, runfiles manifests and `.bazelrc` processing.
 - **Distributed build features** including resumable ByteStream transfers, Remote Asset API and general language execution on remote workers. Local cache eviction is manual.
 - **Other targets** including Windows, cross-compilation through Forge, Android, iOS, Swift, Objective-C, Kotlin and JavaScript/TypeScript rulesets.
 - **Release workflows** including the complete Bazel test suite, Datadog release packaging and service installation.

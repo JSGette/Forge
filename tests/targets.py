@@ -47,6 +47,8 @@ sh_test(name="other", srcs=["other.sh"])
     assert empty.is_dir() and not list(empty.iterdir())
     assert build("//:empty") == [empty]
     assert (build("//pkg:input")[0] / "pkg/input").read_text() == "input"
+    suite, = build("//:quick", "--sandbox")
+    assert (suite / "demo").read_text() == (src / "demo.sh").read_text()
     assert len(build("//...")) == 6
     assert len(build("--", "//...:all", "-//pkg/...")) == 3
     assert len(build("//pkg:*", "-//pkg:group", "//pkg:other")) == 2
@@ -58,4 +60,11 @@ sh_test(name="other", srcs=["other.sh"])
     assert cli("query", 'kind("sh_test", //...:all)') == ["//:demo", "//pkg:other"]
     (pkg / "input").write_text("changed")
     assert (build("//:all_files")[0] / "pkg/input").read_text() == "changed"
+    (pkg / "tool.sh").write_text("#!/bin/sh\necho from-tool\n")
+    with (pkg / "BUILD").open("a") as out:
+        out.write("""
+sh_binary(name="tool", srcs=["tool.sh"])
+genrule(name="uses_tool", tools=[":tool"], outs=["written"], cmd="$(location :tool) > $@")
+""")
+    assert (build("//pkg:uses_tool", "--sandbox")[0] / "written").read_text() == "from-tool\n"
 print("Target expansion tests passed")
