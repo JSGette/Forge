@@ -69,11 +69,14 @@ impl Cache {
         })
     }
     fn get(&self, kind: &str, key: &str, limit: u64) -> Result<Option<Vec<u8>>> {
-        match self
-            .client
-            .get(format!("{}/{kind}/{key}", self.base))
-            .call()
-        {
+        let result = credentials::http(&self.base, |headers| {
+            let mut req = self.client.get(format!("{}/{kind}/{key}", self.base));
+            req.headers_mut()
+                .context("invalid cache request")?
+                .extend(headers);
+            Ok(req.call()?)
+        });
+        match result {
             Ok(mut response) => {
                 ensure!(response.status().is_success(), "remote cache GET failed");
                 Ok(Some(
@@ -84,15 +87,25 @@ impl Cache {
                         .read_to_vec()?,
                 ))
             }
-            Err(ureq::Error::StatusCode(404)) => Ok(None),
-            Err(e) => Err(e.into()),
+            Err(e)
+                if matches!(
+                    e.downcast_ref::<ureq::Error>(),
+                    Some(ureq::Error::StatusCode(404))
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(e),
         }
     }
     fn put(&self, kind: &str, key: &str, data: &[u8]) -> Result<()> {
-        let r = self
-            .client
-            .put(format!("{}/{kind}/{key}", self.base))
-            .send(data)?;
+        let r = credentials::http(&self.base, |headers| {
+            let mut req = self.client.put(format!("{}/{kind}/{key}", self.base));
+            req.headers_mut()
+                .context("invalid cache request")?
+                .extend(headers);
+            Ok(req.send(data)?)
+        })?;
         ensure!(r.status().is_success(), "remote cache PUT failed");
         Ok(())
     }

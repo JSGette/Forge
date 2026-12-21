@@ -162,20 +162,8 @@ impl Registry<'_> {
                 }
                 ensure!(!self.cfg.modules.offline, "offline cache miss for {url}");
                 fs::create_dir_all(&dir)?;
-                let f = tempfile::NamedTempFile::new_in(&dir)?;
-                run(Command::new("curl")
-                    .args([
-                        "--proto",
-                        "=https,http",
-                        "-fsSL",
-                        "--retry",
-                        "3",
-                        "--max-time",
-                        "120",
-                        "-o",
-                    ])
-                    .arg(f.path())
-                    .arg(url))?;
+                let mut f = tempfile::NamedTempFile::new_in(&dir)?;
+                fetch::registry_file(url, f.as_file_mut())?;
                 if let Some(h) = hash {
                     ensure!(sha(fs::read(f.path())?) == h, "checksum mismatch for {url}");
                 }

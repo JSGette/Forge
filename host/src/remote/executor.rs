@@ -76,6 +76,7 @@ fn check(status: Option<Status>) -> Result<()> {
     Ok(())
 }
 pub fn execute() -> Result<()> {
+    credentials::worker()?;
     let a: J = serde_json::from_slice(&fs::read("action.json")?)?;
     let mut blobs = Blobs::new();
     let mut tree = Tree::default();
@@ -156,7 +157,11 @@ async fn send(blobs: Blobs, action: Digest, out: &str) -> Result<()> {
         );
         let mut response = client
             .unary(
-                tonic::Request::new(req),
+                credentials::grpc(
+                    &url,
+                    "build.bazel.remote.execution.v2.ContentAddressableStorage",
+                    req,
+                )?,
                 path,
                 ProstCodec::<Upload, Uploaded>::default(),
             )
@@ -173,10 +178,14 @@ async fn send(blobs: Blobs, action: Digest, out: &str) -> Result<()> {
     let path = PathAndQuery::from_static("/build.bazel.remote.execution.v2.Execution/Execute");
     let mut stream = client
         .server_streaming(
-            tonic::Request::new(Execute {
-                instance: instance.clone(),
-                action,
-            }),
+            credentials::grpc(
+                &url,
+                "build.bazel.remote.execution.v2.Execution",
+                Execute {
+                    instance: instance.clone(),
+                    action,
+                },
+            )?,
             path,
             ProstCodec::<Execute, Operation>::default(),
         )
@@ -215,7 +224,11 @@ async fn send(blobs: Blobs, action: Digest, out: &str) -> Result<()> {
     };
     let mut response = client
         .unary(
-            tonic::Request::new(req),
+            credentials::grpc(
+                &url,
+                "build.bazel.remote.execution.v2.ContentAddressableStorage",
+                req,
+            )?,
             path,
             ProstCodec::<Read, ReadResult>::default(),
         )

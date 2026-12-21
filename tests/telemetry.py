@@ -44,6 +44,7 @@ def bes(descriptor):
     build_event = proto("build_event_stream.BuildEvent")
 
     def accept(messages, context):
+        assert dict(context.invocation_metadata()).get("authorization") == "Bearer bes-test"
         for i, message in enumerate(messages, 1):
             order = message.ordered_build_event
             if message.project_id == "bad_ack":
@@ -124,7 +125,13 @@ genrule(name="fail", outs=["bad"], cmd="echo failure >&2; exit 2")
     publish = ["--otel-endpoint", f"http://127.0.0.1:{http.server_port}"]
     if len(sys.argv) > 1:
         grpc_server, port, decode, read_binary = bes(sys.argv[1])
-        publish.extend(["--bes_backend", f"grpc://127.0.0.1:{port}", "--bes_project_id=demo"])
+        helper = tmp / "helper"
+        helper.write_text("""#!/bin/sh
+grep -q 'google.devtools.build.v1.PublishBuildEvent' || exit 1
+echo '{"headers":{"Authorization":["Bearer bes-test"]}}'
+""")
+        helper.chmod(0o700)
+        publish.extend(["--credential_helper=127.0.0.1=%workspace%/helper", "--bes_backend", f"grpc://127.0.0.1:{port}", "--bes_project_id=demo"])
 
     def invoke(target, *extra, ok=True):
         env = dict(os.environ, TRACEPARENT=f"00-{trace_id}-{parent_id}-01")
@@ -140,6 +147,8 @@ genrule(name="fail", outs=["bad"], cmd="echo failure >&2; exit 2")
         assert spans[0]["parentSpanId"] == parent_id
         assert spans[0]["status"]["code"] == (1 if ok else 2)
         assert {"key":"forge.flags.jobs", "value":{"intValue":"2"}} in spans[0]["attributes"]
+        assert {"key":"forge.flags.credential_helper", "value":{"boolValue":any(str(a).startswith("--credential_helper=") for a in extra)}} in spans[0]["attributes"]
+        assert "bes-test" not in json.dumps(trace)
         logs = [json.loads(line) for line in (tmp / "logs").read_text().splitlines()]
         assert all(log["trace_id"] == trace_id and log["span_id"] in ids for log in logs)
         profile = json.loads((tmp / "profile").read_text())["traceEvents"]

@@ -372,7 +372,11 @@ async fn send(url: &str, id: StreamId, requests: Vec<Request>) -> Result<()> {
     );
     let mut replies = client
         .streaming(
-            tonic::Request::new(tokio_stream::iter(requests)),
+            credentials::grpc(
+                &address,
+                "google.devtools.build.v1.PublishBuildEvent",
+                tokio_stream::iter(requests),
+            )?,
             route,
             tonic_prost::ProstCodec::<Request, Ack>::default(),
         )

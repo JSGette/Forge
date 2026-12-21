@@ -48,6 +48,7 @@ class Cache(BaseHTTPRequestHandler):
 
 
 def upload(request, context):
+    assert dict(context.invocation_metadata()).get("authorization") == "Bearer reapi-test"
     assert request.instance_name == "test"
     reply = api.BatchUpdateBlobsResponse()
     for part in request.requests:
@@ -57,6 +58,7 @@ def upload(request, context):
 
 
 def read(request, context):
+    assert dict(context.invocation_metadata()).get("authorization") == "Bearer reapi-test"
     reply = api.BatchReadBlobsResponse()
     for digest in request.digests:
         reply.responses.add(digest=digest, data=blobs[digest.hash])
@@ -74,6 +76,7 @@ def unpack(digest, root):
 
 
 def execute(request, context):
+    assert dict(context.invocation_metadata()).get("authorization") == "Bearer reapi-test"
     assert request.instance_name == "test"
     action = api.Action.FromString(blobs[request.action_digest.hash])
     cmd = api.Command.FromString(blobs[action.command_digest.hash])
@@ -133,7 +136,17 @@ genrule(name="end",srcs=[":first"],outs=["two"],cmd="cat $(SRCS) > $@ && echo ! 
         assert "run //" not in build("warm", endpoint)
         cache["/cas/" + hashlib.sha256(b"ok").hexdigest()] = b"no"
         assert "digest mismatch" in build("bad", endpoint, ok=False)
-        build("grpc", f"--remote_executor=grpc://127.0.0.1:{port}", "--remote_instance_name=test")
+        helper = src / "helper"
+        helper.write_text("""#!/bin/sh
+cat >> requests
+echo '{"headers":{"Authorization":["Bearer reapi-test"]}}'
+""")
+        helper.chmod(0o700)
+        build("grpc", f"--remote_executor=grpc://127.0.0.1:{port}", "--remote_instance_name=test",
+              "--credential_helper=127.0.0.1=%workspace%/helper")
+        calls = (src / "requests").read_text()
+        assert calls.count('"uri"') == 2, calls
+        assert "v2.ContentAddressableStorage" in calls and "v2.Execution" in calls
         assert [Path(path).name for path in runs] == ["one", "two"]
 finally:
     server.stop(0)

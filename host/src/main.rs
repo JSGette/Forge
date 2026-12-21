@@ -10,6 +10,7 @@ use std::{
     process::{Command, Stdio},
 };
 mod bzlmod;
+mod credentials;
 mod go;
 mod go_cache;
 mod go_exec;
@@ -66,6 +67,7 @@ fn run(cmd: &mut Command) -> Result<()> {
 #[derive(Default)]
 struct Config {
     telemetry: telemetry::Options,
+    credentials: credentials::Options,
     modules: bzlmod::Options,
     resolved: bzlmod::Resolution,
     host: PathBuf,
@@ -155,6 +157,16 @@ impl Config {
                     cfg.modules.command = Some(sub)
                 }
                 "toolchains" => cfg.modules.command = Some(arg.clone()),
+                "--credential_helper" | "--experimental_credential_helper" => {
+                    cfg.credentials.helpers.push(value()?)
+                }
+                "--credential_helper_timeout" | "--experimental_credential_helper_timeout" => {
+                    cfg.credentials.timeout = Some(credentials::duration(&value()?)?)
+                }
+                "--credential_helper_cache_duration"
+                | "--experimental_credential_helper_cache_duration" => {
+                    cfg.credentials.ttl = Some(credentials::duration(&value()?)?)
+                }
                 "--registry" => cfg.modules.registry.push(value()?),
                 "--override_module" | "--override_repository" => {
                     let pair = value()?;
@@ -236,7 +248,7 @@ impl Config {
                 a if a.starts_with("-j") => cfg.jobs = a[2..].parse()?,
                 "-h" | "--help" => {
                     println!(
-                        "forge query|cquery|aquery EXPR [--output label|label_kind|json]\nforge run|test LABEL [-- ARGS...]\nUse --sandbox for per-action filesystem and network isolation.\nRemote services: --remote_cache URL, --remote_executor URL, --remote_instance_name NAME"
+                        "forge query|cquery|aquery EXPR [--output label|label_kind|json]\nforge run|test LABEL [-- ARGS...]\nUse --sandbox for per-action filesystem and network isolation.\nRemote services: --remote_cache URL, --remote_executor URL, --remote_instance_name NAME\nAuthentication: --credential_helper [DOMAIN=]PATH (repeatable), --credential_helper_timeout 10s, --credential_helper_cache_duration 30m"
                     );
                     if cfg!(feature = "standalone") {
                         println!(
@@ -624,6 +636,7 @@ impl Store<'_> {
             .stdout(std::io::stderr())
             .stdin(Stdio::null());
         if let Some(url) = &cfg.remote_executor {
+            credentials::attach(&mut cmd, url)?;
             cmd.env("FORGE_EXECUTOR", url)
                 .env("FORGE_INSTANCE", &cfg.remote_instance)
                 .env("FORGE_REMOTE_KEY", &job.key);
@@ -1181,6 +1194,7 @@ fn dispatch() -> Result<()> {
         }
         _ => {
             let cfg = Config::parse()?;
+            credentials::init(&cfg.credentials, &cfg.src)?;
             #[cfg(feature = "standalone")]
             bzlmod::bootstrap::sandbox::start(cfg.modules.offline, cfg.sandbox)?;
             telemetry::start(&cfg)?;

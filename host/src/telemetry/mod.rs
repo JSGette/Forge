@@ -242,7 +242,7 @@ pub fn start(cfg: &Config) -> Result<()> {
     let flags = json!({"forge.invocation_id":ses.invocation,"forge.target":cfg.target,"forge.flags.jobs":cfg.jobs,"forge.flags.verify":cfg.verify,
         "forge.flags.graph":cfg.graph,"forge.flags.sandbox":cfg.sandbox,"forge.flags.worker":cfg.worker,"forge.flags.fast_link":cfg.fast_link,
         "forge.flags.go_linker":match cfg.go_linker{go_link::Linker::Auto=>"auto",go_link::Linker::Lld=>"lld",_=>"system"},
-        "forge.flags.remote_cache":cfg.remote_cache.is_some(),"forge.flags.remote_executor":cfg.remote_executor.is_some(),
+        "forge.flags.credential_helper":!cfg.credentials.helpers.is_empty(),"forge.flags.remote_cache":cfg.remote_cache.is_some(),"forge.flags.remote_executor":cfg.remote_executor.is_some(),
         "forge.flags.profile":ses.opt.profile.is_some(),"forge.flags.registry_count":cfg.modules.registry.len(),
         "forge.flags.offline":cfg.modules.offline,"forge.flags.ignore_dev_dependency":cfg.modules.nodev,
         "forge.flags.extra_toolchains":cfg.modules.extra.join(","),"forge.flags.platforms":cfg.modules.target,
