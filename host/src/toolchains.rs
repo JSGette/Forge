@@ -57,9 +57,7 @@ pub(crate) fn expand(l: &mut Loader, pattern: &str, kind: &str) -> Result<Vec<Ru
             let entry = entry?;
             if entry.file_type().is_dir() {
                 l.watches.insert(entry.path().display().to_string());
-                if entry.path().join("BUILD.bazel").is_file()
-                    || entry.path().join("BUILD").is_file()
-                {
+                if loader::is_package_dir(entry.path(), &mut l.watches, &mut l.go_inputs)? {
                     let p = Path::new(root).join(entry.path().strip_prefix(&base)?);
                     found.insert(format!(
                         "//{}:all",

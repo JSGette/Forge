@@ -164,6 +164,33 @@ struct ContextData {
 fn context<'a>(eval: &'a Evaluator) -> &'a ContextData {
     eval.extra.unwrap().downcast_ref().unwrap()
 }
+
+// Directory watches cover ordinary package markers. A symlink's target can
+// appear or disappear without changing the directory containing the link.
+pub(crate) fn is_package_dir(
+    dir: &Path,
+    watches: &mut BTreeSet<String>,
+    inputs: &mut watches::Watches,
+) -> Result<bool> {
+    for name in ["BUILD.bazel", "BUILD"] {
+        let path = dir.join(name);
+        let Ok(meta) = path.symlink_metadata() else {
+            continue;
+        };
+        if meta.is_file() {
+            return Ok(true);
+        }
+        if meta.is_symlink() {
+            watches.insert(path.display().to_string());
+            inputs.node(&path, &meta)?;
+            if path.is_file() {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 #[starlark_module]
 fn bindings(builder: &mut GlobalsBuilder) {
     fn forge_definition(
@@ -320,6 +347,7 @@ fn bindings(builder: &mut GlobalsBuilder) {
             .map(|x| glob::Pattern::new(x))
             .collect::<Result<Vec<_>, _>>()?;
         let mut files = BTreeSet::new();
+        let mut packages = HashMap::new();
         let mut watches = cx.watches.borrow_mut();
         for mut pattern in strings(&include.to_json_value()?) {
             ensure!(
@@ -372,7 +400,7 @@ fn bindings(builder: &mut GlobalsBuilder) {
                 glob::Pattern::escape(&folder.to_string_lossy()),
                 pattern
             );
-            for f in glob::glob_with(&pat, options)? {
+            'matches: for f in glob::glob_with(&pat, options)? {
                 let f = f?;
                 if f.is_symlink() {
                     cx.glob_inputs.borrow_mut().path(&f)?;
@@ -385,17 +413,26 @@ fn bindings(builder: &mut GlobalsBuilder) {
                 if excludes.iter().any(|e| e.matches_path_with(rel, options)) {
                     continue;
                 }
-                if rel
+                for dir in rel
                     .ancestors()
                     .skip(1)
                     .filter(|p| !p.as_os_str().is_empty())
-                    .any(|p| {
-                        ["BUILD", "BUILD.bazel"]
-                            .iter()
-                            .any(|b| folder.join(p).join(b).is_file())
-                    })
                 {
-                    continue;
+                    let boundary = match packages.get(dir) {
+                        Some(&found) => found,
+                        None => {
+                            let found = is_package_dir(
+                                &folder.join(dir),
+                                &mut watches,
+                                &mut cx.glob_inputs.borrow_mut(),
+                            )?;
+                            packages.insert(dir.to_owned(), found);
+                            found
+                        }
+                    };
+                    if boundary {
+                        continue 'matches;
+                    }
                 }
                 files.insert(rel.display().to_string());
             }

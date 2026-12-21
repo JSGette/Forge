@@ -70,4 +70,17 @@ check $'c\ne\nz\nb' rebuilt
 ln -s "$tmp/other" "$tmp/other/sub/loop"
 if ./forge //pkg:files --src "$src" --cache "$cache" >"$tmp/log" 2>&1; then exit 1; fi
 grep -qi 'loop' "$tmp/log"
+# A literal prefix does not walk the directory containing the package marker.
+# Its directory stamp stays unchanged as the linked BUILD appears and disappears.
+cat >"$src/pkg/BUILD" <<'BZL'
+genrule(name="files", srcs=glob(["*.in", "nested/more/*.in"]), outs=["combined"], cmd="cat $(SRCS) > $@")
+BZL
+ln -s "$tmp/marker" "$src/pkg/nested/BUILD"
+check $'c\nb' rebuilt
+check $'c\nb' hit
+touch "$tmp/marker"
+check c rebuilt
+check c hit
+rm "$tmp/marker"
+check $'c\nb' rebuilt
 echo 'Persistent index tests passed'
