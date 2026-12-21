@@ -10,7 +10,7 @@ use starlark::{
     values::{Value, dict::DictRef, none::NoneType},
 };
 use std::cell::RefCell;
-const NATIVE: &str = "sh_binary sh_test forge_toolchain alias filegroup genrule genquery config_setting package_group platform toolchain_type constraint_setting constraint_value toolchain test_suite environment";
+const NATIVE: &str = "sh_binary sh_library sh_test forge_toolchain alias filegroup genrule genquery config_setting package_group platform toolchain_type constraint_setting constraint_value toolchain test_suite environment";
 const EDGES: &str = "tests src srcs deps hdrs textual_hdrs implementation_deps runtime_deps resources exports tools actual data plugins exported_plugins jars proto embed embedsrcs tool cdeps input shared_library dynamic_deps";
 const RUST_ATTR: &str = "crate proc_macro_deps rustc_env_files rustc_env aliases build_script_env build_script_env_files links version use_libtest_harness";
 const ATTR: &str = "tags size _forge_platform values flag_values define_values compile_data crate_features crate_name edition rustc_flags out outs cmd cmd_bash main_class processor_class linkshared linkopts copts conlyopts defines content is_executable crate_root strip_import_prefix import_prefix strip_prefix executable resource_strip_prefix includes local_defines dev_build importpath importmap gotags gc_linkopts gc_goopts x_defs cgo basename args main cppopts cxxopts clinkopts importpath_aliases shared_lib_name core toolchain toolchain_type target_settings exec_compatible_with target_compatible_with constraint_values parents constraint_setting exec_properties toolchains executables";
@@ -263,6 +263,8 @@ fn bindings(builder: &mut GlobalsBuilder) {
                 id = Some(label(&cx.pkg, v.unpack_str().context("name")?))
             } else if ((kind.starts_with("rust_") || kind == "cargo_build_script")
                 && RUST_ATTR.split_whitespace().any(|a| a == k))
+                || (matches!(kind, "sh_test" | "sh_binary")
+                    && matches!(k, "env" | "env_inherit" | "shard_count" | "flaky"))
                 || schema.contains_key(k)
                 || EDGES
                     .split_whitespace()

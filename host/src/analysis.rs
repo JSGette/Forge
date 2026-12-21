@@ -130,7 +130,7 @@ pub fn groups(l: &Loader, go: bool) -> Result<Vec<Group<'_>>> {
             datadog::material(kind)?
         } else {
             match kind {
-                "alias" | "source" | "filegroup" | "external" | "sh_binary" => false,
+                "alias" | "source" | "filegroup" | "external" | "sh_binary" | "sh_library" => false,
                 "custom" | "genrule" | "copy_file" | "write_file" => true,
                 _ if l.resolution.adapters.bazel => project::material(kind)?,
                 _ => bail!("unsupported rule {kind} with bazel adapter disabled"),
@@ -285,7 +285,7 @@ pub fn analyze(
                 a["commands"] = recorded["commands"].take();
             }
             match n.kind.as_str() {
-                "genrule" => {
+                "genrule" | "sh_binary" | "sh_test" => {
                     let mut loc = json!({});
                     if let Some(paths) = map.multi.get(&n.key) {
                         a["outputs"] = json!(paths);
@@ -316,6 +316,16 @@ pub fn analyze(
                         a["python_locations"] = true.into();
                     }
                     a["locations"] = loc;
+                    if matches!(n.kind.as_str(), "sh_binary" | "sh_test") {
+                        // Include transitive data and libraries, preserving individual output labels.
+                        let mut files = IndexSet::new();
+                        for member in group {
+                            for attr in ["srcs", "deps", "data"] {
+                                files.extend(map.expand(member, attr));
+                            }
+                        }
+                        a["runfiles"] = json!(files);
+                    }
                     let cmd = n.attrs["cmd_bash"].as_str().unwrap_or(s(&n.attrs["cmd"]));
                     for (name, value) in &resolved.settings.defines {
                         if cmd.contains(&format!("$({name})")) {

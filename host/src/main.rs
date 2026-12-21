@@ -16,6 +16,7 @@ mod loader;
 #[cfg(target_os = "linux")]
 mod namespace;
 mod platform;
+mod program;
 mod query;
 mod remote;
 mod telemetry;
@@ -115,6 +116,8 @@ struct Config {
     more_targets: Vec<String>,
     keep_going: Option<bool>,
     test_tags: Vec<String>,
+    runs: Option<u32>,
+    attempts: Option<u32>,
     test_env: IndexMap<String, String>,
     run: bool,
     args: Vec<String>,
@@ -231,6 +234,24 @@ impl Config {
                         .map(str::to_owned)
                         .collect()
                 }
+                "--runs_per_test" => {
+                    let runs = value()?.parse()?;
+                    ensure!(runs > 0, "--runs_per_test requires a positive count");
+                    cfg.runs = Some(runs);
+                }
+                "--flaky_test_attempts" => {
+                    let v = value()?;
+                    cfg.attempts = if v == "default" {
+                        None
+                    } else {
+                        let count = v.parse()?;
+                        ensure!(
+                            (1..=10).contains(&count),
+                            "--flaky_test_attempts requires 1..10 or default"
+                        );
+                        Some(count)
+                    };
+                }
                 "--test_env" => {
                     let spec = value()?;
                     let (key, v) = spec
@@ -340,7 +361,7 @@ impl Config {
                 a if a.starts_with("-j") => cfg.jobs = a[2..].parse()?,
                 "-h" | "--help" => {
                     println!(
-                        "forge query|cquery|aquery EXPR [--output label|label_kind|json]\nforge run LABEL [-- ARGS...]\nforge test LABEL... [--test_tag_filters=LIST] [--test_env=NAME=VALUE] [-- ARGS...]\nforge build LABEL... [-k] [-c fastbuild|dbg|opt] [--define NAME=VALUE]\nProject adapters: --adapters=bazel,datadog (default) or --adapters=none\nUse --sandbox for per-action filesystem and network isolation.\nRemote services: --remote_cache URL (http, https, grpc, grpcs), --remote_executor URL, --remote_instance_name NAME\nAuthentication: --credential_helper [DOMAIN=]PATH (repeatable), --credential_helper_timeout 10s, --credential_helper_cache_duration 30m"
+                        "forge query|cquery|aquery EXPR [--output label|label_kind|json]\nforge run LABEL [-- ARGS...]\nforge test LABEL... [--test_tag_filters=LIST] [--test_env=NAME=VALUE] [--runs_per_test=N] [--flaky_test_attempts=N] [-- ARGS...]\nforge build LABEL... [-k] [-c fastbuild|dbg|opt] [--define NAME=VALUE]\nProject adapters: --adapters=bazel,datadog (default) or --adapters=none\nUse --sandbox for per-action filesystem and network isolation.\nRemote services: --remote_cache URL (http, https, grpc, grpcs), --remote_executor URL, --remote_instance_name NAME\nAuthentication: --credential_helper [DOMAIN=]PATH (repeatable), --credential_helper_timeout 10s, --credential_helper_cache_duration 30m"
                     );
                     if cfg!(feature = "standalone") {
                         println!(
@@ -388,7 +409,11 @@ impl Config {
             "arguments require test or run"
         );
         ensure!(
-            cfg.test || (cfg.test_tags.is_empty() && cfg.test_env.is_empty()),
+            cfg.test
+                || (cfg.test_tags.is_empty()
+                    && cfg.test_env.is_empty()
+                    && cfg.runs.is_none()
+                    && cfg.attempts.is_none()),
             "test options require test"
         );
         cfg.args.extend(tail);
@@ -1197,57 +1222,10 @@ fn build_target(cfg: &mut Config) -> Result<()> {
         } else {
             "forge.run.target"
         });
-        let a = &store.actions[&target];
-        let exe = out.join(basename(s(&a["out"])));
-        let args = if a["args"].is_array() {
-            strings(&a["args"])
-        } else {
-            strings(&a["attrs"]["args"])
-        };
-        let temp;
-        let mut cmd = if cfg.sandbox {
-            temp = tempfile::tempdir_in(&cfg.cache)?;
-            let work = temp.path();
-            let mut reads = BTreeSet::from([cfg.host.clone(), out.clone()]);
-            reads.extend(
-                strings(&a["sources"])
-                    .iter()
-                    .map(|p| cfg.resolved.path(&cfg.src, p)),
-            );
-            for dep in a["deps"]
-                .as_object()
-                .into_iter()
-                .flatten()
-                .map(|(key, _)| key)
-            {
-                reads.insert(store.results[dep].clone());
-            }
-            fs::write(work.join("sandbox.json"), serde_json::to_vec(&reads)?)?;
-            let mut cmd = Command::new(&cfg.host);
-            cmd.current_dir(work)
-                .env_clear()
-                .env("PATH", "/usr/bin:/bin")
-                .env("TMPDIR", work)
-                .env("HOME", work)
-                .env("SRC", &cfg.src)
-                .arg("__program")
-                .arg(&exe);
-            cmd
-        } else {
-            let mut cmd = Command::new(&exe);
-            cmd.current_dir(&cfg.src);
-            cmd
-        };
-        cmd.args(args).args(&cfg.args);
-        if cfg.test {
-            cmd.envs(&cfg.test_env)
-                .env("TEST_SRCDIR", &cfg.src)
-                .env("TEST_TARGET", &cfg.target);
-        }
-        // The build is published. Programs and tests may invoke Forge recursively.
+        // A program or test can call Forge recursively.
         drop(tool_lock);
         drop(lock);
-        return run(&mut cmd);
+        return program::launch(cfg, &store.actions[&target], out, &store.results);
     }
     println!("{}", cfg.output(out).display());
     Ok(())
@@ -1261,6 +1239,7 @@ fn dispatch() -> Result<()> {
                 isolate::enter()?;
             }
             let mut args = env::args_os().skip(2);
+            env::set_current_dir(args.next().context("missing program directory")?)?;
             Err(Command::new(args.next().context("missing program")?)
                 .args(args)
                 .exec()

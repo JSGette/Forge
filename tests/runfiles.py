@@ -1,0 +1,73 @@
+"""Shell runfiles, shard protocol, and independent test attempts."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+forge = Path(__file__).resolve().parents[1] / "forge"
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    pkg = src / "pkg"
+    pkg.mkdir()
+    (pkg / "BUILD").write_text("""
+genrule(name="pair", outs=["a/item", "b/item"],
+        cmd="echo yes > $(location :a/item) && echo no > $(location :b/item)")
+filegroup(name="pick", srcs=[":a/item"])
+sh_library(name="lib", srcs=["lib.sh"], data=["word"])
+sh_test(name="demo", srcs=["demo.sh"], data=[":pick"], deps=[":lib"],
+        env={"FILE": "$(rootpath :pick)", "WORD": "rule"}, env_inherit=["INHERIT"],
+        args=["$(rlocationpath :pick)", "$(location :pick)"], shard_count=2)
+sh_binary(name="script", srcs=["show.sh"], data=[":pick"], args=["$(rootpath :pick)"])
+sh_test(name="flaky", srcs=["retry.sh"], flaky=True)
+sh_test(name="unsupported", srcs=["show.sh"], data=[":pick"], args=["$(location :pick)"], shard_count=2)
+sh_test(name="invalid", srcs=["show.sh"], args=["$(rootpath :pick)"])
+""")
+    (pkg / "word").write_text("ok")
+    (pkg / "lib.sh").write_text('test "$(cat pkg/word)" = ok\n')
+    (pkg / "demo.sh").write_text("""#!/bin/sh
+set -eu
+. ./pkg/lib.sh
+test "$TEST_SRCDIR" = "$RUNFILES_DIR"
+test "$TEST_WORKSPACE" = _main
+test "$FILE" = "$2"
+test "$INHERIT" = from_host
+test "$WORD" = from_cli
+test "$(cat "$RUNFILES_DIR/$1")" = yes
+test "$(cat "$2")" = yes
+test ! -e pkg/b/item
+test ! -e "$TEST_TMPDIR/used"
+touch "$TEST_TMPDIR/used" "$TEST_SHARD_STATUS_FILE"
+echo "$TEST_RUN_NUMBER/$TEST_SHARD_INDEX/$TEST_TOTAL_SHARDS"
+""")
+    (pkg / "show.sh").write_text('#!/bin/sh\ncat "$1"\n')
+    (pkg / "retry.sh").write_text("""#!/bin/sh
+set -eu
+test ! -e "$TEST_TMPDIR/used"
+touch "$TEST_TMPDIR/used"
+if ! test -f "$MARKER"; then
+    touch "$MARKER"
+    echo failed
+    exit 2
+fi
+echo passed
+""")
+    def cli(*args, ok=True):
+        r = subprocess.run([forge, *args, "--src", src, "--cache", src / ".cache",
+                            "--adapters=none", "--offline"], capture_output=True,
+                           env=dict(os.environ, INHERIT="from_host", MARKER=str(src / "flag")),
+                           timeout=30, text=True)
+        assert (r.returncode == 0) == ok, r
+        return r.stdout.splitlines() if ok else r.stderr
+
+    for opts in [[], ["--sandbox"]]:
+        assert cli("test", "//pkg:demo", "--runs_per_test=2", "--test_env=WORD=from_cli",
+                   *opts) == ["1/0/2", "1/1/2", "2/0/2", "2/1/2"]
+        assert cli("run", "//pkg:script", *opts) == ["yes"]
+    assert cli("test", "//pkg:flaky") == ["failed", "passed"]
+    (src / "flag").unlink()
+    assert "attempt 1" in cli("test", "//pkg:flaky", "--flaky_test_attempts=1", ok=False)
+    assert "TEST_SHARD_STATUS_FILE" in cli("test", "//pkg:unsupported", ok=False)
+    assert "undeclared location" in cli("test", "//pkg:invalid", ok=False)
+    assert "positive count" in cli("test", "//pkg:flaky", "--runs_per_test=0", ok=False)
+    assert "1..10" in cli("test", "//pkg:flaky", "--flaky_test_attempts=12", ok=False)
+print("Runfiles tests passed")
