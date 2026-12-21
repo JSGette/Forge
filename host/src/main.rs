@@ -19,6 +19,7 @@ mod loader;
 #[cfg(target_os = "linux")]
 mod namespace;
 mod platform;
+mod query;
 mod telemetry;
 mod toolchains;
 fn list(v: &J) -> &[J] {
@@ -85,6 +86,9 @@ struct Config {
     graph: bool,
     inspect: bool,
     test: bool,
+    run: bool,
+    args: Vec<String>,
+    query: query::Query,
     stop: bool,
     jobs: usize,
 }
@@ -111,7 +115,10 @@ impl Config {
         bzlmod::bootstrap::defaults(&mut cfg);
         let mut explicit_src = false;
         let mut explicit_cache = false;
-        let mut args = env::args().skip(1).flat_map(|x| {
+        let mut raw = env::args().skip(1);
+        let options: Vec<_> = raw.by_ref().take_while(|x| x != "--").collect();
+        let tail: Vec<_> = raw.collect();
+        let mut args = options.into_iter().flat_map(|x| {
             if x.starts_with("--") && x.contains('=') {
                 x.splitn(2, '=').map(str::to_owned).collect()
             } else {
@@ -126,6 +133,13 @@ impl Config {
             match arg.as_str() {
                 "build" if cfg.target.is_empty() => {}
                 "test" if cfg.target.is_empty() => cfg.test = true,
+                "run" if cfg.target.is_empty() => cfg.run = true,
+                "query" | "cquery" | "aquery" if cfg.target.is_empty() => {
+                    cfg.inspect = arg == "query";
+                    cfg.query.command = arg.clone();
+                }
+                "--output" => cfg.query.output = value()?,
+                "--test_arg" | "--test_filter" => cfg.args.push(value()?),
                 "inspect" if cfg.target.is_empty() => cfg.inspect = true,
                 "mod" => {
                     let sub = value()?;
@@ -205,6 +219,9 @@ impl Config {
                 "-j" | "--jobs" => cfg.jobs = value()?.parse()?,
                 a if a.starts_with("-j") => cfg.jobs = a[2..].parse()?,
                 "-h" | "--help" => {
+                    println!(
+                        "forge query|cquery|aquery EXPR [--output label|label_kind|json]\nforge run|test LABEL [-- ARGS...]\nUse --sandbox for per-action filesystem and network isolation."
+                    );
                     if cfg!(feature = "standalone") {
                         println!(
                             "Forge standalone for {}\nforge build //:forge [-j N] [--src DIR] [--offline]\nforge test //:forge-tests [--offline]\nforge mod resolve //:forge [--offline]\nWithout --src, Forge uses its embedded sources. Defaults to .forge/tools and .forge/cache.\nUse --dump FILE, --trace FILE, --profile FILE, --graph, --verify or --offline.",
@@ -226,6 +243,19 @@ impl Config {
                 _ => bail!("unexpected argument {arg}"),
             }
         }
+        if !cfg.query.command.is_empty() {
+            ensure!(
+                !cfg.test && !cfg.run && cfg.plan.is_none() && cfg.modules.command.is_none(),
+                "query needs a BUILD expression"
+            );
+            cfg.target = cfg.query.parse(&cfg.target)?;
+        }
+        ensure!(
+            !(cfg.test && cfg.run)
+                && (cfg.test || cfg.run || (tail.is_empty() && cfg.args.is_empty())),
+            "arguments require test or run"
+        );
+        cfg.args.extend(tail);
         if !cfg!(feature = "standalone")
             && !explicit_src
             && cfg.target.starts_with("//:")
@@ -244,13 +274,13 @@ impl Config {
             cfg.cache = cfg.src.join(".self/cache");
         }
         ensure!(
-            !cfg.test
+            !(cfg.test || cfg.run)
                 || (!cfg.target.is_empty()
                     && !cfg.inspect
                     && !cfg.stop
                     && cfg.modules.command.is_none()
                     && cfg.plan.is_none()),
-            "test expects a Rust BUILD target"
+            "test or run expects a BUILD target"
         );
         ensure!(
             !cfg.sandbox || (!cfg.worker && cfg.plan.is_none()),
@@ -741,7 +771,7 @@ fn build(mut cfg: Config) -> Result<()> {
     if cfg.inspect {
         let mut loader = loader::Loader::new(&cfg.src)?;
         loader.resolution = cfg.resolved.clone();
-        loader.visit(&cfg.target)?;
+        let root = loader.visit(&cfg.target)?;
         let order = analysis::inspect(&loader)?;
         let mut graph = IndexMap::new();
         for index in order {
@@ -750,6 +780,9 @@ fn build(mut cfg: Config) -> Result<()> {
                 key,
                 json!({"kind":rule.kind,"attrs":rule.attrs,"edges":rule.edges}),
             );
+        }
+        if cfg.query.command == "query" {
+            return cfg.query.show(&json!({"targets":graph}), &root);
         }
         ensure!(graph.len() == loader.nodes.len(), "incomplete traversal");
         eprintln!(
@@ -796,6 +829,9 @@ fn build(mut cfg: Config) -> Result<()> {
     if let Some(cache) = &go
         && !cfg.verify
         && !cfg.sandbox
+        && cfg.query.command.is_empty()
+        && !cfg.run
+        && !cfg.test
         && !cfg.graph
         && cfg.dump.is_none()
         && let Some(out) = cache.hit()
@@ -837,14 +873,18 @@ fn build(mut cfg: Config) -> Result<()> {
                 }
             }
         }
+        if !cfg.query.command.is_empty() {
+            return cfg.query.show(&graph, s(&graph["root"]));
+        }
         if cfg.test {
             ensure!(
                 graph["actions"]
                     .as_object()
                     .unwrap()
                     .values()
-                    .any(|a| a["label"] == graph["root"] && a["kind"] == "rust_test"),
-                "test requires a rust_test target"
+                    .any(|a| a["label"] == graph["root"]
+                        && matches!(s(&a["kind"]), "rust_test" | "sh_test")),
+                "test requires a rust_test or sh_test target"
             );
         }
         if let Some(p) = &cfg.dump {
@@ -968,12 +1008,25 @@ fn build(mut cfg: Config) -> Result<()> {
         }
     }
     let out = store.results.get(&target).context("incomplete schedule")?;
-    if cfg.test {
-        telemetry::phase("forge.test");
+    if cfg.test || cfg.run {
+        telemetry::phase(if cfg.test {
+            "forge.test.run"
+        } else {
+            "forge.run.target"
+        });
         let a = &store.actions[&target];
-        return run(Command::new(out.join(s(&a["out"])))
-            .args(strings(&a["args"]))
-            .current_dir(&cfg.src));
+        let exe = out.join(basename(s(&a["out"])));
+        let args = if a["args"].is_array() {
+            strings(&a["args"])
+        } else {
+            strings(&a["attrs"]["args"])
+        };
+        let mut cmd = Command::new(&exe);
+        cmd.args(args).args(&cfg.args).current_dir(&cfg.src);
+        if cfg.test {
+            cmd.env("TEST_SRCDIR", &cfg.src);
+        }
+        return run(&mut cmd);
     }
     println!("{}", cfg.output(out).display());
     Ok(())

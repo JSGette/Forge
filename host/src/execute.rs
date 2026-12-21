@@ -440,6 +440,10 @@ pub fn execute() -> Result<()> {
         "copy_file" => {
             fs::copy(one(&a["inputs"]["src"])?, out)?;
         }
+        "sh_binary" | "sh_test" => {
+            fs::copy(one(&a["inputs"]["srcs"])?, out)?;
+            fs::set_permissions(out, fs::Permissions::from_mode(0o755))?;
+        }
         "genrule" => ctx.genrule()?,
         "pkg_tar" => run(Command::new("tar")
             .args([

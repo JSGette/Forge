@@ -102,7 +102,9 @@ pub fn groups(l: &Loader, go: bool) -> Result<Vec<Group<'_>>> {
         } else {
             r.kind.as_str()
         };
-        let action = if go {
+        let action = if material.is_empty() && matches!(kind, "sh_binary" | "sh_test") {
+            true
+        } else if go {
             match kind {
                 "go_binary" | "go_library" | "go_proto_library" | "run_binary" | "custom"
                 | "copy_file" | "ebpf_prog" | "cc_binary" | "cc_shared_library" => true,

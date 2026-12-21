@@ -186,11 +186,20 @@ pub fn start(cfg: &Config) -> Result<()> {
         &id[16..20],
         &id[20..]
     );
-    let command = cfg
-        .modules
-        .command
-        .clone()
-        .unwrap_or_else(|| if cfg.inspect { "inspect" } else { "build" }.to_owned());
+    let command = cfg.modules.command.clone().unwrap_or_else(|| {
+        if !cfg.query.command.is_empty() {
+            &cfg.query.command
+        } else if cfg.run {
+            "run"
+        } else if cfg.test {
+            "test"
+        } else if cfg.inspect {
+            "inspect"
+        } else {
+            "build"
+        }
+        .to_owned()
+    });
     let paths: Vec<_> = [&opt.trace, &opt.logs, &opt.profile, &opt.bep, &opt.binary]
         .into_iter()
         .filter_map(|v| v.as_ref())
