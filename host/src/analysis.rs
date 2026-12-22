@@ -48,6 +48,7 @@ struct Mapping<'a> {
     multi: HashMap<String, Vec<String>>,
     defaults: HashMap<String, Vec<String>>,
     output_groups: HashMap<String, J>,
+    runfiles: HashMap<String, Vec<String>>,
 }
 impl Mapping<'_> {
     fn files(&self, k: &str) -> Vec<String> {
@@ -106,6 +107,9 @@ impl Mapping<'_> {
         Ok(locations)
     }
     fn expand(&self, r: &Rule, e: &str) -> Vec<String> {
+        self.expand_files(r, e, false)
+    }
+    fn expand_files(&self, r: &Rule, e: &str, include_runfiles: bool) -> Vec<String> {
         if r.kind == "filegroup"
             && e == "srcs"
             && let Some(group) = r.attrs["output_group"]
@@ -119,7 +123,10 @@ impl Mapping<'_> {
                 .flat_map(|groups| strings(&groups[group]))
                 .collect();
         }
-        if !r.edge(e).iter().any(|key| self.multi.contains_key(key)) {
+        if !r.edge(e).iter().any(|key| {
+            self.multi.contains_key(key)
+                || (include_runfiles && self.runfiles.contains_key(self.provider_key(key)))
+        }) {
             return r.edge(e).iter().flat_map(|x| self.files(x)).collect();
         }
         // Edges identify producers. Preserve the requested file for :output labels.
@@ -128,13 +135,17 @@ impl Mapping<'_> {
             .iter()
             .zip(&refs[e])
             .flat_map(|(key, raw)| {
-                if self.multi.contains_key(key)
-                    && let Ok(label) = self.loader.resolution.remap(pkg(&r.key), raw)
+                if let Ok(label) = self.loader.resolution.remap(pkg(&r.key), raw)
                     && self.loader.outputs.contains_key(&label)
                 {
                     return vec![format!("{BIN}{}", filename(&label))];
                 }
-                self.files(key)
+                let mut files = self.files(key);
+                if include_runfiles && let Some(runtime) = self.runfiles.get(self.provider_key(key))
+                {
+                    files.extend(runtime.iter().cloned());
+                }
+                files
             })
             .collect()
     }
@@ -264,6 +275,7 @@ pub fn analyze(
         multi: HashMap::new(),
         defaults: HashMap::new(),
         output_groups: HashMap::new(),
+        runfiles: HashMap::new(),
     };
     // Keep provider objects on the same heap across the topological traversal.
     starlark::environment::Module::with_temp_heap(|module| -> Result<()> {
@@ -397,7 +409,7 @@ pub fn analyze(
                         let mut files = IndexSet::new();
                         for member in group {
                             for attr in ["srcs", "deps", "data"] {
-                                files.extend(map.expand(member, attr));
+                                files.extend(map.expand_files(member, attr, true));
                             }
                         }
                         a["runfiles"] = json!(files);
@@ -425,6 +437,9 @@ pub fn analyze(
                 srcs.dedup();
             }
             a["sources"] = json!(srcs);
+            if a["runfiles"].is_array() {
+                map.runfiles.insert(n.key.clone(), strings(&a["runfiles"]));
+            }
             actions[id(n)] = a;
         }
         Ok(())

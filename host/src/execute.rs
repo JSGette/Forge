@@ -138,7 +138,6 @@ pub fn execute() -> Result<()> {
         }
     }
     let destination = PathBuf::from(env::var("OUT")?);
-    let multiple = a["outputs"].is_array();
     for path in output_paths(a) {
         let file = Path::new(&path);
         ensure!(
@@ -148,11 +147,7 @@ pub fn execute() -> Result<()> {
         if executable(a) || a["executable"] == path {
             fs::set_permissions(file, fs::Permissions::from_mode(0o755))?;
         }
-        let dest = destination.join(if multiple {
-            output_relative(&path)?
-        } else {
-            basename(&path)
-        });
+        let dest = destination.join(published_path(a, &path)?);
         ensure_parent(&dest)?;
         fs::rename(file, dest)?;
     }
@@ -163,7 +158,14 @@ fn output_relative(path: &str) -> Result<&str> {
     path.strip_prefix(analysis::BIN)
         .context("invalid generated file")
 }
-fn output_paths(a: &J) -> Vec<String> {
+pub(crate) fn published_path<'a>(action: &J, path: &'a str) -> Result<&'a str> {
+    if action["outputs"].is_array() {
+        output_relative(path)
+    } else {
+        Ok(basename(path))
+    }
+}
+pub(crate) fn output_paths(a: &J) -> Vec<String> {
     if a["outputs"].is_array() {
         strings(&a["outputs"])
     } else {

@@ -141,11 +141,12 @@ impl<'a> Cache<'a> {
         let inputs: Vec<_> = program.reads.iter().cloned().collect();
         let digest = index.digest(&inputs, "")?;
         let key = sha(serde_json::to_vec(&(
-            "test-v1",
+            "test-v2",
             &cfg.src,
             &cfg.target,
             action,
             &inputs,
+            &program.files,
             &digest,
             cfg.sandbox,
             &program.args,

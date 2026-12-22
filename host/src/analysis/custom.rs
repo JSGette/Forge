@@ -17,7 +17,11 @@ impl Mapping<'_> {
                 } else {
                     (self.provider_key(key), self.files(key))
                 };
-                entries.push(json!({"key":provider,"spec":raw,"files":files}));
+                let mut entry = json!({"key":provider,"spec":raw,"files":files});
+                if let Some(runtime) = self.runfiles.get(provider) {
+                    entry["runfiles"] = json!(runtime);
+                }
+                entries.push(entry);
             }
             info[attr] = json!(entries);
         }

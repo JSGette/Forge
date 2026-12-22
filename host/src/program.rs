@@ -10,44 +10,55 @@ fn relative(path: &str) -> &str {
     path.strip_prefix(analysis::BIN).unwrap_or(path)
 }
 
-fn runfiles(
+// Resolve the declared tree once, before looking up a test result. A file
+// forwarded through providers can belong to any producer in the build graph.
+fn resolve_runfiles(
     cfg: &Config,
     a: &J,
+    actions: &J,
     results: &HashMap<String, PathBuf>,
-    out: &Path,
-    root: &Path,
-) -> Result<()> {
+) -> Result<IndexMap<String, PathBuf>> {
+    let paths: IndexSet<_> = list(&a["runfiles"]).iter().map(s).collect();
     let mut generated = HashMap::new();
-    for path in strings(&a["runtime_outputs"]) {
-        let file = if a["outputs"].is_array() {
-            relative(&path)
-        } else {
-            basename(&path)
-        };
-        generated.insert(path.clone(), out.join(file));
-    }
-    for (id, value) in a["deps"].as_object().context("missing dependencies")? {
-        let dir = &results[id];
-        if let Some(path) = value.as_str() {
-            generated.insert(path.to_owned(), dir.join(basename(path)));
-        } else {
-            for path in strings(value) {
-                generated.insert(path.clone(), dir.join(relative(&path)));
+    for (id, dir) in results {
+        let producer = &actions[id];
+        for path in execute::output_paths(producer) {
+            if paths.contains(path.as_str()) {
+                let source = dir.join(execute::published_path(producer, &path)?);
+                ensure!(
+                    generated.insert(path.clone(), source).is_none(),
+                    "multiple producers of runfile {path}"
+                );
             }
         }
     }
-    fs::create_dir_all(root)?;
-    for path in strings(&a["runfiles"]) {
-        let rel = relative(&path);
+    let mut files = IndexMap::new();
+    for path in paths {
+        let rel = relative(path);
         ensure!(
             rel.split('/').all(|c| !matches!(c, "" | "." | "..")),
             "invalid runfile {path}"
         );
-        let dest = root.join(rel);
-        let source = generated
-            .remove(&path)
-            .unwrap_or_else(|| cfg.resolved.path(&cfg.src, &path));
+        let source = if path.starts_with(analysis::BIN) {
+            generated
+                .remove(path)
+                .with_context(|| format!("missing generated runfile {path}"))?
+        } else {
+            cfg.resolved.path(&cfg.src, path)
+        };
         ensure!(source.is_file(), "missing runfile {path}");
+        ensure!(
+            files.insert(rel.to_owned(), source).is_none(),
+            "conflicting runfiles at {rel}"
+        );
+    }
+    Ok(files)
+}
+
+fn link_runfiles(files: &IndexMap<String, PathBuf>, root: &Path) -> Result<()> {
+    fs::create_dir_all(root)?;
+    for (rel, source) in files {
+        let dest = root.join(rel);
         execute::ensure_parent(&dest)?;
         symlink(source, dest).with_context(|| format!("linking runfile {rel}"))?;
     }
@@ -97,7 +108,7 @@ struct Program<'a> {
     reads: BTreeSet<PathBuf>,
     args: Vec<String>,
     env: IndexMap<String, String>,
-    files: Option<(&'a J, &'a HashMap<String, PathBuf>, &'a Path)>,
+    files: Option<IndexMap<String, PathBuf>>,
     settings: options::Settings,
 }
 
@@ -108,8 +119,8 @@ impl Program<'_> {
         let work = temp.path();
         let tree = work.join("runfiles");
         let workspace = tree.join("_main");
-        let cwd = if let Some((action, results, out)) = self.files {
-            runfiles(cfg, action, results, out, &workspace)?;
+        let cwd = if let Some(files) = &self.files {
+            link_runfiles(files, &workspace)?;
             &workspace
         } else if cfg.sandbox {
             work
@@ -187,11 +198,13 @@ impl Program<'_> {
 
 pub fn launch(
     cfg: &Config,
-    a: &J,
-    out: &Path,
+    actions: &J,
+    target: &str,
     results: &HashMap<String, PathBuf>,
     index: &mut Index,
 ) -> Result<()> {
+    let a = &actions[target];
+    let out = &results[target];
     let mut reads = BTreeSet::from([cfg.host.clone(), out.to_owned()]);
     reads.extend(
         strings(&a["sources"])
@@ -201,18 +214,17 @@ pub fn launch(
     for (key, _) in a["deps"].as_object().into_iter().flatten() {
         reads.insert(results[key].clone());
     }
+    let executable = if a["outputs"].is_array() {
+        a["executable"]
+            .as_str()
+            .context("missing executable output")?
+    } else {
+        s(&a["out"])
+    };
     let mut program = Program {
         cfg,
         reads,
-        exe: out.join(if a["outputs"].is_array() {
-            relative(
-                a["executable"]
-                    .as_str()
-                    .context("missing executable output")?,
-            )
-        } else {
-            basename(s(&a["out"]))
-        }),
+        exe: out.join(execute::published_path(a, executable)?),
         args: strings(if a["args"].is_array() {
             &a["args"]
         } else {
@@ -225,7 +237,14 @@ pub fn launch(
             .settings(if cfg.test { &a["attrs"] } else { &J::Null })?,
     };
     if a["runfiles"].is_array() {
-        program.files = Some((a, results, out));
+        let files = resolve_runfiles(cfg, a, actions, results)?;
+        for source in files.values() {
+            // Direct output directories are already mounted and hashed.
+            if !source.ancestors().any(|p| program.reads.contains(p)) {
+                program.reads.insert(source.clone());
+            }
+        }
+        program.files = Some(files);
         let pattern =
             regex::Regex::new(r"\$(?:\$|\((locations?|rootpaths?|rlocationpaths?)\s+([^)]+)\))")?;
         for arg in &mut program.args {

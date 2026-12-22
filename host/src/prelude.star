@@ -227,7 +227,8 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
                 info = dict(providers.get(edge["key"], {}))
                 if DefaultInfo not in info:
                     target_files = [file(p, owners.get(p, "")) for p in edge["files"]]
-                    info[DefaultInfo] = DefaultInfo(files = depset(target_files), default_runfiles = _runfiles(target_files))
+                    runtime = target_files + [file(p, owners.get(p, "")) for p in edge.get("runfiles", [])]
+                    info[DefaultInfo] = DefaultInfo(files = depset(target_files), default_runfiles = _runfiles(runtime))
                 targets.append(info)
             attrs[k] = targets if kind == "label_list" else (targets[0] if targets else None)
             if kind == "label":

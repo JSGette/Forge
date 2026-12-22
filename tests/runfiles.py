@@ -18,6 +18,8 @@ sh_test(name="demo", srcs=["demo.sh"], data=[":pick"], deps=[":lib"],
         env={"FILE": "$(rootpath :pick)", "WORD": "rule"}, env_inherit=["INHERIT"],
         args=["$(rlocationpath :pick)", "$(location :pick)"], shard_count=2)
 sh_binary(name="script", srcs=["show.sh"], data=[":pick"], args=["$(rootpath :pick)"])
+sh_binary(name="helper", srcs=["helper.sh"], data=["word", ":pick"])
+sh_test(name="caller", srcs=["call.sh"], data=[":helper"])
 sh_test(name="flaky", srcs=["retry.sh"], flaky=True)
 sh_test(name="flaky_shards", srcs=["retry.sh"], flaky=True, shard_count=2)
 sh_test(name="unsupported", srcs=["show.sh"], data=[":pick"], args=["$(location :pick)"], shard_count=2)
@@ -41,6 +43,8 @@ touch "$TEST_TMPDIR/used" "$TEST_SHARD_STATUS_FILE"
 echo "$TEST_RUN_NUMBER/$TEST_SHARD_INDEX/$TEST_TOTAL_SHARDS"
 """)
     (pkg / "show.sh").write_text('#!/bin/sh\ncat "$1"\n')
+    (pkg / "helper.sh").write_text('#!/bin/sh\nset -eu\ntest ! -e pkg/b/item\ncat pkg/word\necho\ncat pkg/a/item\n')
+    (pkg / "call.sh").write_text('#!/bin/sh\nexec ./pkg/helper\n')
     (pkg / "retry.sh").write_text("""#!/bin/sh
 set -eu
 test ! -e "$TEST_TMPDIR/used"
@@ -69,6 +73,8 @@ fi
         assert cli("test", "//pkg:demo", "--runs_per_test=2", "--test_env=WORD=from_cli",
                    *opts) == ["1/0/2", "1/1/2", "2/0/2", "2/1/2"]
         assert cli("run", "//pkg:script", *opts) == ["yes"]
+        assert cli("run", "//pkg:helper", *opts) == ["ok", "yes"]
+        assert cli("test", "//pkg:caller", *opts) == ["ok", "yes"]
     assert cli("test", "//pkg:flaky") == ["failed", "passed"]
     (src / "flag").unlink()
     assert "attempt 1" in cli("test", "//pkg:flaky", "--flaky_test_attempts=1", ok=False)

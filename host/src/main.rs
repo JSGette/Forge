@@ -1276,8 +1276,8 @@ fn build_target(cfg: &mut Config) -> Result<()> {
         drop(lock);
         return program::launch(
             cfg,
-            &store.actions[&target],
-            out,
+            &store.actions,
+            &target,
             &store.results,
             &mut store.index,
         );

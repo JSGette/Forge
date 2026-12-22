@@ -9,6 +9,8 @@ with tempfile.TemporaryDirectory() as work:
     pkg = src / "pkg"
     pkg.mkdir()
     (pkg / "word").write_text("data")
+    (pkg / "seed").write_text("first")
+    (pkg / "helper.sh").write_text("#!/bin/sh\ncat pkg/word\n")
     (pkg / "test.bzl").write_text('''
 def _check_impl(ctx):
     exe = ctx.actions.declare_file(ctx.label.name + ".sh")
@@ -31,14 +33,45 @@ check_test = rule(implementation=_check_impl, test=True, attrs={
 def _invalid_impl(ctx):
     ctx.actions.write(ctx.outputs.out, "not a test")
 invalid_test = rule(implementation=_invalid_impl, test=True, attrs={"out":attr.output()})
+
+def _bundle(ctx):
+    return DefaultInfo(files=depset([]), runfiles=ctx.runfiles(files=ctx.files.srcs))
+bundle = rule(implementation=_bundle, attrs={"srcs":attr.label_list(allow_files=True)})
+
+def _forward(ctx):
+    return DefaultInfo(files=depset([]), runfiles=ctx.attr.src[DefaultInfo].default_runfiles)
+forward = rule(implementation=_forward, attrs={"src":attr.label()})
+
+def _runtime_test(ctx):
+    exe = ctx.actions.declare_file(ctx.label.name + ".sh")
+    ctx.actions.write(exe, """#!/bin/sh
+set -eu
+test ! -e pkg/other/item
+cat "$1"
+grep -qx "$2" "$1"
+""", is_executable=True)
+    return DefaultInfo(executable=exe, runfiles=ctx.attr.src[DefaultInfo].default_runfiles)
+runtime_test = rule(implementation=_runtime_test, test=True, attrs={"src":attr.label()})
 ''')
     (pkg / "BUILD").write_text('''
-load(":test.bzl", "check_test", "invalid_test")
+load(":test.bzl", "check_test", "invalid_test", "bundle", "forward", "runtime_test")
 genrule(name="gen", outs=["generated"], cmd="echo generated > $@")
 check_test(name="demo", data=[":gen"], word="word", args=["$(rootpath :word)", "demo"],
     size="small", tags=["unit"], env={"MODE":"rule"})
 test_suite(name="quick", tags=["small"])
 invalid_test(name="bad", out="bad.txt", tags=["manual"])
+bundle(name="source", srcs=["word"])
+sh_binary(name="helper", srcs=["helper.sh"], data=["word"])
+alias(name="helper_alias", actual=":helper")
+runtime_test(name="native", src=":helper_alias", args=["pkg/word", "data"])
+sh_test(name="shell", srcs=["helper.sh"], data=[":source"])
+forward(name="forwarded", src=":source")
+runtime_test(name="deep", src=":forwarded", args=["pkg/word", "data"])
+genrule(name="pair", srcs=["seed"], outs=["one/item", "other/item"],
+        cmd="cat $< > $(location :one/item) && echo second > $(location :other/item)")
+bundle(name="generated_files", srcs=[":gen", ":one/item"])
+runtime_test(name="single", src=":generated_files", args=["pkg/generated", "generated"])
+runtime_test(name="multiple", src=":generated_files", args=["pkg/one/item", "first"])
 ''')
 
     def invoke(*args, ok=True):
@@ -52,7 +85,20 @@ invalid_test(name="bad", out="bad.txt", tags=["manual"])
     assert invoke("test", "//pkg:quick", "--sandbox")[0] == "data generated demo rule"
     assert "(cached)" in invoke("test", "//pkg:demo", "--sandbox")[1]
     assert invoke("test", "//...", "--test_tag_filters=unit", "--test_env=MODE=cli")[0] == "data generated demo cli"
+    for opts in [[], ["--sandbox"]]:
+        assert invoke("test", "//pkg:native", *opts)[0] == "data"
+        assert invoke("test", "//pkg:shell", *opts)[0] == "data"
+        assert invoke("test", "//pkg:single", *opts)[0] == "generated"
+        assert invoke("test", "//pkg:multiple", *opts)[0] == "first"
+        assert invoke("test", "//pkg:deep", *opts)[0] == "data"
+        assert "PASSED (cached)" in invoke("test", "//pkg:deep", *opts)[1]
     (pkg / "word").write_text("changed")
+    (pkg / "seed").write_text("second")
+    for opts in [[], ["--sandbox"]]:
+        out, err = invoke("test", "//pkg:deep", *opts, ok=False)
+        assert out == "changed" and "(cached)" not in err
+        out, err = invoke("test", "//pkg:multiple", *opts, ok=False)
+        assert out == "second" and "(cached)" not in err
     assert invoke("test", "//pkg:demo", "--sandbox")[0] == "changed generated demo rule"
     assert "requires DefaultInfo(executable" in invoke("test", "//pkg:bad", ok=False)[1]
 print("Custom Starlark test rules passed")
