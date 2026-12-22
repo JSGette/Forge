@@ -42,6 +42,19 @@ def _forward(ctx):
     return DefaultInfo(files=depset([]), runfiles=ctx.attr.src[DefaultInfo].default_runfiles)
 forward = rule(implementation=_forward, attrs={"src":attr.label()})
 
+def _grouped(ctx):
+    item = ctx.actions.declare_file("group/item")
+    unused = ctx.actions.declare_file("group/unused")
+    ctx.actions.expand_template(template=ctx.file.src, output=item, substitutions={})
+    ctx.actions.run_shell(outputs=[unused], command="exit 9", mnemonic="Unused")
+    return [DefaultInfo(files=depset([item])), OutputGroupInfo(extra=depset([unused]))]
+grouped = rule(implementation=_grouped, attrs={"src":attr.label(allow_single_file=True)})
+
+Payload = provider(fields=["item"])
+def _pass_file(ctx):
+    return [Payload(item=ctx.file.src)]
+pass_file = rule(implementation=_pass_file, attrs={"src":attr.label()})
+
 def _runtime_test(ctx):
     exe = ctx.actions.declare_file(ctx.label.name + ".sh")
     ctx.actions.write(exe, """#!/bin/sh
@@ -50,11 +63,13 @@ test ! -e pkg/other/item
 cat "$1"
 grep -qx "$2" "$1"
 """, is_executable=True)
-    return DefaultInfo(executable=exe, runfiles=ctx.attr.src[DefaultInfo].default_runfiles)
+    src = ctx.attr.src
+    runtime = ctx.runfiles(files=[src[Payload].item]) if Payload in src else src[DefaultInfo].default_runfiles
+    return DefaultInfo(executable=exe, runfiles=runtime)
 runtime_test = rule(implementation=_runtime_test, test=True, attrs={"src":attr.label()})
 ''')
     (pkg / "BUILD").write_text('''
-load(":test.bzl", "check_test", "invalid_test", "bundle", "forward", "runtime_test")
+load(":test.bzl", "check_test", "invalid_test", "bundle", "forward", "runtime_test", "grouped", "pass_file")
 genrule(name="gen", outs=["generated"], cmd="echo generated > $@")
 check_test(name="demo", data=[":gen"], word="word", args=["$(rootpath :word)", "demo"],
     size="small", tags=["unit"], env={"MODE":"rule"})
@@ -64,6 +79,12 @@ bundle(name="source", srcs=["word"])
 sh_binary(name="helper", srcs=["helper.sh"], data=["word"])
 alias(name="helper_alias", actual=":helper")
 runtime_test(name="native", src=":helper_alias", args=["pkg/word", "data"])
+filegroup(name="tools", srcs=[":helper_alias"])
+filegroup(name="nested", srcs=[":tools"])
+runtime_test(name="indirect", src=":nested", args=["pkg/word", "data"])
+grouped(name="producer", src="seed")
+pass_file(name="payload", src=":producer")
+runtime_test(name="grouped_test", src=":payload", args=["pkg/group/item", "first"])
 sh_test(name="shell", srcs=["helper.sh"], data=[":source"])
 forward(name="forwarded", src=":source")
 runtime_test(name="deep", src=":forwarded", args=["pkg/word", "data"])
@@ -85,8 +106,12 @@ runtime_test(name="multiple", src=":generated_files", args=["pkg/one/item", "fir
     assert invoke("test", "//pkg:quick", "--sandbox")[0] == "data generated demo rule"
     assert "(cached)" in invoke("test", "//pkg:demo", "--sandbox")[1]
     assert invoke("test", "//...", "--test_tag_filters=unit", "--test_env=MODE=cli")[0] == "data generated demo cli"
+    assert invoke("run", "//pkg:grouped_test", "--sandbox")[0] == "first"
     for opts in [[], ["--sandbox"]]:
         assert invoke("test", "//pkg:native", *opts)[0] == "data"
+        assert invoke("test", "//pkg:indirect", *opts)[0] == "data"
+        assert invoke("test", "//pkg:grouped_test", *opts)[0] == "first"
+        assert "PASSED (cached)" in invoke("test", "//pkg:grouped_test", *opts)[1]
         assert invoke("test", "//pkg:shell", *opts)[0] == "data"
         assert invoke("test", "//pkg:single", *opts)[0] == "generated"
         assert invoke("test", "//pkg:multiple", *opts)[0] == "first"
@@ -95,10 +120,12 @@ runtime_test(name="multiple", src=":generated_files", args=["pkg/one/item", "fir
     (pkg / "word").write_text("changed")
     (pkg / "seed").write_text("second")
     for opts in [[], ["--sandbox"]]:
-        out, err = invoke("test", "//pkg:deep", *opts, ok=False)
-        assert out == "changed" and "(cached)" not in err
-        out, err = invoke("test", "//pkg:multiple", *opts, ok=False)
-        assert out == "second" and "(cached)" not in err
+        for target in ["deep", "indirect"]:
+            out, err = invoke("test", "//pkg:" + target, *opts, ok=False)
+            assert out == "changed" and "(cached)" not in err
+        for target in ["multiple", "grouped_test"]:
+            out, err = invoke("test", "//pkg:" + target, *opts, ok=False)
+            assert out == "second" and "(cached)" not in err
     assert invoke("test", "//pkg:demo", "--sandbox")[0] == "changed generated demo rule"
     assert "requires DefaultInfo(executable" in invoke("test", "//pkg:bad", ok=False)[1]
 print("Custom Starlark test rules passed")

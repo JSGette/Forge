@@ -221,6 +221,16 @@ fn bindings(builder: &mut GlobalsBuilder) {
                 .find(|r| r.kind == "config_setting" && r.key == absolute)
                 .map(|r| &r.attrs)
                 .or_else(|| cx.late.as_ref()?.get(&absolute));
+            // A later local config_setting takes precedence even if its label
+            // also matches a built-in host condition on the first pass.
+            if attrs.is_none()
+                && cx.late.is_none()
+                && pkg(&absolute) == cx.pkg
+                && key != "//conditions:default"
+            {
+                cx.pending.borrow_mut().insert(absolute);
+                provisional.get_or_insert(key.clone());
+            }
             if let Some(attrs) = attrs {
                 let Some(mut tests) = cx.settings.predicates(attrs) else {
                     continue;
@@ -237,10 +247,6 @@ fn bindings(builder: &mut GlobalsBuilder) {
                 && (cx.project_conditions || !key.starts_with("//src/conditions:"))
             {
                 matches.push((key.clone(), BTreeSet::from([key.clone()])));
-            } else if cx.late.is_none() && pkg(&absolute) == cx.pkg && key != "//conditions:default"
-            {
-                cx.pending.borrow_mut().insert(absolute);
-                provisional.get_or_insert(key.clone());
             }
         }
         // An unknown local label may name a config_setting later in this BUILD.

@@ -109,6 +109,15 @@ impl Mapping<'_> {
     fn expand(&self, r: &Rule, e: &str) -> Vec<String> {
         self.expand_files(r, e, false)
     }
+    fn runtime_files(&self, members: &[&Rule]) -> Vec<String> {
+        let mut files = IndexSet::new();
+        for member in members {
+            for attr in ["srcs", "deps", "data"] {
+                files.extend(self.expand_files(member, attr, true));
+            }
+        }
+        files.into_iter().collect()
+    }
     fn expand_files(&self, r: &Rule, e: &str, include_runfiles: bool) -> Vec<String> {
         if r.kind == "filegroup"
             && e == "srcs"
@@ -123,8 +132,10 @@ impl Mapping<'_> {
                 .flat_map(|groups| strings(&groups[group]))
                 .collect();
         }
+        // A single predeclared output can also be absent from DefaultInfo.
         if !r.edge(e).iter().any(|key| {
             self.multi.contains_key(key)
+                || self.defaults.get(key).is_some_and(Vec::is_empty)
                 || (include_runfiles && self.runfiles.contains_key(self.provider_key(key)))
         }) {
             return r.edge(e).iter().flat_map(|x| self.files(x)).collect();
@@ -336,6 +347,20 @@ pub fn analyze(
             let mut tools: BTreeSet<_> = ext.iter().filter_map(|x| external(&l, x)).collect();
             let mut a = json!({"label":n.key,"kind":n.kind,"out":out,"deps":depmap,"inputs":inputs,"attrs":n.attrs,"externals":ext});
             if n.implementation.is_some() {
+                // These members have no action of their own. Assemble their
+                // DefaultInfo runfiles in postorder, including nested groups.
+                for member in group {
+                    if member.key != n.key
+                        && matches!(
+                            member.kind.as_str(),
+                            "filegroup" | "sh_library" | "sh_binary"
+                        )
+                        && !map.runfiles.contains_key(&member.key)
+                    {
+                        let files = map.runtime_files(&[member]);
+                        map.runfiles.insert(member.key.clone(), files);
+                    }
+                }
                 let directory = format!("{BIN}{}", pkg(&n.key));
                 let recorded = l
                     .commands(
@@ -405,14 +430,7 @@ pub fn analyze(
                     }
                     a["locations"] = loc;
                     if matches!(n.kind.as_str(), "sh_binary" | "sh_test") {
-                        // Include transitive data and libraries, preserving individual output labels.
-                        let mut files = IndexSet::new();
-                        for member in group {
-                            for attr in ["srcs", "deps", "data"] {
-                                files.extend(map.expand_files(member, attr, true));
-                            }
-                        }
-                        a["runfiles"] = json!(files);
+                        a["runfiles"] = json!(map.runtime_files(group));
                     }
                     let cmd = n.attrs["cmd_bash"].as_str().unwrap_or(s(&n.attrs["cmd"]));
                     for (name, value) in &resolved.settings.defines {

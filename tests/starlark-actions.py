@@ -66,9 +66,26 @@ def _overwrite(ctx):
     f = ctx.actions.declare_file("a/file")
     ctx.actions.write(f, "bad")
 overwrite = rule(implementation=_overwrite,attrs={"src":attr.label()})
+
+def _hidden(ctx):
+    ctx.actions.write(ctx.outputs.out, "named")
+    return DefaultInfo(files=depset([]))
+hidden = rule(implementation=_hidden, attrs={"out":attr.output()})
+
+def _inspect(ctx):
+    if ctx.files.src != ctx.attr.src[DefaultInfo].files.to_list():
+        fail("inconsistent output label")
+    ctx.actions.write(ctx.outputs.out, ctx.file.src.short_path)
+inspect_files = rule(implementation=_inspect, attrs={"src":attr.label(), "out":attr.output()})
 ''')
     (pkg / "BUILD").write_text('''
-load(":rules.bzl","pair","manifest","scripts","bad","overwrite")
+load(":rules.bzl","pair","manifest","scripts","bad","overwrite","hidden","inspect_files")
+hidden(name="hidden",out="named")
+alias(name="named_alias",actual=":named")
+filegroup(name="picked",srcs=[":named"])
+filegroup(name="defaults",srcs=[":hidden"])
+inspect_files(name="inspect",src=":named",out="path")
+genrule(name="copy_named",srcs=[":named_alias"],outs=["copied"],cmd="cat $< > $@")
 pair(name="pair", src="demo.in", header="a/file", parts=["b/file","build.log"])
 alias(name="redirect",actual=":pair")
 genrule(name="joined",srcs=[":pair"],outs=["combined"],cmd="cat $(locations :pair) > $@")
@@ -88,6 +105,10 @@ overwrite(name="overwrite",src=":pair")
         assert (result.returncode == 0) == ok, result
         return result.stdout.strip() if ok else result.stderr
 
+    assert (Path(cli("build", "//pkg:picked")) / "pkg/named").read_text() == "named"
+    assert not list(Path(cli("build", "//pkg:defaults")).iterdir())
+    assert (Path(cli("build", "//pkg:inspect")) / "path").read_text() == "pkg/named"
+    assert (Path(cli("build", "//pkg:copy_named", "--sandbox")) / "copied").read_text() == "named"
     result = Path(cli("build", "//pkg:pair", "--sandbox"))
     assert (result / "pkg/a/file").read_text() == "name=pair;mode=fastbuild\n"
     assert (result / "pkg/b/file").read_text() == "second\n"

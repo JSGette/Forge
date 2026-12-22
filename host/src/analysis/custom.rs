@@ -173,7 +173,12 @@ pub fn select_groups(graph: &mut J, cfg: &Config) -> Result<()> {
         return Ok(());
     };
     select_root(action, &root, cfg)?;
-    select_dependencies(actions)
+    let runtime = if cfg.run || cfg.test {
+        strings(&action["runfiles"]).into_iter().collect()
+    } else {
+        HashSet::new()
+    };
+    select_dependencies(actions, &runtime)
 }
 
 fn select_root(action: &mut J, root: &str, cfg: &Config) -> Result<()> {
@@ -232,7 +237,10 @@ fn select_root(action: &mut J, root: &str, cfg: &Config) -> Result<()> {
 // A grouped dependency can serve several consumers, each requesting a
 // different subset. Keep their union in its cache directory, but link only
 // the consumer's selected files into each individual execroot.
-fn select_dependencies(actions: &mut serde_json::Map<String, J>) -> Result<()> {
+fn select_dependencies(
+    actions: &mut serde_json::Map<String, J>,
+    runtime: &HashSet<String>,
+) -> Result<()> {
     let grouped: HashSet<_> = actions
         .iter()
         .filter(|(_, a)| a["output_groups"].is_object() && a["outputs"].is_array())
@@ -245,7 +253,16 @@ fn select_dependencies(actions: &mut serde_json::Map<String, J>) -> Result<()> {
     // Analysis inserts producers first and the JSON cache preserves order.
     // Prune each consumer before propagating its remaining inputs upstream.
     for (key, action) in actions.iter_mut().rev() {
-        if let Some(selected) = needed.remove(key) {
+        if let Some(mut selected) = needed.remove(key) {
+            // A provider can forward a File without reading it. Keep the
+            // executable's requested runfiles at their original producers.
+            selected.extend(
+                list(&action["outputs"])
+                    .iter()
+                    .map(s)
+                    .filter(|path| runtime.contains(*path))
+                    .map(str::to_owned),
+            );
             action["outputs"]
                 .as_array_mut()
                 .context("expected multiple dependency outputs")?

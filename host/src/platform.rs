@@ -61,6 +61,39 @@ pub fn conditions() -> Vec<String> {
 mod tests {
     use super::*;
     #[test]
+    fn local_setting_overrides_host_condition_in_either_order() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let os = if MACOS { "darwin" } else { "linux" };
+        let name = format!("{os}_{}", env::consts::ARCH);
+        let setting =
+            format!(r#"config_setting(name="{name}", define_values={{"suite":"smoke"}})"#);
+        let choice = format!(
+            r#"filegroup(name="probe", srcs=select({{"//:{name}":["smoke"], "//conditions:default":["full"]}}))"#
+        );
+        let early = format!("{setting}\n{choice}");
+        let late = format!("{choice}\n{setting}");
+        for (build, smoke, expected) in [
+            (&choice, false, "smoke"),
+            (&early, false, "full"),
+            (&late, false, "full"),
+            (&late, true, "smoke"),
+        ] {
+            fs::write(temp.path().join("BUILD"), build)?;
+            let mut loader = loader::Loader::new(temp.path())?;
+            if smoke {
+                loader
+                    .resolution
+                    .settings
+                    .defines
+                    .insert("suite".into(), "smoke".into());
+            }
+            loader.package("//:probe")?;
+            assert_eq!(loader.rules["//:probe"].attrs["srcs"], json!([expected]));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn native_selects() -> Result<()> {
         let temp = tempfile::tempdir()?;
         fs::write(
