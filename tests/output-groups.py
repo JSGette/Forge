@@ -54,9 +54,40 @@ copy = rule(implementation=_copy, attrs={"src":attr.label(), "out":attr.output()
 def _read(ctx):
     ctx.actions.write(ctx.outputs.out, ctx.attr.src[OutputGroupInfo].debug.to_list()[1].short_path)
 read = rule(implementation=_read, attrs={"src":attr.label(), "out":attr.output()})
+
+Bundle = provider(fields=["files", "tool", "unused"])
+def _bundle(ctx):
+    groups = ctx.attr.gen[OutputGroupInfo]
+    return [Bundle(files=depset(ctx.files.srcs, transitive=[groups.report]),
+                   tool=ctx.file.tool, unused=groups.broken)]
+bundle = rule(implementation=_bundle, attrs={
+    "srcs":attr.label_list(allow_files=True), "gen":attr.label(), "tool":attr.label()})
+
+def _relay(ctx):
+    return [ctx.attr.src[Bundle]]
+relay = rule(implementation=_relay, attrs={"src":attr.label()})
+
+def _collect(ctx):
+    data = ctx.attr.src[Bundle]
+    out = ctx.actions.declare_file("collected")
+    other = ctx.actions.declare_file("other")
+    ctx.actions.run_shell(inputs=data.files, tools=[data.tool], outputs=[out],
+        arguments=[out, data.tool] + data.files.to_list(),
+        command='dest=$1; shift; "$@" > "$dest"')
+    ctx.actions.run_shell(inputs=data.unused, outputs=[other], command="exit 8")
+    return [DefaultInfo(files=depset([out])), OutputGroupInfo(extra=depset([other]))]
+collect = rule(implementation=_collect, attrs={"src":attr.label()})
 ''')
+    (src / "word").write_text("one")
+    (src / "seed").write_text("two")
+    (src / "join.sh").write_text("""#!/bin/sh
+set -eu
+test ! -e bazel-out/forge/bin/unselected
+test ! -e bazel-out/forge/bin/primary
+cat "$@"
+""")
     (src / "BUILD").write_text('''
-load(":rules.bzl", "flags", "generate", "read", "consume", "copy")
+load(":rules.bzl", "flags", "generate", "read", "consume", "copy", "bundle", "relay", "collect")
 flags(name="flags")
 generate(name="gen", opts=":flags", report="detail")
 alias(name="redirect",actual=":gen")
@@ -70,6 +101,13 @@ genrule(name="combine",srcs=[":debug"],outs=["combined"],cmd="cat $(SRCS) > $@")
 genrule(name="base",srcs=[":gen"],outs=["base.txt"],cmd="cat $< > $@")
 genrule(name="both",srcs=[":base",":combine"],outs=["both.txt"],cmd="cat $(SRCS) > $@")
 read(name="read", src=":gen", out="info")
+sh_binary(name="join", srcs=["join.sh"])
+genrule(name="single", srcs=["seed"], outs=["generated"], cmd="cp $< $@")
+genrule(name="pair", outs=["selected","unselected"],
+        cmd="printf three > $(location :selected); touch $(location :unselected)")
+bundle(name="bundle", srcs=["word", ":single", ":selected"], gen=":gen", tool=":join")
+relay(name="relay", src=":bundle")
+collect(name="collect", src=":relay")
 ''')
 
     def invoke(*args, ok=True):
@@ -106,6 +144,16 @@ read(name="read", src=":gen", out="info")
     assert files("//:combine") == {"combined":detail + "meta"}
     assert files("//:both", "--sandbox") == {"both.txt":"main" + detail + "meta"}
     assert files("//:read") == {"info": "extra/meta"}
+    assert files("//:collect", "--sandbox") == {"collected": detail + "onetwothree"}
+    (src / "word").write_text("new")
+    assert files("//:collect", "--sandbox") == {"collected": detail + "newtwothree"}
+    (src / "seed").write_text("seed")
+    assert files("//:collect", "--sandbox") == {"collected": detail + "newseedthree"}
+    assert invoke("aquery", "deps(//:collect, 1)", "--output=label").splitlines() == [
+        "//:collect", "//:gen", "//:join", "//:pair", "//:relay", "//:single"]
+    assert invoke("aquery", "deps(//:collect, 1)", "--output=label", "--output_groups=extra").splitlines() == [
+        "//:collect", "//:gen", "//:relay"]
+    assert "Unused" in invoke("build", "//:collect", "--output_groups=extra", ok=False)
     assert "Unused" in invoke("build", "//:gen", "--output_groups=broken", ok=False)
     assert "unknown output group" in invoke("build", "//:gen", "--output_groups=bogus", ok=False)
     graph, = json.loads(invoke("aquery", "//:gen", "--output_groups=report"))

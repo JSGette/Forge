@@ -77,9 +77,18 @@ def _inspect(ctx):
         fail("inconsistent output label")
     ctx.actions.write(ctx.outputs.out, ctx.file.src.short_path)
 inspect_files = rule(implementation=_inspect, attrs={"src":attr.label(), "out":attr.output()})
+
+def _pass_info(ctx):
+    return [ctx.attr.src[Info]]
+pass_info = rule(implementation=_pass_info, attrs={"src":attr.label()})
+
+def _render(ctx):
+    template = ctx.attr.src[Info].list.to_list()[0]
+    ctx.actions.expand_template(template=template, output=ctx.outputs.out, substitutions={"second":"rendered"})
+render = rule(implementation=_render, attrs={"src":attr.label(), "out":attr.output()})
 ''')
     (pkg / "BUILD").write_text('''
-load(":rules.bzl","pair","manifest","scripts","bad","overwrite","hidden","inspect_files")
+load(":rules.bzl","pair","manifest","scripts","bad","overwrite","hidden","inspect_files","pass_info","render")
 hidden(name="hidden",out="named")
 alias(name="named_alias",actual=":named")
 filegroup(name="picked",srcs=[":named"])
@@ -87,6 +96,8 @@ filegroup(name="defaults",srcs=[":hidden"])
 inspect_files(name="inspect",src=":named",out="path")
 genrule(name="copy_named",srcs=[":named_alias"],outs=["copied"],cmd="cat $< > $@")
 pair(name="pair", src="demo.in", header="a/file", parts=["b/file","build.log"])
+pass_info(name="info",src=":pair")
+render(name="render",src=":info",out="rendered")
 alias(name="redirect",actual=":pair")
 genrule(name="joined",srcs=[":pair"],outs=["combined"],cmd="cat $(locations :pair) > $@")
 filegroup(name="pick",srcs=[":build.log"])
@@ -116,6 +127,7 @@ overwrite(name="overwrite",src=":pair")
     assert not (result / "pkg/a/generated.in").exists()
     assert Path(cli("build", "//pkg:a/file", "--sandbox")) == result
     assert (Path(cli("build", "//pkg:pick")) / "pkg/build.log").read_text() == "hidden"
+    assert (Path(cli("build", "//pkg:render", "--sandbox")) / "rendered").read_text() == "rendered\n"
     assert cli("query", "labels(srcs, //pkg:pick)") == "//pkg:build.log"
     assert cli("query", "labels(generator, //pkg:build.log)") == "//pkg:pair"
     joined = Path(cli("build", "//pkg:joined", "-c", "opt"))

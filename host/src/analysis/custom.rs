@@ -1,6 +1,10 @@
 //! One scheduler task per rule, with an ordered graph of Starlark actions inside.
 use super::*;
 
+fn dependency_paths(value: &J) -> impl Iterator<Item = &str> {
+    value.as_str().into_iter().chain(list(value).iter().map(s))
+}
+
 impl Mapping<'_> {
     // ctx.files is flattened. Keep each label's own file set for DefaultInfo.
     pub(super) fn target_inputs(&self, n: &Rule) -> Result<J> {
@@ -46,7 +50,7 @@ impl Mapping<'_> {
             .as_object()
             .context("missing action dependencies")?
             .values()
-            .flat_map(|v| v.as_str().into_iter().chain(list(v).iter().map(s)))
+            .flat_map(dependency_paths)
             .collect();
         let mut producers = HashMap::new();
         let mut prefix = format!("{BIN}{}", pkg(&n.key));
@@ -234,6 +238,83 @@ fn select_root(action: &mut J, root: &str, cfg: &Config) -> Result<()> {
     retain_commands(action, outputs)
 }
 
+// A provider can pass File objects through rules that have no outputs.
+// Resolve only inputs of live commands, and only inside this rule's closure.
+fn stage_forwarded_inputs(actions: &mut serde_json::Map<String, J>, key: &str) -> Result<()> {
+    let action = &actions[key];
+    let steps = list(&action["commands"]);
+    let mut missing: HashSet<_> = steps
+        .iter()
+        .flat_map(|step| list(&step["inputs"]).iter().map(s))
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let direct = action["deps"]
+        .as_object()
+        .context("missing action dependencies")?;
+    for path in list(&action["sources"])
+        .iter()
+        .chain(steps.iter().flat_map(|step| list(&step["outputs"])))
+    {
+        missing.remove(s(path));
+    }
+    for path in direct.values().flat_map(dependency_paths) {
+        missing.remove(path);
+    }
+    if missing.is_empty() || direct.is_empty() {
+        return Ok(());
+    }
+
+    let mut sources = Vec::new();
+    let mut deps = IndexMap::new();
+    let mut stack: Vec<_> = direct.keys().collect();
+    let mut seen: HashSet<_> = stack.iter().copied().collect();
+    while let Some(id) = stack.pop() {
+        let ancestor = &actions[id];
+        for source in list(&ancestor["sources"]) {
+            if missing.remove(s(source)) {
+                sources.push(source.clone());
+            }
+        }
+        if missing.is_empty() {
+            break;
+        }
+        // The reverse traversal leaves ancestor edges unpruned here. Preserve
+        // their single-file or directory layout when adding a consumer edge.
+        for (dep, paths) in ancestor["deps"]
+            .as_object()
+            .context("missing action dependencies")?
+        {
+            if !seen.insert(dep) {
+                continue;
+            }
+            stack.push(dep);
+            if let Some(path) = paths.as_str() {
+                if missing.contains(path) {
+                    deps.insert(dep.clone(), paths.clone());
+                }
+            } else {
+                let selected: Vec<_> = list(paths)
+                    .iter()
+                    .filter(|p| missing.contains(s(p)))
+                    .cloned()
+                    .collect();
+                if !selected.is_empty() {
+                    deps.insert(dep.clone(), J::Array(selected));
+                }
+            }
+        }
+    }
+    let action = &mut actions[key];
+    action["sources"]
+        .as_array_mut()
+        .context("missing action sources")?
+        .extend(sources);
+    action["deps"].as_object_mut().unwrap().extend(deps);
+    Ok(())
+}
+
 // A grouped dependency can serve several consumers, each requesting a
 // different subset. Keep their union in its cache directory, but link only
 // the consumer's selected files into each individual execroot.
@@ -246,14 +327,19 @@ fn select_dependencies(
         .filter(|(_, a)| a["output_groups"].is_object() && a["outputs"].is_array())
         .map(|(key, _)| key.clone())
         .collect();
-    if grouped.is_empty() {
-        return Ok(());
-    }
+    let custom = |a: &J| a["commands"].is_array() && a["adapter"].is_null();
+    let order: Vec<_> = actions
+        .iter()
+        .rev()
+        .filter(|(_, a)| !grouped.is_empty() || custom(a))
+        .map(|(key, _)| key.clone())
+        .collect();
     let mut needed: HashMap<String, IndexSet<String>> = HashMap::new();
     // Analysis inserts producers first and the JSON cache preserves order.
     // Prune each consumer before propagating its remaining inputs upstream.
-    for (key, action) in actions.iter_mut().rev() {
-        if let Some(mut selected) = needed.remove(key) {
+    for key in order {
+        let action = &mut actions[&key];
+        if let Some(mut selected) = needed.remove(&key) {
             // A provider can forward a File without reading it. Keep the
             // executable's requested runfiles at their original producers.
             selected.extend(
@@ -272,6 +358,13 @@ fn select_dependencies(
             }
             retain_commands(action, selected)?;
         }
+        if custom(action) {
+            stage_forwarded_inputs(actions, &key)?;
+        }
+        if grouped.is_empty() {
+            continue;
+        }
+        let action = &mut actions[&key];
         if !action["deps"]
             .as_object()
             .unwrap()
