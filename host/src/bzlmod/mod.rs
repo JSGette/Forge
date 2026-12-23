@@ -168,7 +168,7 @@ pub(super) fn file_label(s: &str) -> Result<PathBuf> {
     let (pkg, file) = s
         .strip_prefix("//")
         .and_then(|s| s.split_once(':'))
-        .context("expected //pkg:file")?;
+        .with_context(|| format!("expected //pkg:file, got {s:?}"))?;
     let f = relative(file)?;
     if pkg.is_empty() {
         Ok(f)

@@ -80,13 +80,24 @@ def depset(direct = [], order = "default", transitive = []):
         values = list(reversed(values))
     def to_list():
         return list(values)
-    return struct(order = order, to_list = to_list)
+    return struct(_forge_depset = True, order = order, to_list = to_list)
 
 # rules_python uses a full regular expression match for importable names.
 def _is_singleton_depset(files):
     return len(files.to_list()) == 1
 
-py_internal = struct(regex_match = forge_regex_match, is_singleton_depset = _is_singleton_depset)
+def _label_runfiles_path(label):
+    if not label.repo_name:
+        return label.package
+    return "../" + label.repo_name + ("/" + label.package if label.package else "")
+
+py_internal = struct(
+    regex_match = forge_regex_match,
+    is_singleton_depset = _is_singleton_depset,
+    get_label_repo_runfiles_path = _label_runfiles_path,
+    is_tool_configuration = lambda ctx: ctx.configuration.is_tool_configuration(),
+    runfiles_enabled = lambda ctx: ctx.configuration.runfiles_enabled(),
+)
 
 def _template_variables(variables):
     return {"variables": variables}
@@ -220,3 +231,11 @@ def _java_internal():
     return struct(google_legacy_api_enabled = _google_legacy_api_enabled)
 
 java_common = struct(internal_DO_NOT_USE = _java_internal)
+
+def OutputGroupInfo(**fields):
+    return struct(_forge_provider = OutputGroupInfo, _forge_groups = fields, **fields)
+
+AnalysisFailureInfo = provider(fields = ["causes"])
+AnalysisTestResultInfo = provider(fields = ["success", "message"])
+
+testing = struct(ExecutionInfo = provider(fields = ["requirements", "exec_group"]))

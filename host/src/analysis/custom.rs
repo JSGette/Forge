@@ -336,7 +336,56 @@ pub fn select_groups(graph: &mut J, cfg: &Config) -> Result<()> {
     } else {
         HashSet::new()
     };
-    select_dependencies(actions, &runtime)
+    select_dependencies(actions, &runtime)?;
+    // Preserve the real location of source executables (in particular,
+    // runtimes which find their standard library relative to argv[0]).
+    let mut links = HashMap::new();
+    for action in actions.values() {
+        for step in list(&action["commands"]) {
+            let Some(source) = step["link"].as_str() else {
+                continue;
+            };
+            if list(&action["sources"]).iter().any(|item| item == source) {
+                links.insert(s(&step["outputs"][0]).to_owned(), source.to_owned());
+            } else {
+                ensure!(
+                    action["deps"]
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .flat_map(|(_, v)| dependency_paths(v))
+                        .any(|p| p == source)
+                        || list(&action["commands"])
+                            .iter()
+                            .flat_map(|command| list(&command["outputs"]))
+                            .any(|p| p == source),
+                    "undeclared symlink input {source}"
+                );
+            }
+        }
+    }
+    if !links.is_empty() {
+        for action in actions.values_mut() {
+            let mut sources: IndexSet<String> = IndexSet::from_iter(strings(&action["sources"]));
+            let mut selected = json!({});
+            for path in action["deps"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .flat_map(|(_, v)| dependency_paths(v))
+            {
+                if let Some(src) = links.get(path) {
+                    selected[path] = json!(src);
+                    sources.insert(src.clone());
+                }
+            }
+            if !selected.as_object().unwrap().is_empty() {
+                action["source_links"] = selected;
+                action["sources"] = json!(sources);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn select_root(action: &mut J, root: &str, cfg: &Config) -> Result<()> {

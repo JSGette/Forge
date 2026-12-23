@@ -38,6 +38,11 @@ def visibility(value):
 def select(options, no_match_error = ""):
     fail("select requires a BUILD configuration")
 
+def transition(implementation, inputs, outputs):
+    def apply(*args, **kwargs):
+        fail("transitions require a BUILD configuration")
+    return apply
+
 def rule(implementation, **kwargs):
     def instantiate(**attrs):
         fail("BUILD rules cannot be instantiated during module resolution")
@@ -157,7 +162,7 @@ def attr_type(default, is_label = False, label_keys = False):
         return struct(default = value, is_label = is_label, label_keys = label_keys, mandatory = kwargs.get("mandatory", False))
     return make
 
-attr = struct(string = attr_type(""), label = attr_type(None, is_label = True), label_list = attr_type([], is_label = True), int = attr_type(0), bool = attr_type(False), string_list = attr_type([]), string_dict = attr_type({}), string_list_dict = attr_type({}), string_keyed_label_dict = attr_type({}, is_label = True), label_keyed_string_dict = attr_type({}, label_keys = True))
+attr = struct(output = attr_type(None), output_list = attr_type([]), int_list = attr_type([]), string = attr_type(""), label = attr_type(None, is_label = True), label_list = attr_type([], is_label = True), int = attr_type(0), bool = attr_type(False), string_list = attr_type([]), string_dict = attr_type({}), string_list_dict = attr_type({}), string_keyed_label_dict = attr_type({}, is_label = True), label_keyed_string_dict = attr_type({}, label_keys = True))
 
 def _tag_label(value, owner):
     return forge_tag_label("@@" + owner + value if owner and value.startswith("//") else value)
@@ -223,6 +228,7 @@ def forge_call_extension(ext, usage):
 def parse_netrc(contents, filename = None):
     return json.decode(forge_repo("parse_netrc", dict(contents = contents)))
 
+CANONICAL_ID_DOC = "Optional canonical ID for the downloaded artifact."
 DEFAULT_CANONICAL_ID_ENV = "BAZEL_HTTP_RULES_URLS_AS_DEFAULT_CANONICAL_ID"
 
 def get_default_canonical_id(ctx, urls):

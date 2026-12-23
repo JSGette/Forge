@@ -66,8 +66,14 @@ impl Action {
             let dir = PathBuf::from(env::var(format!("DEP_{k}"))?);
             if v.is_array() {
                 for p in strings(v) {
-                    link(Path::new(&p), &dir.join(output_relative(&p)?))?;
+                    if let Some(src) = a["source_links"][&p].as_str() {
+                        link(Path::new(&p), &env::current_dir()?.join(src))?;
+                    } else {
+                        link(Path::new(&p), &dir.join(output_relative(&p)?))?;
+                    }
                 }
+            } else if let Some(src) = a["source_links"][s(v)].as_str() {
+                link(Path::new(s(v)), &env::current_dir()?.join(src))?;
             } else {
                 link(Path::new(s(v)), &dir.join(basename(s(v))))?;
             }
@@ -138,7 +144,29 @@ pub fn execute() -> Result<()> {
         }
     }
     let destination = PathBuf::from(env::var("OUT")?);
+    // The cache stores portable file contents. Snapshot declared links
+    // before renaming their targets, and recreate source links for consumers.
+    let mut links = std::collections::BTreeSet::new();
+    for step in list(&a["commands"]) {
+        if let Some(source) = step["link"].as_str() {
+            let output = one(&step["outputs"])?;
+            if output_paths(a).iter().any(|v| v == output) {
+                let target = env::current_dir()?.join(source);
+                ensure!(
+                    fs::read_link(output)? == target && target.is_file(),
+                    "changed symlink {output}"
+                );
+                let dest = destination.join(published_path(a, output)?);
+                ensure_parent(&dest)?;
+                fs::copy(target, dest)?;
+                links.insert(output);
+            }
+        }
+    }
     for path in output_paths(a) {
+        if links.contains(path.as_str()) {
+            continue;
+        }
         if let Some(source) = a["copies"][&path].as_str() {
             let dest = destination.join(output_relative(&path)?);
             ensure_parent(&dest)?;
@@ -270,7 +298,24 @@ pub fn run_steps(a: &J) -> Result<()> {
         for output in strings(&step["outputs"]) {
             ensure_parent(Path::new(&output))?;
         }
-        if step["text"].is_string() || step["template"].is_string() {
+        if let Some(source) = step["link"].as_str() {
+            let target = env::current_dir()?.join(source);
+            ensure!(
+                !Path::new(source).is_absolute()
+                    && Path::new(source)
+                        .components()
+                        .all(|c| matches!(c, std::path::Component::Normal(_)))
+                    && target.is_file(),
+                "invalid symlink input {source}"
+            );
+            if step["executable"] == true {
+                ensure!(
+                    target.metadata()?.permissions().mode() & 0o111 != 0,
+                    "symlink input is not executable: {source}"
+                );
+            }
+            link(Path::new(one(&step["outputs"])?), &target)?;
+        } else if step["text"].is_string() || step["template"].is_string() {
             let output = one(&step["outputs"])?;
             if let Some(template) = step["template"].as_str() {
                 let mut text = fs::read_to_string(template)?;

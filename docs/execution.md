@@ -31,9 +31,13 @@ For compatibility, the parser skips [known obsolete flags](../host/src/obsolete_
 
 The [action examples](../tests/starlark-actions.py) cover `attr.output`, `attr.output_list`, `ctx.outputs` and `ctx.actions.declare_file` with an optional sibling. Predeclared files have individual BUILD labels. A rule can return a subset through `DefaultInfo(files=depset(...))`. That subset determines what a consumer sees through the rule label. An explicit file label still selects the named output even when the default set is empty. Private intermediate files stay in the action workspace. A provider-only rule can have an empty result directory.
 
-Forge checks that each declared file has one producer. It orders `write`, `expand_template`, `run` and `run_shell` by declared inputs and rejects cycles. All commands of a rule share one scheduler task and cache key. Single-file results use the basename layout. Local results with multiple files preserve package-relative paths under the workspace package directory. They bypass the remote action cache. For `run` on a multi-file rule, set `DefaultInfo(executable=...)`.
+Forge checks that each declared file has one producer. It orders `write`, `expand_template`, `symlink`, `run` and `run_shell` by declared inputs and rejects cycles. All commands of a rule share one scheduler task and cache key. Single-file results use the basename layout. Local results with multiple files preserve package-relative paths under the workspace package directory. They bypass the remote action cache. For `run` on a multi-file rule, set `DefaultInfo(executable=...)`.
 
-Use `ctx.actions.args()` with `add`, `add_all` and `add_joined` for argument lists. `ctx.expand_location` resolves declared dependency labels and supports `short_paths=True`. The available files come from the rule's label attributes. Forge uses eager, deduplicated lists for `depset` and exposes `to_list()`. Use `ctx.attr.src[DefaultInfo].files` or `ctx.files.src` for the dependency's files.
+Use `ctx.actions.args()` with `add`, `add_all` and `add_joined` for argument lists. Calling `use_param_file("@%s", use_always=True)` creates a private response file for the command. Use `set_param_file_format("multiline")` for one literal argument per line. The default format uses shell quoting. Without `use_always`, Forge uses an inline argument list below 16 KiB.
+
+`ctx.actions.symlink` accepts a declared `target_file` and verifies execute permissions when `is_executable=True`. The output cache stores a copy of the target contents. For links to source files Forge reconstructs the link in consuming action workspaces. Arbitrary `target_path` strings are unsupported.
+
+`ctx.expand_make_variables` expands `$(NAME)` from `ctx.var` and the supplied substitutions. `ctx.expand_location` resolves declared dependency labels and supports `short_paths=True`. The available files come from the rule's label attributes. Forge uses eager, deduplicated lists for `depset` and exposes `to_list()`. Use `ctx.attr.src[DefaultInfo].files` or `ctx.files.src` for the dependency's files.
 
 For example, put the following in `generate.bzl`.
 

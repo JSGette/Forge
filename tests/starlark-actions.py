@@ -15,6 +15,8 @@ Info = provider(fields = ["list"])
 def _pair(ctx):
     if ctx.var["TARGET_CPU"] not in ["k8", "aarch64", "darwin_x86_64", "darwin_arm64"]:
         fail("bad target CPU")
+    if ctx.expand_make_variables("cmd", "$$(LITERAL) $(COMPILATION_MODE) $(CUSTOM)", {"CUSTOM":"ok"}) != "$(LITERAL) " + ctx.var["COMPILATION_MODE"] + " ok":
+        fail("bad make variable expansion")
     f = ctx.outputs.header
     g, log = ctx.outputs.parts
     tmp = ctx.actions.declare_file("generated.in", sibling=f)
@@ -182,3 +184,51 @@ check = rule(implementation=_check, attrs={"src":attr.label(), "out":attr.output
                "--cache", src / "cache", "--offline", "--adapters=none"], text=True).strip())
     assert (out / "result").read_text() == "ok"
 print("External file path tests passed")
+
+# Linked source tools resolve back to the original source in a consumer.
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    script = src / "program.sh"
+    script.write_text("#!/bin/sh\necho linked\n")
+    script.chmod(0o755)
+    (src / "links.bzl").write_text("""
+def _link(ctx):
+    f = ctx.actions.declare_file(ctx.label.name + ".sh")
+    if type(ctx.file.src) != "File" or type(depset()) != "depset" or type(ctx.runfiles()) != "runfiles":
+        fail("bad build types")
+    ctx.actions.symlink(output=f, target_file=ctx.file.src, is_executable=True)
+    return [DefaultInfo(executable=f)]
+make_link = rule(implementation=_link, executable=True, attrs={"src":attr.label(allow_single_file=True)})
+""")
+    (src / "BUILD").write_text('''load(":links.bzl","make_link")
+make_link(name="alias",src="program.sh")
+genrule(name="out",srcs=[":alias","program.sh"],outs=["value"],cmd="test $(location :alias) -ef $(location program.sh) && $(location :alias) > $@")
+''')
+    opts = ["--src", src, "--cache", src / "cache", "--offline", "--adapters=none"]
+    out = Path(subprocess.check_output([forge, "build", "//:alias", *opts], text=True).strip())
+    assert (out / "alias.sh").read_bytes() == script.read_bytes()
+    out = Path(subprocess.check_output([forge, "build", "//:out", *opts], text=True).strip())
+    assert (out / "value").read_text() == "linked\n"
+    script.chmod(0o644)
+    result = subprocess.run([forge, "build", "//:alias", *opts], capture_output=True, text=True)
+    assert result.returncode and "not executable" in result.stderr, result.stderr
+print("Symlink action tests passed")
+
+# A response file is an internal prerequisite of the consuming step.
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    (src / "params.bzl").write_text("""
+def _params(ctx):
+    f = ctx.actions.declare_file("sub/result")
+    args = ctx.actions.args().use_param_file("@%s", use_always=True)
+    args.set_param_file_format("multiline").add("--name", "a b").add_all(["", "end"])
+    ctx.actions.run_shell(arguments=[args, f], outputs=[f], command='cat "${1#@}" > "$2"')
+    return [DefaultInfo(files=depset([f]))]
+params = rule(implementation=_params)
+""")
+    (src / "BUILD").write_text('load(":params.bzl","params")\nparams(name="p")\n')
+    opts = ["--src", src, "--cache", src / "cache", "--offline", "--adapters=none"]
+    out = Path(subprocess.check_output([forge, "build", "//:p", *opts], text=True).strip())
+    assert (out / "result").read_bytes() == b"--name\na b\n\nend\n"
+    assert not list(out.rglob("*.params-*"))
+print("Parameter file tests passed")

@@ -28,13 +28,7 @@ def _runfiles(files = [], transitive_files = None):
         return _runfiles(transitive_files = depset(transitive = [contents, other.files]))
     def merge_all(others):
         return _runfiles(transitive_files = depset(transitive = [contents] + [item.files for item in others]))
-    return struct(files = contents, merge = merge, merge_all = merge_all)
-
-def OutputGroupInfo(**fields):
-    return struct(_forge_provider = OutputGroupInfo, _forge_groups = fields, **fields)
-
-AnalysisFailureInfo = provider(fields = ["causes"])
-AnalysisTestResultInfo = provider(fields = ["success", "message"])
+    return struct(_forge_runfiles = True, files = contents, merge = merge, merge_all = merge_all, symlinks = depset(), root_symlinks = depset(), empty_filenames = depset())
 
 def analysis_test_transition(settings):
     def apply(attr):
@@ -256,6 +250,7 @@ def file(p, owner):
     short = _short_path(p)
     base = p.split("/")[-1]
     return struct(
+        _forge_file = True,
         path = p,
         short_path = short,
         dirname = p.rpartition("/")[0],
@@ -271,6 +266,15 @@ def path(x):
 
 def make_args():
     items = []
+    options = dict(format = "shell")
+    def use_param_file(param_file_arg, use_always = False):
+        options.update(pattern = param_file_arg, always = use_always)
+        return result_args
+    def set_param_file_format(format):
+        if format not in ["multiline", "shell"]:
+            fail("unsupported parameter file format " + format)
+        options["format"] = format
+        return result_args
     def add(arg_name_or_value, value = None, format = None):
         if value == None:
             value = arg_name_or_value
@@ -315,7 +319,7 @@ def make_args():
         text = join_with.join(words)
         items.append(format_joined % text if format_joined != None else text)
         return result_args
-    result_args = struct(items = items, add = add, add_all = add_all, add_joined = add_joined)
+    result_args = struct(options = options, use_param_file = use_param_file, set_param_file_format = set_param_file_format, items = items, add = add, add_all = add_all, add_joined = add_joined)
     return result_args
 
 def _edge_info(edge, providers, owners):
@@ -325,7 +329,7 @@ def _edge_info(edge, providers, owners):
     if DefaultInfo not in info:
         target_files = [file(p, owners.get(p, "")) for p in edge["files"]]
         runtime = target_files + [file(p, owners.get(p, "")) for p in edge.get("runfiles", [])]
-        info[DefaultInfo] = DefaultInfo(files = depset(target_files), executable = target_files[0] if edge.get("source") and len(target_files) == 1 else None, default_runfiles = _runfiles(runtime))
+        info[DefaultInfo] = DefaultInfo(files = depset(target_files), executable = target_files[0] if edge.get("source") and len(target_files) == 1 else None, default_runfiles = _runfiles(runtime), data_runfiles = _runfiles(runtime))
     return info
 
 def _edge_target(label, info):
@@ -433,6 +437,20 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
         else:
             empty = {"string": "", "bool": False, "int": 0, "string_list": [], "int_list": [], "string_dict": {}, "string_list_dict": {}}
             attrs[k] = values.get(k, empty.get(kind))
+    def expand_make_variables(attribute_name, command, additional_substitutions):
+        env = dict(variables)
+        env.update(additional_substitutions)
+        text = ""
+        for part in command.split("$$"):
+            pieces = part.split("$(")
+            expanded = pieces[0]
+            for piece in pieces[1:]:
+                name, close, rest = piece.partition(")")
+                if not close or name not in env:
+                    fail("unknown make variable in " + attribute_name + ": $(" + name + ")")
+                expanded += env[name] + rest
+            text += "$" + expanded
+        return text[1:]
     def expand_location(input, targets = [], short_paths = False):
         # Label resolution has already happened on the dependency edges.
         locations = {edge.get("spec", edge["key"]): edge["files"] for entries in edges.values() for edge in entries}
@@ -481,28 +499,63 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
         if toolchain != None and str(toolchain) not in group["types"]:
             fail("toolchain " + str(toolchain) + " is not declared in execution group " + name)
         return dict(exec_group = name, execution_platform = group["execution_platform"])
+    def collect_runfiles(files = [], transitive_files = None, collect_default = False, collect_data = False, symlinks = {}, root_symlinks = {}):
+        if symlinks or root_symlinks:
+            fail("runfiles symlinks are unsupported")
+        transitive = [transitive_files] if transitive_files != None else []
+        if collect_default or collect_data:
+            for name in ["srcs", "deps", "data"]:
+                for dep in attrs.get(name) or []:
+                    info = dep[DefaultInfo]
+                    if name == "data" or collect_data:
+                        transitive.append(info.data_runfiles.files)
+                    if name != "data" and collect_default:
+                        transitive.append(info.default_runfiles.files)
+        return _runfiles(files, depset(transitive = transitive))
     predeclared = list(declared.values())
     commands = []
-    def flatten(arguments):
+    def flatten(arguments, outputs):
         argv = []
-        for arg in arguments:
-            if hasattr(arg, "items"):
-                argv.extend(arg.items)
-            else:
+        params = []
+        for i, arg in enumerate(arguments):
+            if not hasattr(arg, "items"):
                 argv.append(path(arg))
-        return argv
+                continue
+            opts = getattr(arg, "options", {})
+            if "pattern" not in opts or (not opts["always"] and len(" ".join(arg.items)) < 16384):
+                argv.extend(arg.items)
+                continue
+            param = declare_file(outputs[0].basename + ".params-" + str(i), sibling = outputs[0])
+            words = arg.items
+            if opts["format"] == "shell":
+                words = ["'" + w.replace("'", "'\\''") + "'" for w in words]
+            commands.append(dict(mnemonic = "Write", text = "".join([w + "\n" for w in words]), executable = False, outputs = [param.path]))
+            params.append(param.path)
+            argv.append(opts["pattern"] % param.path)
+        return argv, params
+    def tool_path(tool):
+        return path(getattr(tool, "executable", tool))
     def run(executable, arguments = [], outputs = [], mnemonic = "Run", env = {}, inputs = [], tools = [], **kwargs):
-        commands.append(dict(mnemonic = mnemonic, argv = [path(executable)] + flatten(arguments), env = env, inputs = [path(executable)] + [path(x) for x in list(_as_list(inputs)) + list(_as_list(tools))], outputs = [path(p) for p in outputs], **execution(kwargs)))
+        argv, params = flatten(arguments, outputs)
+        exe = tool_path(executable)
+        commands.append(dict(mnemonic = mnemonic, argv = [exe] + argv, env = env, inputs = [exe] + params + [tool_path(x) for x in list(_as_list(inputs)) + list(_as_list(tools))], outputs = [path(p) for p in outputs], **execution(kwargs)))
     def run_shell(command, outputs, env = {}, mnemonic = "RunShell", arguments = [], inputs = [], tools = [], **kwargs):
-        commands.append(dict(mnemonic = mnemonic, shell = command, arguments = flatten(arguments), env = env, inputs = [path(x) for x in list(_as_list(inputs)) + list(_as_list(tools))], outputs = [path(p) for p in outputs], **execution(kwargs)))
+        argv, params = flatten(arguments, outputs)
+        commands.append(dict(mnemonic = mnemonic, shell = command, arguments = argv, env = env, inputs = params + [tool_path(x) for x in list(_as_list(inputs)) + list(_as_list(tools))], outputs = [path(p) for p in outputs], **execution(kwargs)))
     def write(output, content, is_executable = False):
         text = "\n".join(content.items) + "\n" if hasattr(content, "items") else content
         commands.append(dict(mnemonic = "Write", text = text, executable = is_executable, outputs = [path(output)]))
     def expand_template(template, output, substitutions = {}, is_executable = False):
         commands.append(dict(mnemonic = "TemplateExpand", template = template.path, inputs = [template.path], substitutions = substitutions, executable = is_executable, outputs = [output.path]))
-    actions = struct(run = run, run_shell = run_shell, write = write, args = make_args, declare_file = declare_file, expand_template = expand_template)
+    def symlink(output, target_file = None, target_path = None, is_executable = False, progress_message = None, **kwargs):
+        if target_file == None or target_path != None or kwargs:
+            fail("symlink requires a declared target_file")
+        commands.append(dict(mnemonic = "Symlink", link = target_file.path, executable = is_executable, inputs = [target_file.path], outputs = [output.path]))
+    actions = struct(run = run, run_shell = run_shell, write = write, args = make_args, declare_file = declare_file, expand_template = expand_template, symlink = symlink)
     result = impl(struct(
         label = target,
+        workspace_name = "_main",
+        expand_make_variables = expand_make_variables,
         configuration = struct(coverage_enabled = False, is_tool_configuration = _is_tool_configuration, runfiles_enabled = lambda: True),
         features = values.get("features", []),
         disabled_features = [],
@@ -514,7 +567,7 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
         toolchains = toolchain_providers(bindings),
         exec_groups = {name: struct(toolchains = toolchain_providers(group)) for name, group in groups.items()},
         actions = actions,
-        runfiles = _runfiles,
+        runfiles = collect_runfiles,
         expand_location = expand_location,
         files = struct(**files),
         file = struct(**single),
@@ -545,7 +598,7 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
     runtime = getattr(default, "runfiles", None) or getattr(default, "default_runfiles", None)
     if values.get("_forge_test") and executable == None:
         fail("test rule requires DefaultInfo(executable=...) for " + label)
-    provided[DefaultInfo] = DefaultInfo(files = depset(defaults), executable = executable, default_runfiles = runtime or _runfiles())
+    provided[DefaultInfo] = DefaultInfo(files = depset(defaults), executable = executable, default_runfiles = runtime or _runfiles(), data_runfiles = getattr(default, "data_runfiles", None) or getattr(default, "runfiles", None) or _runfiles())
     providers[label] = provided
     return dict(
         commands = commands,

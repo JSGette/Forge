@@ -256,6 +256,23 @@ pub(crate) fn is_package_dir(
 
 #[starlark_module]
 pub(crate) fn shared_bindings(builder: &mut GlobalsBuilder) {
+    fn r#type<'v>(
+        #[starlark(require = pos)] value: Value<'v>,
+        heap: starlark::values::Heap<'v>,
+    ) -> anyhow::Result<String> {
+        if value.get_type() == "struct" {
+            for (marker, kind) in [
+                ("_forge_depset", "depset"),
+                ("_forge_file", "File"),
+                ("_forge_runfiles", "runfiles"),
+            ] {
+                if value.has_attr(marker, heap) {
+                    return Ok(kind.to_owned());
+                }
+            }
+        }
+        Ok(value.get_type().to_owned())
+    }
     fn forge_regex_match(value: &str, pattern: &str) -> anyhow::Result<bool> {
         // Java's (?U) enables Unicode classes, the default in Rust regex.
         let pattern = pattern.strip_prefix("(?U)").unwrap_or(pattern);
