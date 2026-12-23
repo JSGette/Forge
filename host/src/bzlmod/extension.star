@@ -58,9 +58,9 @@ def repository_rule(implementation, attrs = {}, **kwargs):
         files = {}
         ops = _file_ops(files)
         create, read, execute, path, watch = ops.create, ops.read, ops.execute, ops.path, ops.watch
-        def extract_zip(archive, rename_files = {}, output = ""):
+        def extract_archive(archive, rename_files = {}, output = ""):
             name = ops.local(archive)
-            files.update(json.decode(forge_repo("extract_zip", dict(path = name, archive = files.get(name), rename_files = rename_files, output = ops.local(output)))))
+            files.update(json.decode(forge_repo("extract_archive", dict(path = name, archive = files.get(name), rename_files = rename_files, output = ops.local(output)))))
         def delete(path):
             name = ops.local(path)
             removed = files.pop(name, None) != None
@@ -110,7 +110,7 @@ def repository_rule(implementation, attrs = {}, **kwargs):
                 files[ops.local(link_name)] = files[source]
             else:
                 create(link_name, read(target), executable = False)
-        ctx = struct(watch = watch, extract = extract_zip, delete = delete, patch = apply_patch, symlink = symlink, repo_metadata = metadata, which = which, getenv = getenv, os = os, report_progress = report_progress, path = path, attr = struct(**values), name = values["name"], original_name = name, file = create, read = read, template = template, download = download, download_and_extract = extract, execute = execute)
+        ctx = struct(watch = watch, extract = extract_archive, delete = delete, patch = apply_patch, symlink = symlink, repo_metadata = metadata, which = which, getenv = getenv, os = os, report_progress = report_progress, path = path, attr = struct(**values), name = values["name"], original_name = name, file = create, read = read, template = template, download = download, download_and_extract = extract, execute = execute)
         implementation(ctx)
         forge_emit_repository("generated", dict(name = name, files = files))
     def declare(name, **options):

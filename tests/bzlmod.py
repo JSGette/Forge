@@ -112,3 +112,24 @@ genrule(name="out",srcs=["@alias//:all_text","@middle//:pass",":chosen"],outs=["
     write(registry / "modules/middle/1/MODULE.bazel", "corrupt")
     assert "checksum mismatch" in run(*build, "--lockfile_mode=error", ok=False)
     print("Bzlmod and toolchain tests passed")
+
+# Legacy C++ loads must use the rules_cc dependency visible to the caller.
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work) / "src"
+    cc = Path(work) / "cc"
+    write(src / "MODULE.bazel", '''module(name="example")
+bazel_dep(name="rules_cc", version="1")
+local_path_override(module_name="rules_cc", path="../cc")
+''')
+    write(cc / "MODULE.bazel", 'module(name="rules_cc", version="1")')
+    write(cc / "cc/action_names.bzl", 'ACTION_NAMES = struct(cpp_link_executable="link-from-module")')
+    write(cc / "cc/cc_toolchain_config_lib.bzl", 'def feature(name):\n    return struct(name=name)')
+    write(src / "BUILD", '''
+load("@bazel_tools//tools/build_defs/cc:action_names.bzl","ACTION_NAMES")
+load("@bazel_tools//tools/cpp:cc_toolchain_config_lib.bzl","feature")
+genrule(name="out",outs=["data"],cmd="echo " + feature(ACTION_NAMES.cpp_link_executable).name + " > $@")
+''')
+    result = subprocess.check_output([forge, "build", "//:out", "--offline", "--adapters=none",
+        "--src", src, "--cache", Path(work) / "cache"], text=True)
+    assert (Path(result.strip()) / "data").read_text() == "link-from-module\n"
+print("C++ module forwarding passed")

@@ -95,6 +95,9 @@ def _make(ctx):
         fail("bad path deletion")
     if not ctx.path("value").exists or ctx.read(ctx.path("value")) != "value=" + value:
         fail("bad staged file")
+    opaque = ctx.path("/etc/passwd")
+    if str(opaque) != "/etc/passwd" or opaque.exists:
+        fail("undeclared host path exposed")
     release = ctx.path("/etc/os-release")
     if release.exists:
         ctx.watch(release)
@@ -235,3 +238,51 @@ repo = repository_rule(implementation=_make)
         assert (Path(p.stdout.strip()) / "result").read_text() == value + "!"
         assert not (mirror / "written").exists()
 print("Read-only repository mirror tests passed")
+
+# A small Debian archive with a single raw Zstandard block. This does not
+# require Debian tools or a system compressor to run the test.
+with tempfile.TemporaryDirectory() as work:
+    import io
+    src = Path(work)
+    def member(name, data):
+        header = f"{name:<16}{0:<12}{0:<6}{0:<6}{100644:<8}{len(data):<10}`\n"
+        return header.encode() + data + b"\n" * (len(data) % 2)
+
+    def package(target):
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as archive:
+            item = tarfile.TarInfo("./usr/src/header")
+            item.size = 4
+            archive.addfile(item, io.BytesIO(b"demo"))
+            item = tarfile.TarInfo("./lib/link")
+            item.type = tarfile.SYMTYPE
+            item.linkname = target
+            archive.addfile(item)
+        data = buf.getvalue()
+        frame = b"\x28\xb5\x2f\xfd\x60" + (len(data)-256).to_bytes(2, "little")
+        frame += (len(data)*8 + 1).to_bytes(3, "little") + data
+        archive = src / "payload.deb"
+        archive.write_bytes(b"!<arch>\n" + member("debian-binary", b"2.0\n") + member("data.tar.zst", frame))
+        (src / "repo.bzl").write_text(f'''
+def _make(ctx):
+    ctx.download_and_extract("{archive.as_uri()}", output="deb", type="deb", sha256="{pin(archive)}")
+    ctx.extract("deb/data.tar.zst")
+    ctx.delete("deb")
+    ctx.file("BUILD", 'exports_files(["lib/link"])')
+pkg = repository_rule(implementation=_make)
+''')
+
+    (src / "MODULE.bazel").write_text('''module(name="example")
+pkg = use_repo_rule("//:repo.bzl", "pkg")
+pkg(name="headers")
+''')
+    (src / "BUILD").write_text('genrule(name="out",srcs=["@headers//:lib/link"],outs=["value"],cmd="cat $(SRCS) > $@")')
+    cmd = [forge, "build", "//:out", "--src", src, "--cache", src / "cache", "--offline", "--adapters=none"]
+    for target in ["/usr/src/header", "../usr/src/header"]:
+        package(target)
+        path = Path(subprocess.check_output(cmd, text=True).strip())
+        assert (path / "value").read_bytes() == b"demo"
+    package("../../escape")
+    bad = subprocess.run(cmd, text=True, capture_output=True)
+    assert bad.returncode and "link escaped archive root" in bad.stderr, bad
+print("Debian repository extraction tests passed")

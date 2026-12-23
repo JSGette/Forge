@@ -111,9 +111,17 @@ fn path_methods(builder: &mut starlark::environment::MethodsBuilder) {
 }
 
 pub fn write(cfg: &Config, dir: &Path, files: &J) -> Result<()> {
+    let mut links = vec![];
     for (name, file) in files.as_object().context("repository files")? {
         let path = dir.join(relative(name)?);
         fs::create_dir_all(path.parent().unwrap())?;
+        if let Some(target) = file["link"].as_str() {
+            // Every parent is created while the tree contains no symlinks.
+            // Rebase from the repository root, even for absolute package links.
+            let up = PathBuf::from("../".repeat(relative(name)?.components().count() - 1));
+            links.push((path, up.join(relative(target)?)));
+            continue;
+        }
         let data = bytes(cfg, file)?;
         fs::write(&path, data)?;
         fs::set_permissions(
@@ -124,6 +132,9 @@ pub fn write(cfg: &Config, dir: &Path, files: &J) -> Result<()> {
                 0o644
             }),
         )?;
+    }
+    for (path, target) in links {
+        std::os::unix::fs::symlink(target, path)?;
     }
     Ok(())
 }
@@ -294,12 +305,26 @@ pub fn op(
             }
             // The repository sandbox exposes release metadata for local tool
             // discovery. Other absolute paths must not grant host file access.
+            if operation == "exists"
+                && Path::new(path).is_absolute()
+                && inputs.contains_key(Path::new(path))
+                && !path.starts_with("//")
+                && Path::new(path).is_file()
+            {
+                return Ok(json!(path));
+            }
             let (root, file) = if matches!(path, "/etc/os-release" | "/usr/lib/os-release") {
                 (None, PathBuf::from(path))
             } else if path.starts_with('/') && !path.starts_with("//") {
                 let root = external_root(cfg, Path::new(path))
-                    .or_else(|| Path::new(path).starts_with(&cfg.src).then_some(&cfg.src))
-                    .context("invalid repository input path")?;
+                    .or_else(|| Path::new(path).starts_with(&cfg.src).then_some(&cfg.src));
+                // Configuration probes can return system include directories.
+                // Keep the spelling for str(ctx.path(...)) without probing or
+                // granting read/watch access to undeclared host paths.
+                if operation == "exists" && root.is_none() {
+                    return Ok(J::Null);
+                }
+                let root = root.context("invalid repository input path")?;
                 relative(
                     Path::new(path)
                         .strip_prefix(root)?
@@ -426,11 +451,42 @@ pub fn op(
             }
             Err(last)
         }
+        "extract" if spec["type"] == "deb" => {
+            ensure!(
+                s(&spec["strip_prefix"]).is_empty(),
+                "deb strip_prefix is unsupported"
+            );
+            let (archive, _) = reg.download(spec, inputs)?;
+            let bytes = fs::read(archive)?;
+            let mut out = json!({});
+            let prefix = if path.is_empty() {
+                PathBuf::new()
+            } else {
+                relative(path)?
+            };
+            for (name, data) in fetch::deb_members(&bytes)? {
+                let target = prefix.join(name);
+                let key = target.to_str().context("archive file name")?;
+                ensure!(out.get(key).is_none(), "duplicate ar member {key}");
+                out[key] = json!({"base64":STANDARD.encode(data),"executable":false});
+            }
+            Ok(out)
+        }
         "extract" => {
             let root = reg.archive(spec, "", inputs)?;
             snapshot(&root, path, root.file_name().and_then(|v| v.to_str()))
         }
-        "extract_zip" => {
+        "extract_archive" if path.ends_with(".tar.zst") => {
+            ensure!(
+                spec["rename_files"]
+                    .as_object()
+                    .is_some_and(|v| v.is_empty()),
+                "rename_files is unsupported for tar.zst"
+            );
+            let archive = bytes(cfg, &spec["archive"])?;
+            extract_zstd(cfg, &archive, s(&spec["output"]))
+        }
+        "extract_archive" => {
             ensure!(
                 path.ends_with(".zip") || path.ends_with(".whl"),
                 "ctx.extract requires a ZIP archive"
@@ -623,4 +679,70 @@ pub fn op(
         }
         _ => bail!("unknown repository operation {operation}"),
     }
+}
+
+// Stage package payloads without installing them. Symlinks may point into
+// a second archive extracted into the same virtual root. Never follow one
+// while unpacking and never resolve an absolute package link on the host.
+fn link_target(name: &Path, link: &Path) -> Result<PathBuf> {
+    use std::path::Component;
+    let mut dst = name.parent().context("link parent")?.to_owned();
+    for part in link.components() {
+        match part {
+            Component::RootDir => dst.clear(),
+            Component::CurDir => {}
+            Component::Normal(v) => dst.push(v),
+            Component::ParentDir => ensure!(dst.pop(), "link escaped archive root"),
+            _ => bail!("invalid archive link"),
+        }
+    }
+    ensure!(!dst.as_os_str().is_empty(), "link to archive root");
+    Ok(dst)
+}
+
+fn extract_zstd(cfg: &Config, archive: &[u8], output: &str) -> Result<J> {
+    let prefix = if output.is_empty() {
+        PathBuf::new()
+    } else {
+        relative(output)?
+    };
+    let store = cfg.cache.join("bzlmod/repos");
+    fs::create_dir_all(&store)?;
+    let id = sha(format!("tar.zst:{}", sha(archive)));
+    let root = store.join(&id);
+    let temp = tempfile::tempdir_in(&store)?;
+    let stream = ruzstd::decoding::StreamingDecoder::new_with_max_window_size(archive, 128 << 20)
+        .map_err(|e| anyhow!("zstd: {e}"))?;
+    let mut tar = tar::Archive::new(stream);
+    let mut files = json!({});
+    for entry in tar.entries()? {
+        let mut entry = entry?;
+        let kind = entry.header().entry_type();
+        let name = entry.path()?.into_owned();
+        if kind.is_dir() {
+            continue;
+        }
+        let local = name.strip_prefix(".").unwrap_or(&name);
+        let local = relative(local.to_str().context("invalid tar name")?)?;
+        let path = prefix.join(&local);
+        let key = path.to_str().context("output path")?;
+        ensure!(files.get(key).is_none(), "duplicate archive output {key}");
+        if kind.is_symlink() {
+            let link = entry.link_name()?.context("missing link target")?;
+            files[key] = json!({"link":prefix.join(link_target(&local,&link)?)});
+        } else {
+            ensure!(kind.is_file(), "unsupported tar entry {key}");
+            let mode = entry.header().mode()?;
+            let dest = temp.path().join(&local);
+            fs::create_dir_all(dest.parent().unwrap())?;
+            std::io::copy(&mut entry, &mut fs::File::create_new(dest)?)?;
+            files[key] = json!({"archive":id,"entry":local,"executable":mode & 0o111 != 0});
+        }
+    }
+    if let Err(e) = fs::rename(temp.path(), &root)
+        && !root.is_dir()
+    {
+        return Err(e.into());
+    }
+    Ok(files)
 }

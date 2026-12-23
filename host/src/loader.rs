@@ -961,6 +961,34 @@ impl Loader {
         for l in ast.loads() {
             let spec = l.module_id;
             let k = self.load_label(p, &label(p, spec))?;
+            // These legacy built-in module paths moved to rules_cc. Use the
+            // requesting module's declared dependency when available.
+            let k = if !self.resolution.adapters.bazel && k.starts_with("@bazel_tools//") {
+                let owner = bzlmod::external_path(p).map_or("", |v| v.0);
+                let replacement = match k.as_str() {
+                    "@bazel_tools//tools/build_defs/cc:action_names.bzl" => {
+                        Some("@rules_cc//cc:action_names.bzl")
+                    }
+                    "@bazel_tools//tools/cpp:cc_toolchain_config_lib.bzl" => {
+                        Some("@rules_cc//cc:cc_toolchain_config_lib.bzl")
+                    }
+                    _ => None,
+                };
+                if let Some(target) = replacement
+                    && let Some(cc) = self
+                        .resolution
+                        .maps
+                        .get(owner)
+                        .and_then(|m| m.get("rules_cc"))
+                    && cc != owner
+                {
+                    self.load_label(p, target)?
+                } else {
+                    k
+                }
+            } else {
+                k
+            };
             if self.resolution.rust.is_some() && rules_rs::is_module(&self.resolution, &k) {
                 if !self.modules.contains_key(&k) {
                     let mut rules = HashMap::new();

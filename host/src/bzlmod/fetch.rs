@@ -206,6 +206,15 @@ impl Downloads {
 // Maintainer scripts and host package databases are deliberately unused.
 #[cfg(all(feature = "standalone", target_os = "linux"))]
 fn deb_payload(data: &[u8]) -> Result<&[u8]> {
+    deb_members(data)?
+        .into_iter()
+        .find(|(name, _)| *name == "data.tar.xz")
+        .map(|(_, data)| data)
+        .context("expected a data.tar.xz member")
+}
+
+pub(super) fn deb_members(data: &[u8]) -> Result<Vec<(&str, &[u8])>> {
+    let mut members = vec![];
     let mut ar = data
         .strip_prefix(b"!<arch>\n")
         .context("invalid Debian archive")?;
@@ -215,16 +224,24 @@ fn deb_payload(data: &[u8]) -> Result<&[u8]> {
             .trim()
             .parse::<usize>()?;
         let body = ar[60..].get(..len).context("truncated ar member")?;
-        if std::str::from_utf8(&header[..16])?
+        let name = std::str::from_utf8(&header[..16])?
             .trim()
-            .trim_end_matches('/')
-            == "data.tar.xz"
-        {
-            return Ok(body);
-        }
+            .trim_end_matches('/');
+        ensure!(
+            !name.is_empty() && !name.contains('/') && !matches!(name, "." | ".."),
+            "invalid ar member name"
+        );
+        members.push((name, body));
         ar = ar[60..]
             .get(len + (len % 2)..)
             .context("truncated ar padding")?;
     }
-    bail!("expected a data.tar.xz member")
+    ensure!(ar.is_empty(), "truncated ar header");
+    ensure!(
+        members
+            .first()
+            .is_some_and(|(name, bytes)| *name == "debian-binary" && *bytes == b"2.0\n"),
+        "unsupported Debian archive"
+    );
+    Ok(members)
 }
