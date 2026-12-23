@@ -2,14 +2,26 @@
 def ignore(*args, **kwargs):
     pass
 
-package = ignore
+def package(default_package_metadata = None, default_applicable_licenses = None, **kwargs):
+    forge_package(default_package_metadata if default_package_metadata != None else (default_applicable_licenses or []))
+
+# A .bzl file may export both BUILD rules and repository definitions.
+# Repository instantiation is confined to the module evaluator.
+def repository_rule(implementation, **kwargs):
+    def instantiate(**attrs):
+        fail("repository rules can only be instantiated during module resolution")
+    return instantiate
+
+def module_extension(implementation, tag_classes = {}, **kwargs):
+    return struct(implementation = implementation, tags = tag_classes)
+
+def tag_class(attrs = {}, **kwargs):
+    return attrs
+
 visibility = ignore
 exports_files = ignore
 licenses = ignore
 distribs = ignore
-def DefaultInfo(**fields):
-    return struct(_forge_provider = DefaultInfo, **fields)
-
 def _runfiles(files = [], transitive_files = None):
     contents = depset(files, transitive = [transitive_files] if transitive_files != None else [])
     def merge(other):
@@ -20,6 +32,14 @@ def _runfiles(files = [], transitive_files = None):
 
 def OutputGroupInfo(**fields):
     return struct(_forge_provider = OutputGroupInfo, _forge_groups = fields, **fields)
+
+AnalysisFailureInfo = provider(fields = ["causes"])
+AnalysisTestResultInfo = provider(fields = ["success", "message"])
+
+def analysis_test_transition(settings):
+    def apply(attr):
+        fail("analysis test transitions are unsupported")
+    return apply
 
 def transition(implementation, inputs, outputs):
     def apply(attr):
@@ -71,29 +91,132 @@ def builtin(kind):
         forge_record(kind, kwargs, {}, None)
     return register
 
+def aspect(implementation, attr_aspects = [], **kwargs):
+    origin, func, _ = forge_definition(implementation)
+    unsupported = [k for k in kwargs if kwargs[k] and k not in ["doc", "provides", "apply_to_generating_rules"]]
+    return dict(origin = origin, func = func, propagate = attr_aspects, unsupported = unsupported)
+
 def attribute(kind):
     def make(default = None, **kwargs):
-        return (kind, default, kwargs.get("mandatory", False))
+        # Relative label defaults belong to the .bzl defining the attribute.
+        if kind == "label" and type(default) == "string" and default:
+            default = forge_label(default)
+        elif kind == "label_list" and type(default) == "list":
+            default = [forge_label(item) for item in default]
+        elif kind == "string_keyed_label_dict" and type(default) == "dict":
+            default = {key: forge_label(value) for key, value in default.items()}
+        return (kind, default, kwargs.get("mandatory", False), kwargs.get("aspects", []))
     return make
 
-attr = struct(**{k: attribute(k) for k in ["label", "label_list", "output", "output_list", "string", "bool", "int", "string_list", "int_list", "string_dict", "string_list_dict"]})
+attr = struct(**{k: attribute(k) for k in ["label", "label_list", "label_keyed_string_dict", "string_keyed_label_dict", "output", "output_list", "string", "bool", "int", "string_list", "int_list", "string_dict", "string_list_dict"]})
+
+def _setting(kind):
+    def declare(flag = False, **kwargs):
+        return struct(kind = kind, flag = flag)
+    return declare
+
+def exec_group(toolchains = [], exec_compatible_with = []):
+    return struct(toolchains = toolchains, exec_compatible_with = exec_compatible_with)
+
+def _target():
+    return None
+
+def _none():
+    def reset(attr):
+        fail("config.none transitions are unsupported")
+    return reset
+
+def _exec(exec_group = None):
+    return struct(exec_group = exec_group)
+
+def configuration_field(fragment, name):
+    return struct(_configuration_field = fragment + "." + name)
+
+def _toolchain_type(name, mandatory = True):
+    return struct(toolchain_type = str(name), mandatory = mandatory)
+
+def _feature_flag_transition(attribute):
+    return struct(_feature_flag_attribute = attribute)
+
+config_common = struct(
+    config_feature_flag_transition = _feature_flag_transition,
+    toolchain_type = _toolchain_type,
+    FeatureFlagInfo = provider(fields = ["value", "is_valid_value"]),
+)
+testing = struct(ExecutionInfo = provider(fields = ["requirements", "exec_group"]))
+config = struct(exec = _exec, target = _target, none = _none, **{k: _setting(k) for k in ["int", "bool", "string", "string_list"]})
 
 def rule(implementation, attrs = {}, **kwargs):
     origin, func, kind = forge_definition(implementation)
     schema = {k: a[0] for k, a in attrs.items()}
+    implicit = kwargs.get("outputs") or {}
+    if type(implicit) == "dict":
+        for key in implicit:
+            if key in schema:
+                fail("output conflicts with attribute " + key)
+            schema[key] = "output"
     defaults = {k: a[1] for k, a in attrs.items() if a[1] != None}
+    computed = {k: forge_default_parameters(v) for k, v in defaults.items() if type(v) == "function"}
+    aspects = {k: a[3] for k, a in attrs.items() if a[3]}
+    setting = kwargs.get("build_setting")
+    if setting != None:
+        schema["build_setting_default"] = setting.kind
     def register(**kw):
+        if kw.get("_forge_inherit_attrs"):
+            return {k: spec for k, spec in attrs.items() if not k.startswith("_")}
         values = dict(defaults)
-        values.update(kw)
+        if type(implicit) != "dict":
+            values["_forge_unsupported"] = "output callback"
+        else:
+            for key, pattern in implicit.items():
+                if key in kw:
+                    fail("cannot override implicit output " + key)
+                value = pattern.replace("%{name}", kw["name"])
+                if "%{" in value:
+                    values["_forge_unsupported"] = "output pattern " + pattern
+                else:
+                    values[key] = value
+        if kwargs.get("exec_groups"):
+            values["_forge_unsupported"] = "execution group selection"
+        values.update({k: v for k, v in kw.items() if v != None})
+        for key, params in computed.items():
+            if kw.get(key) != None:
+                continue
+            args = {}
+            for param in params:
+                if param not in attrs or type(values.get(param)) == "function":
+                    fail("invalid computed default dependency " + param + " for " + key)
+                args[param] = values.get(param, {"bool": False, "int": 0, "string": "", "string_list": [], "label_list": []}.get(schema[param]))
+            values[key] = defaults[key](**args)
         for key, spec in attrs.items():
+            if hasattr(values.get(key), "_configuration_field"):
+                values["_forge_unsupported"] = "configuration field " + values[key]._configuration_field
+                values[key] = None
             if spec[2] and values.get(key) == None:
                 fail("missing mandatory attribute " + key + " for " + kw["name"])
+        if aspects:
+            values["_forge_aspects"] = aspects
+        if setting != None:
+            value = values.get("build_setting_default")
+            valid = type(value) == setting.kind
+            if setting.kind == "string_list":
+                valid = type(value) == "list" and all([type(x) == "string" for x in value])
+            if not valid:
+                fail("expected " + setting.kind + " build_setting_default for " + kw["name"])
         if kwargs.get("test"):
             values["_forge_test"] = True
         if kwargs.get("toolchains"):
-            values["toolchains"] = kwargs["toolchains"]
-        if kwargs.get("cfg") != None:
-            values["_forge_platform"] = kwargs["cfg"](struct(**values))
+            required = {}
+            for ty in kwargs["toolchains"]:
+                key = getattr(ty, "toolchain_type", ty)
+                required[key] = required.get(key, False) or getattr(ty, "mandatory", True)
+            values["toolchains"] = required.keys()
+            values["_forge_optional_toolchains"] = [ty for ty in required if not required[ty]]
+        if kwargs.get("cfg") != None and "_forge_unsupported" not in values:
+            if hasattr(kwargs["cfg"], "_feature_flag_attribute"):
+                values["_forge_unsupported"] = "feature flag transition via " + kwargs["cfg"]._feature_flag_attribute
+            else:
+                values["_forge_platform"] = kwargs["cfg"](struct(**values))
         forge_record(kind, values, schema, (origin, func))
     return register
 
@@ -197,7 +320,61 @@ def _provider_field(v):
 def _provider(values):
     return struct(**{k: _provider_field(v) for k, v in values.items()})
 
-def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindings, edges, label, providers, variables):
+def _edge_info(edge, providers, owners):
+    info = dict(providers.get(edge["key"], {}))
+    if DefaultInfo not in info:
+        target_files = [file(p, owners.get(p, "")) for p in edge["files"]]
+        runtime = target_files + [file(p, owners.get(p, "")) for p in edge.get("runfiles", [])]
+        info[DefaultInfo] = DefaultInfo(files = depset(target_files), default_runfiles = _runfiles(runtime))
+    return info
+
+def _edge_target(label, info):
+    return forge_target(label, info, getattr(info[DefaultInfo], "files", depset()))
+
+def _is_tool_configuration():
+    return False
+
+# Compute provider-only aspects in dependency order. Their providers are
+# visible through the annotated edge, never in the base target's provider set.
+def apply_aspect(impl, nodes, providers, owners):
+    results = {}
+    for node in nodes:
+        attrs = dict(node["attrs"])
+        for name, edges in node["edges"].items():
+            targets = []
+            for edge in edges:
+                info = _edge_info(edge, providers, owners)
+                if name in node["propagate"]:
+                    info.update(results.get(edge["key"], {}))
+                targets.append(_edge_target(edge["label"], info))
+            kind = node["schema"].get(name)
+            if kind == "label_keyed_string_dict":
+                attrs[name] = dict(zip(targets, attrs[name].values()))
+            elif kind == "string_keyed_label_dict":
+                attrs[name] = dict(zip(attrs[name].keys(), targets))
+            elif kind == "label" or (kind == None and type(attrs.get(name)) == "string"):
+                attrs[name] = targets[0] if targets else None
+            else:
+                attrs[name] = targets
+        label = node["label"]
+        attrs["name"] = label.rsplit(":", 1)[1]
+        ctx = struct(
+            label = label,
+            bin_dir = struct(path = "bazel-out/forge/bin"),
+            configuration = struct(is_tool_configuration = _is_tool_configuration),
+            rule = struct(kind = node["kind"], attr = struct(**attrs)),
+        )
+        base = _edge_info(dict(key = label, files = node["files"]), providers, owners)
+        provided = {}
+        for value in (impl(_edge_target(label, base), ctx) or []):
+            key = value._forge_provider
+            if key in provided or key in base:
+                fail("duplicate aspect provider on " + label)
+            provided[key] = value
+        results[label] = provided
+    return results
+
+def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindings, edges, label, providers, variables, aspects):
     files = {}
     single = {}
     target = struct(name = label.rsplit(":", 1)[1], package = pkg)
@@ -220,17 +397,31 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
         declared[result.path] = result
         return result
     for k, kind in schema.items():
-        if kind in ["label", "label_list"]:
+        if kind in ["label", "label_list", "label_keyed_string_dict", "string_keyed_label_dict"]:
             files[k] = [file(p, owners.get(p, "")) for p in inputs.get(k, [])]
             targets = []
             for edge in edges.get(k, []):
-                info = dict(providers.get(edge["key"], {}))
-                if DefaultInfo not in info:
-                    target_files = [file(p, owners.get(p, "")) for p in edge["files"]]
-                    runtime = target_files + [file(p, owners.get(p, "")) for p in edge.get("runfiles", [])]
-                    info[DefaultInfo] = DefaultInfo(files = depset(target_files), default_runfiles = _runfiles(runtime))
-                targets.append(info)
-            attrs[k] = targets if kind == "label_list" else (targets[0] if targets else None)
+                info = _edge_info(edge, providers, owners)
+                for results in aspects.get(k, []):
+                    for key, value in results.get(edge["key"], {}).items():
+                        if key in info:
+                            fail("duplicate provider on " + edge["key"])
+                        info[key] = value
+                targets.append(_edge_target(edge["label"], info))
+            if kind == "label_keyed_string_dict":
+                pairs = values.get(k) or {}
+                if type(pairs) != "dict" or len(targets) != len(pairs) or any([type(v) != "string" for v in pairs.values()]):
+                    fail("expected label to string mapping for " + k)
+                attrs[k] = dict(zip(targets, pairs.values()))
+                if len(attrs[k]) != len(targets):
+                    fail("duplicate label in " + k)
+            elif kind == "string_keyed_label_dict":
+                pairs = values.get(k) or {}
+                if type(pairs) != "dict" or len(targets) != len(pairs):
+                    fail("expected string to label mapping for " + k)
+                attrs[k] = dict(zip(pairs.keys(), targets))
+            else:
+                attrs[k] = targets if kind == "label_list" else (targets[0] if targets else None)
             if kind == "label":
                 single[k] = files[k][0] if len(files[k]) == 1 else None
         elif kind == "output":
@@ -285,10 +476,11 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
     actions = struct(run = run, run_shell = run_shell, write = write, args = make_args, declare_file = declare_file, expand_template = expand_template)
     result = impl(struct(
         label = target,
+        build_setting_value = values.get("build_setting_default"),
         var = variables,
         bin_dir = struct(path = bin_dir),
         genfiles_dir = struct(path = bin_dir),
-        toolchains = {k: _provider(v) for k, v in bindings.items()},
+        toolchains = {k: _provider(v) if v != None else None for k, v in bindings.items()},
         actions = actions,
         runfiles = _runfiles,
         expand_location = expand_location,
@@ -333,21 +525,14 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
         runfiles = [f.path for f in runtime.files.to_list()] if runtime != None else None,
     )
 
-platform_common = struct(ToolchainInfo = struct)
+def _template_variables(variables):
+    return {"variables": variables}
 
-def provider(doc = None, fields = None, **kwargs):
-    factory = []
-    def make(**values):
-        if fields != None:
-            for field in values:
-                if field not in fields:
-                    fail("undeclared provider field " + field)
-        return struct(_forge_provider = factory[0], **values)
-    factory.append(make)
-    return make
+_TemplateVariableInfo, _raw_template_variables = provider(fields = ["variables"], init = _template_variables)
+platform_common = struct(ToolchainInfo = struct, TemplateVariableInfo = _TemplateVariableInfo)
 
 def package_name():
-    return forge_label(":_")[2:-2]
+    return forge_label(":_").split("//", 1)[1][:-2]
 
 def forge_with_cfg(base):
     def shifted(*args, **kwargs):
@@ -363,13 +548,100 @@ def forge_with_or(mapping):
             pairs[label] = value
     return select(pairs)
 
-def macro(implementation, attrs, **kwargs):
-    empty = {"string": "", "bool": False, "int": 0, "string_list": [], "label_list": []}
-    def call(name, visibility = None, **kw):
-        values = {k: v[1] if v[1] != None else empty.get(v[0]) for k, v in attrs.items()}
-        values.update(kw)
-        implementation(name = name, visibility = visibility, **values)
-    return call
-
 def forge_strip_from_pkg(path = ""):
     return path
+
+# rules_cc creates an empty compilation context when CcInfo is loaded.
+def _create_header_info(header_module = None, pic_header_module = None,
+                        modular_public_headers = [], modular_private_headers = [],
+                        textual_headers = [], separate_module_headers = [],
+                        separate_module = None, separate_pic_module = None):
+    return struct(
+        header_module = header_module,
+        pic_header_module = pic_header_module,
+        modular_public_headers = list(modular_public_headers),
+        modular_private_headers = list(modular_private_headers),
+        textual_headers = list(textual_headers),
+        separate_module_headers = list(separate_module_headers),
+        separate_module = separate_module,
+        separate_pic_module = separate_pic_module,
+    )
+
+def _cc_snapshot(value):
+    # Module evaluation freezes these copies with the rest of the module.
+    return dict(value) if type(value) == "dict" else list(value)
+
+def _cc_internal():
+    return struct(create_header_info = _create_header_info, freeze = _cc_snapshot)
+
+cc_common = struct(internal_DO_NOT_USE = _cc_internal)
+
+# rules_python uses a full regular expression match for importable names.
+py_internal = struct(regex_match = forge_regex_match)
+
+InstrumentedFilesInfo = provider(fields = ["instrumented_files", "metadata_files"])
+
+def _instrumented_files_info(ctx, source_attributes = [], dependency_attributes = [], extensions = None, metadata_files = []):
+    direct = []
+    transitive = []
+    metadata = []
+    for name in source_attributes:
+        for src in getattr(ctx.files, name, []):
+            if extensions == None or src.extension in extensions:
+                direct.append(src)
+    for name in dependency_attributes:
+        deps = getattr(ctx.attr, name, None)
+        if deps == None:
+            continue
+        for dep in (deps if type(deps) == "list" else [deps]):
+            if InstrumentedFilesInfo in dep:
+                transitive.append(dep[InstrumentedFilesInfo].instrumented_files)
+                metadata.append(dep[InstrumentedFilesInfo].metadata_files)
+    return InstrumentedFilesInfo(
+        instrumented_files = depset(direct, transitive = transitive),
+        metadata_files = depset(metadata_files, transitive = metadata),
+    )
+
+coverage_common = struct(instrumented_files_info = _instrumented_files_info)
+
+# rules_cc imports Objective-C helpers even when loading non-Apple targets.
+# Defer SDK lookup until a rule actually requests an Apple toolchain path.
+def _apple_sdk_dir():
+    fail("Apple SDK paths are unsupported")
+
+def _apple_toolchain():
+    return struct(sdk_dir = _apple_sdk_dir)
+
+def _apple_platforms():
+    names = {
+        "ios": ("iPhoneOS", "iPhoneSimulator"),
+        "watchos": ("WatchOS", "WatchSimulator"),
+        "tvos": ("AppleTVOS", "AppleTVSimulator"),
+        "visionos": ("XROS", "XRSimulator"),
+    }
+    result = {"macos": struct(name_in_plist = "MacOSX", platform_type = "macos", is_device = True)}
+    for os, pair in names.items():
+        result[os + "_device"] = struct(name_in_plist = pair[0], platform_type = os, is_device = True)
+        result[os + "_simulator"] = struct(name_in_plist = pair[1], platform_type = os, is_device = False)
+    return struct(**result)
+
+apple_common = struct(
+    apple_toolchain = _apple_toolchain,
+    platform = _apple_platforms(),
+    platform_type = struct(**{os: os for os in ["ios", "macos", "watchos", "tvos", "visionos"]}),
+)
+
+# rules_java checks for Google's legacy API while exporting java_common.
+def _google_legacy_api_enabled():
+    return False
+
+def _java_internal():
+    return struct(google_legacy_api_enabled = _google_legacy_api_enabled)
+
+java_common = struct(internal_DO_NOT_USE = _java_internal)
+
+# rules_android re-exports this namespace when loading the AAR import rule.
+def _create_dex_merger_actions(*args, **kwargs):
+    fail("Android DEX actions are unsupported")
+
+android_common = struct(create_dex_merger_actions = _create_dex_merger_actions)

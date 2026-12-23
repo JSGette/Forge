@@ -1,6 +1,36 @@
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 
+fn integrity(pin: &str) -> Result<String> {
+    let bytes = STANDARD.decode(
+        pin.strip_prefix("sha256-")
+            .context("only sha256 SRI is supported")?,
+    )?;
+    ensure!(bytes.len() == 32, "invalid sha256 integrity");
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+// Overlay files replace archive entries before registry patches are applied.
+// Never follow an archive link or write through a hard link.
+fn install_overlay(repo: &Path, name: &Path, source: &Path) -> Result<()> {
+    let mut parent = repo.to_owned();
+    for dir in name.parent().context("missing overlay parent")? {
+        parent.push(dir);
+        ensure!(
+            !parent.is_symlink(),
+            "symlink in overlay path {}",
+            name.display()
+        );
+        if !parent.is_dir() {
+            fs::create_dir(&parent)?;
+        }
+    }
+    let mut file = tempfile::NamedTempFile::new_in(&parent)?;
+    std::io::copy(&mut fs::File::open(source)?, file.as_file_mut())?;
+    file.persist(repo.join(name))?;
+    Ok(())
+}
+
 pub struct Registry<'a> {
     pub cfg: &'a Config,
     pub lock: &'a J,
@@ -187,57 +217,92 @@ impl Registry<'_> {
         inputs.insert(url.into(), sha(&bytes));
         Ok(String::from_utf8(bytes)?)
     }
+    pub fn download(
+        &self,
+        spec: &J,
+        inputs: &mut BTreeMap<PathBuf, String>,
+    ) -> Result<(PathBuf, String)> {
+        let mut urls = strings(&spec["urls"]);
+        if let Some(url) = spec["url"].as_str() {
+            urls.push(url.into())
+        }
+        let hash = if let Some(h) = spec["integrity"].as_str().filter(|x| !x.is_empty()) {
+            integrity(h)?
+        } else {
+            s(&spec["sha256"]).to_owned()
+        };
+        ensure!(
+            hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
+            "download needs a sha256 integrity pin"
+        );
+        let mut error = anyhow!("no archive URLs");
+        for url in urls {
+            match self.read(&url, Some(&hash)) {
+                Ok(path) => {
+                    inputs.insert(url.clone().into(), hash.clone());
+                    return Ok((path, url));
+                }
+                Err(e) => error = e,
+            }
+        }
+        Err(error)
+    }
     pub fn archive(
         &self,
         spec: &J,
         base: &str,
         inputs: &mut BTreeMap<PathBuf, String>,
     ) -> Result<PathBuf> {
-        let mut urls = strings(&spec["urls"]);
-        if let Some(url) = spec["url"].as_str() {
-            urls.push(url.into())
-        }
-        let hash = if let Some(h) = spec["integrity"].as_str().filter(|x| !x.is_empty()) {
-            STANDARD
-                .decode(
-                    h.strip_prefix("sha256-")
-                        .context("only sha256 SRI is supported")?,
-                )?
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>()
-        } else {
-            s(&spec["sha256"]).to_owned()
-        };
-        ensure!(hash.len() == 64, "archive needs a sha256 integrity pin");
-        let mut error = anyhow!("no archive URLs");
-        let mut archive = None;
-        for url in urls {
-            match self.read(&url, Some(&hash)) {
-                Ok(path) => {
-                    inputs.insert(url.clone().into(), hash.clone());
-                    archive = Some((path, url));
-                    break;
-                }
-                Err(e) => error = e,
+        let (archive, url) = self.download(spec, inputs)?;
+        let mut overlays = Vec::new();
+        if !spec["overlay"].is_null() {
+            let entries = spec["overlay"]
+                .as_object()
+                .context("expected an archive overlay map")?;
+            ensure!(
+                !base.is_empty() || entries.is_empty(),
+                "overlay requires a registry"
+            );
+            for (file, pin) in entries {
+                let name = relative(file)?;
+                let digest = integrity(s(pin))?;
+                let url = format!("{base}/overlay/{file}");
+                let source = self
+                    .read(&url, Some(&digest))
+                    .with_context(|| url.clone())?;
+                inputs.insert(url.into(), digest);
+                overlays.push((name, source));
             }
         }
-        let (archive, url) = archive.ok_or(error)?;
         let mut patches = vec![];
         if let Some(map) = spec["patches"].as_object() {
             for (file, pin) in map {
                 relative(file)?;
-                let bytes = STANDARD.decode(
-                    s(pin)
-                        .strip_prefix("sha256-")
-                        .context("invalid patch integrity")?,
-                )?;
-                let digest = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+                let digest = integrity(s(pin))?;
                 patches.push(self.read(&format!("{base}/patches/{file}"), Some(&digest))?);
             }
         } else {
             for label in strings(&spec["patches"]) {
                 patches.push(self.cfg.src.join(file_label(&label)?))
+            }
+        }
+        let mut local = BTreeMap::new();
+        if let Some(label) = spec["build_file"].as_str().filter(|s| !s.is_empty()) {
+            ensure!(
+                spec["build_file_content"].is_null(),
+                "conflicting archive BUILD files"
+            );
+            local.insert(PathBuf::from("BUILD.bazel"), label);
+        }
+        if !spec["files"].is_null() {
+            for (file, label) in spec["files"]
+                .as_object()
+                .context("expected archive files map")?
+            {
+                ensure!(
+                    local.insert(relative(file)?, s(label)).is_none(),
+                    "duplicate archive file {file}"
+                );
             }
         }
         let mut ids = vec![];
@@ -246,10 +311,26 @@ impl Registry<'_> {
             inputs.insert(p.clone(), digest.clone());
             ids.push(digest);
         }
+        let mut extras = vec![];
+        for (name, label) in local {
+            let input = self
+                .cfg
+                .src
+                .join(file_label(label)?)
+                .canonicalize()
+                .with_context(|| label.to_string())?;
+            ensure!(
+                input.starts_with(&self.cfg.src),
+                "archive input escaped workspace"
+            );
+            let hash = sha(fs::read(&input)?);
+            inputs.insert(input.clone(), hash.clone());
+            ids.push(hash);
+            extras.push((name, input));
+        }
         ensure!(
-            list(&spec["patch_cmds"]).is_empty()
-                && spec["overlay"].as_object().is_none_or(|o| o.is_empty()),
-            "archive overlays or patch commands unsupported"
+            list(&spec["patch_cmds"]).is_empty(),
+            "archive patch commands unsupported"
         );
         let dir = self.cfg.cache.join("bzlmod/repos");
         fs::create_dir_all(&dir)?;
@@ -285,6 +366,10 @@ impl Registry<'_> {
                 repo.canonicalize()?.starts_with(tree.canonicalize()?) && !repo.is_symlink(),
                 "invalid strip_prefix"
             );
+            for (name, source) in overlays {
+                install_overlay(&repo, &name, &source)
+                    .with_context(|| format!("overlay {}", name.display()))?;
+            }
             for patch in patches {
                 // Some upstream archives contain CRLF files but publish LF patches.
                 run(Command::new("git")
@@ -299,6 +384,9 @@ impl Registry<'_> {
                 let file = repo.join("BUILD.bazel");
                 ensure!(!file.is_symlink(), "symlinked BUILD");
                 fs::write(file, content)?;
+            }
+            for (name, source) in extras {
+                install_overlay(&repo, &name, &source)?;
             }
             if let Err(e) = fs::rename(repo, &out)
                 && !out.is_dir()

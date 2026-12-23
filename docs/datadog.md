@@ -123,6 +123,25 @@ The build test checks every action against the trace, profile, logs and build ev
 
 The rules_go builder selects sources by platform and gotags. Forge writes large compilation argument lists to a rules_go parameter file so packages with thousands of generated sources can build under long absolute paths. Each package produces `pkg.x` for consumers, `pkg.a` for linking and an import list. Macros and release.json supply `x_defs`. The local profile uses `/opt/datadog-agent`, the version from AgentVersion and `Commit=dev`. Forge validates inputs before publishing outputs.
 
+## Experimental packaging checks without adapters
+
+The pinned Linux checkout also has a Debian packaging target. Its complete build remains unsupported. To exercise native module resolution, Starlark and package providers independently of the Agent adapter, run each target separately from the Forge checkout.
+
+```bash
+native_build() {
+  ./forge build "$1" --adapters=none --ignore_all_rc_files \
+    --src ../datadog-agent --cache ../agent-native-cache --tools ../agent-native-tools
+}
+
+native_build //deps/compile_policy:all_files
+native_build //deps/security_agent_policies:all_files
+native_build //deps/snmp_traps:all_files
+native_build //deps/agent_data_plane:all_files
+native_build //packages/agent/linux:debian
+```
+
+The first three targets were verified on Linux amd64 with pinned downloads in the cache. Their outputs are inputs to packaging. Package paths and permissions are carried by providers. The SNMP database and the Agent Data Plane archive require access to Datadog artifact servers or a cache containing the exact pinned files. At this revision Linux amd64 requires `agent-data-plane-1.9.6-linux-amd64.tar.gz`. The complete target also needs rule and toolchain support beyond these dependency checks.
+
 ## Standalone verification
 
 The static executable built Agent 7.88.0-localbuild with Go 1.27.5 in a fresh Bubblewrap filesystem. The outer filesystem contained Forge, kernel devices, procfs, empty writable stores and the network configuration for the managed HTTPS proxy. No host executables, libraries, development headers, source checkout or prebuilt Go repositories were mounted. All 136 bootstrap package archives and the source archive matched their pins. Source inspection matched all 6,748 local nodes in a separate Git checkout of the same revision.

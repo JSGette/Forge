@@ -21,7 +21,7 @@ impl Mapping<'_> {
                 } else {
                     (self.provider_key(key), self.files(key))
                 };
-                let mut entry = json!({"key":provider,"spec":raw,"files":files});
+                let mut entry = json!({"key":provider,"label":requested,"spec":raw,"files":files});
                 if let Some(runtime) = self.runfiles.get(provider) {
                     entry["runfiles"] = json!(runtime);
                 }
@@ -32,12 +32,60 @@ impl Mapping<'_> {
         Ok(info)
     }
 
+    // Build the view for each annotated dependency separately from ordinary
+    // action inputs. Only the requested attributes propagate the aspect.
+    pub(super) fn aspect_nodes(&self, n: &Rule, attr: &str, spec: &J) -> Result<J> {
+        ensure!(
+            list(&spec["unsupported"]).is_empty(),
+            "unsupported aspect options {}",
+            spec["unsupported"]
+        );
+        let fields = strings(&spec["propagate"]);
+        let mut roots: Vec<_> = n
+            .edge(attr)
+            .iter()
+            .map(|k| (self.provider_key(k), false))
+            .collect();
+        let mut seen = HashSet::new();
+        let mut result = vec![];
+        while let Some((key, done)) = roots.pop() {
+            let rule = &self.loader.nodes[key];
+            if matches!(rule.kind.as_str(), "source" | "external") {
+                continue;
+            }
+            let attrs: Vec<_> = rule
+                .edges
+                .keys()
+                .filter(|k| fields.iter().any(|f| f == "*" || f == *k))
+                .collect();
+            if !done {
+                if seen.insert(key) {
+                    roots.push((key, true));
+                    for field in attrs {
+                        roots.extend(
+                            rule.edge(field)
+                                .iter()
+                                .map(|k| (self.provider_key(k), false)),
+                        );
+                    }
+                }
+            } else {
+                result.push(
+                    json!({"label":key,"kind":rule.kind,"attrs":rule.attrs,"schema":rule.schema,
+                    "files":self.files(key),"edges":self.target_inputs(rule)?,"propagate":attrs}),
+                );
+            }
+        }
+        Ok(J::Array(result))
+    }
+
     pub(super) fn record(
         &mut self,
         n: &Rule,
         mut result: J,
         owners: &mut J,
         action: &mut J,
+        is_root: bool,
     ) -> Result<()> {
         let defaults: IndexSet<_> = strings(&result["defaults"]).into_iter().collect();
         let declared: IndexSet<_> = strings(&result["declared"]).into_iter().collect();
@@ -46,6 +94,52 @@ impl Mapping<'_> {
             .context("expected rule actions")?
             .drain(..)
             .collect::<Vec<_>>();
+        // Pure mapping rules (for example pkg_files) expose their inputs in
+        // DefaultInfo. Keep the original file identities for all consumers.
+        if commands.is_empty()
+            && declared.is_empty()
+            && !defaults.is_empty()
+            && result["groups"].as_object().is_some_and(|g| g.is_empty())
+            && result["executable"].is_null()
+        {
+            let inputs: HashSet<_> = action["inputs"]
+                .as_object()
+                .context("missing inputs")?
+                .values()
+                .flat_map(dependency_paths)
+                .collect();
+            let mut paths = IndexSet::new();
+            for path in &defaults {
+                ensure!(
+                    inputs.contains(path.as_str()),
+                    "undeclared forwarded input {path}"
+                );
+                let rel = path.strip_prefix(BIN).unwrap_or(path);
+                ensure!(
+                    rel.split('/').all(|c| !matches!(c, "" | "." | "..")),
+                    "invalid forwarded input {path}"
+                );
+                if is_root {
+                    ensure!(
+                        paths.insert(format!("{BIN}{rel}")),
+                        "duplicate forwarded output {rel}"
+                    );
+                }
+            }
+            if is_root {
+                action["collect"] = json!(defaults);
+            }
+            action["forwarded"] = json!(defaults);
+            action["outputs"] = json!(paths);
+            action["commands"] = json!([]);
+            if result["runfiles"].is_array() {
+                action["runfiles"] = result["runfiles"].take();
+            }
+            self.defaults
+                .insert(n.key.clone(), defaults.into_iter().collect());
+            self.multi.insert(n.key.clone(), vec![]);
+            return Ok(());
+        }
         let inputs: HashSet<_> = action["deps"]
             .as_object()
             .context("missing action dependencies")?
@@ -247,6 +341,16 @@ fn stage_forwarded_inputs(actions: &mut serde_json::Map<String, J>, key: &str) -
         .iter()
         .flat_map(|step| list(&step["inputs"]).iter().map(s))
         .collect();
+    if !action["commands"].is_array() {
+        missing.extend(
+            action["inputs"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .flat_map(|(_, v)| dependency_paths(v)),
+        );
+    }
+    missing.extend(list(&action["collect"]).iter().map(s));
     if missing.is_empty() {
         return Ok(());
     }
@@ -328,10 +432,11 @@ fn select_dependencies(
         .map(|(key, _)| key.clone())
         .collect();
     let custom = |a: &J| a["commands"].is_array() && a["adapter"].is_null();
+    let forwarding = actions.values().any(|a| a["forwarded"].is_array());
     let order: Vec<_> = actions
         .iter()
         .rev()
-        .filter(|(_, a)| !grouped.is_empty() || custom(a))
+        .filter(|(_, a)| !grouped.is_empty() || custom(a) || forwarding)
         .map(|(key, _)| key.clone())
         .collect();
     let mut needed: HashMap<String, IndexSet<String>> = HashMap::new();
@@ -358,7 +463,7 @@ fn select_dependencies(
             }
             retain_commands(action, selected)?;
         }
-        if custom(action) {
+        if custom(action) || forwarding {
             stage_forwarded_inputs(actions, &key)?;
         }
         if grouped.is_empty() {
@@ -374,6 +479,7 @@ fn select_dependencies(
             continue;
         }
         let mut files: HashSet<_> = strings(&action["runfiles"]).into_iter().collect();
+        files.extend(strings(&action["collect"]));
         if let Some(commands) = action["commands"].as_array() {
             // A label attribute can supply just provider metadata. Only the
             // retained commands declare which artifacts they actually read.

@@ -267,6 +267,7 @@ pub fn analyze(
         l.rules.get_mut(&actual).unwrap().attrs["tests"] = json!(tests);
     }
     let root = l.visit(&actual)?;
+    l.attach_metadata()?;
     let bindings = toolchains::bind(&mut l)?;
     let mut owners = json!({});
     let mut targets = json!({});
@@ -372,9 +373,10 @@ pub fn analyze(
                         &map.target_inputs(n)?,
                         &owners,
                         &bindings[&n.key],
+                        |field, spec| map.aspect_nodes(n, field, spec),
                     )
                     .with_context(|| n.key.clone())?;
-                map.record(n, recorded, &mut owners, &mut a)
+                map.record(n, recorded, &mut owners, &mut a, n.key == root)
                     .with_context(|| n.key.clone())?;
                 // visit() maps output labels to their producer. Keep the file
                 // selected by the resolved label, including through aliases.

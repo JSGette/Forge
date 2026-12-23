@@ -283,15 +283,17 @@ pub fn select(
             {
                 r.roots.insert(
                     canonical.clone(),
-                    registry.source(
-                        &node.base,
-                        &node.registry,
-                        overrides
-                            .get(&id.0)
-                            .map(|d| &d["attrs"])
-                            .unwrap_or(&J::Null),
-                        inputs,
-                    )?,
+                    registry
+                        .source(
+                            &node.base,
+                            &node.registry,
+                            overrides
+                                .get(&id.0)
+                                .map(|d| &d["attrs"])
+                                .unwrap_or(&J::Null),
+                            inputs,
+                        )
+                        .with_context(|| format!("resolving {canonical} from {}", node.base))?,
                 );
             }
         }
@@ -336,6 +338,12 @@ pub fn select(
             &canonical
         }] = json!({"name":id.0,"version":decl["version"],"compatibility_level":level(&node.events),"registry":node.registry});
         live.insert(canonical, node.events.clone());
+    }
+    // Module extensions can themselves be loaded from an overridden repository.
+    for (name, path) in &cfg.modules.repos {
+        if let Some(repo) = r.maps.get("").and_then(|map| map.get(name)) {
+            r.roots.insert(repo.clone(), path.clone());
+        }
     }
     extension::evaluate(&registry, &live, inputs, r)?;
     for (owner, ev) in &live {

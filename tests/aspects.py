@@ -1,0 +1,88 @@
+"""Provider-only aspects follow the selected edges without leaking to other attributes."""
+from pathlib import Path
+import subprocess
+import tempfile
+
+forge = Path(__file__).resolve().parents[1] / "forge"
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    (src / "metadata.bzl").write_text('''
+Tag = provider(fields=["text"])
+Collected = provider(fields=["tags"])
+def _node(ctx):
+    return [Tag(text=ctx.attr.text)]
+node = rule(implementation=_node, attrs={"text":attr.string(), "deps":attr.label_list(), "other":attr.label()})
+
+def _visit(target, ctx):
+    direct = [target[Tag].text] if Tag in target else []
+    transitive = []
+    for name in dir(ctx.rule.attr):
+        attr = getattr(ctx.rule.attr, name)
+        for dep in (attr if type(attr) == "list" else [attr]):
+            if type(dep) == "Target" and Collected in dep:
+                transitive.append(dep[Collected].tags)
+    return [Collected(tags=depset(direct, transitive=transitive))]
+collect = aspect(implementation=_visit, attr_aspects=["deps"], provides=[Collected])
+
+def _report(ctx):
+    if Collected in ctx.attr.unrelated:
+        fail("leaked provider")
+    ctx.actions.write(ctx.outputs.out, ",".join(ctx.attr.target[Collected].tags.to_list()))
+report = rule(implementation=_report, attrs={
+    "target": attr.label(aspects=[collect]),
+    "unrelated": attr.label(),
+    "out": attr.output(),
+})
+''')
+    (src / "BUILD").write_text('''
+load(":metadata.bzl", "node", "report")
+node(name="leaf", text="leaf")
+node(name="skipped", text="ignored")
+node(name="middle", text="middle", deps=[":leaf"])
+node(name="top", text="top", deps=[":middle",":leaf"], other=":skipped")
+report(name="licenses",target=":top",unrelated=":top",out="collected")
+''')
+    cmd = [forge, "build", "//:licenses", "--src", src, "--cache", src / "cache",
+           "--offline", "--adapters=none"]
+    result = Path(subprocess.check_output(cmd, text=True).strip())
+    assert (result / "collected").read_text() == "leaf,middle,top"
+    bzl = src / "metadata.bzl"
+    bzl.write_text(bzl.read_text().replace('attr_aspects=["deps"]', 'attr_aspects=["*"]'))
+    result = Path(subprocess.check_output(cmd, text=True).strip())
+    assert (result / "collected").read_text() == "leaf,middle,ignored,top"
+print("Transitive aspect tests passed")
+
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    (src / "metadata.bzl").write_text('''
+Tag = provider(fields=["text"])
+Result = provider(fields=["values"])
+def _license(ctx):
+    return [Tag(text=ctx.attr.text)]
+license_rule = rule(implementation=_license, attrs={"text":attr.string()})
+def _collect(target, ctx):
+    direct = [dep[Tag].text for dep in getattr(ctx.rule.attr, "package_metadata", []) if Tag in dep]
+    return [Result(values=direct)]
+licenses = aspect(implementation=_collect, attr_aspects=["*"])
+def _report(ctx):
+    ctx.actions.write(ctx.outputs.out, ",".join([v for dep in ctx.attr.srcs for v in dep[Result].values]))
+report = rule(implementation=_report, attrs={
+    "srcs": attr.label_list(aspects=[licenses]),
+    "out": attr.output(),
+})
+''')
+    (src / "BUILD").write_text('''
+load(":metadata.bzl", "report", "license_rule")
+package(default_package_metadata=[":default"])
+license_rule(name="default", text="first", package_metadata=[])
+license_rule(name="extra", text="second", package_metadata=[])
+filegroup(name="included")
+filegroup(name="overridden",package_metadata=[":extra"])
+filegroup(name="ignored",package_metadata=[])
+report(name="report",srcs=[":included",":overridden",":ignored"],out="metadata")
+''')
+    cmd = [forge, "build", "//:report", "--src", src, "--cache", src / "cache",
+           "--offline", "--adapters=none"]
+    result = Path(subprocess.check_output(cmd, text=True).strip())
+    assert (result / "metadata").read_text() == "first,second"
+print("Package metadata tests passed")

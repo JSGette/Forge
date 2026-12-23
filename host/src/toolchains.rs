@@ -150,6 +150,11 @@ fn matches(l: &Loader, r: &Rule, field: &str, values: &Constraints) -> Result<bo
     Ok(true)
 }
 fn select(l: &mut Loader, from: &str, types: &[String]) -> Result<J> {
+    let optional = l
+        .nodes
+        .get(from)
+        .map(|r| strings(&r.attrs["_forge_optional_toolchains"]))
+        .unwrap_or_default();
     let target = l
         .nodes
         .get(from)
@@ -217,7 +222,12 @@ fn select(l: &mut Loader, from: &str, types: &[String]) -> Result<J> {
                 }
             }
         }
-        if types.iter().all(|ty| !chosen[ty].is_null()) {
+        for ty in &optional {
+            if chosen[ty].is_null() {
+                chosen[ty] = J::Null;
+            }
+        }
+        if types.iter().all(|ty| chosen.get(ty).is_some()) {
             telemetry::info("toolchains", &format!("{execution} {chosen}"));
             return Ok(
                 json!({"execution_platform":execution,"target_platform":target,"types":chosen}),
@@ -239,6 +249,9 @@ pub fn bind(l: &mut Loader) -> Result<J> {
         let mut files = BTreeSet::new();
         for ty in types {
             let info = &mut selected["types"][&ty];
+            if info.is_null() {
+                continue;
+            }
             let implementation = get(l, s(&info["implementation"]))?;
             let mut paths = json!({});
             for (attr, labels) in implementation.refs() {

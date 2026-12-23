@@ -12,6 +12,8 @@ pub mod agent;
 #[path = "linux/mod.rs"]
 pub mod bootstrap;
 mod extension;
+mod label;
+pub use extension::with_repositories;
 mod fetch;
 pub mod llvm;
 mod registry;
@@ -20,6 +22,7 @@ mod resolve;
 
 #[derive(Default)]
 pub struct Options {
+    pub repo_env: BTreeMap<String, String>,
     pub registry: Vec<String>,
     pub overrides: BTreeMap<String, PathBuf>,
     pub repos: BTreeMap<String, PathBuf>,
@@ -36,6 +39,7 @@ pub struct Options {
 
 #[derive(Default, Clone)]
 pub struct Resolution {
+    pub(crate) pending: BTreeMap<String, std::sync::Arc<extension::Recipe>>,
     pub settings: loader::Settings,
     pub adapters: Adapters,
     pub rust: Option<std::sync::Arc<J>>,
@@ -95,6 +99,9 @@ impl Resolution {
                 }
                 if self.prepared || matches!(apparent, "bazel_tools" | "platforms") {
                     return Ok(request.into());
+                }
+                if self.pending.contains_key(canonical) {
+                    return Err(extension::Required(canonical.to_string()).into());
                 }
                 bail!("repository @{apparent} ({canonical}) was not materialized")
             }

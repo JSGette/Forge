@@ -248,9 +248,10 @@ pub fn analyze(cfg: &Config, index: &mut Index, cache: &go_cache::Cache) -> Resu
                         r,
                         &json!({"src":[input]}),
                         "",
-                        &json!({"src":[{"key":dep.key,"files":[input]}]}),
+                        &json!({"src":[{"key":dep.key,"label":dep.key,"files":[input]}]}),
                         &json!({(input):pkg(&dep.key)}),
                         &selected,
+                        |_, _| bail!("aspects unsupported on adapter rules"),
                     )
                 })?;
                 a["commands"] = commands["commands"].clone();

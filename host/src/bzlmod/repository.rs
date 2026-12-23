@@ -59,18 +59,122 @@ pub fn op(cfg: &Config, inputs: &mut BTreeMap<PathBuf, String>, op: &str, spec: 
     };
     let path = s(&spec["path"]);
     match op {
+        "parse_netrc" => {
+            let words = shlex::split(spec["contents"].as_str().context("expected netrc text")?)
+                .context("invalid netrc syntax")?;
+            let mut fields = words.into_iter();
+            let mut machines = json!({});
+            let mut current = None;
+            while let Some(key) = fields.next() {
+                match key.as_str() {
+                    "machine" | "default" => {
+                        let name = if key == "default" {
+                            String::new()
+                        } else {
+                            fields.next().context("missing netrc machine")?
+                        };
+                        machines[&name] = json!({});
+                        current = Some(name);
+                    }
+                    "login" | "password" | "account" => {
+                        let machine = current.as_ref().context("missing netrc machine")?;
+                        machines[machine][&key] =
+                            json!(fields.next().context("missing netrc value")?);
+                    }
+                    _ => bail!("unsupported netrc field"),
+                }
+            }
+            Ok(machines)
+        }
+        "getenv" => {
+            let value = json!(cfg.modules.repo_env.get(path));
+            inputs.insert(format!("repo_env:{path}").into(), sha(value.to_string()));
+            Ok(value)
+        }
+        "os" => Ok(json!({
+            "environ": cfg.modules.repo_env,
+            "name": if platform::MACOS { "mac os x" } else { "linux" },
+            "arch": if platform::ARM { "aarch64" } else { "amd64" },
+        })),
+        "which" => {
+            ensure!(
+                !path.is_empty() && !path.contains('/') && !matches!(path, "." | ".."),
+                "which expects an executable name"
+            );
+            let search = cfg
+                .modules
+                .repo_env
+                .get("PATH")
+                .map(String::as_str)
+                .unwrap_or("/usr/bin:/bin");
+            for dir in std::env::split_paths(search).filter(|p| p.is_absolute()) {
+                let tool = dir.join(path);
+                if let Ok(meta) = tool.metadata()
+                    && meta.is_file()
+                    && meta.permissions().mode() & 0o111 != 0
+                {
+                    inputs.insert(tool.clone(), sha(fs::read(&tool)?));
+                    return Ok(json!(tool));
+                }
+            }
+            Ok(J::Null)
+        }
         "read" => {
             if let Some(input) = spec["files"].get(path) {
                 return Ok(json!(String::from_utf8(bytes(input)?)?));
             }
-            let file = cfg.src.join(file_label(path)?).canonicalize()?;
-            ensure!(
-                file.starts_with(&cfg.src),
-                "repository input escaped workspace"
-            );
+            let (root, label) = match path.strip_prefix("@@").and_then(|p| p.split_once("//")) {
+                Some(("", rest)) => (&cfg.src, format!("//{rest}")),
+                Some((repo, rest)) => (
+                    cfg.resolved
+                        .roots
+                        .get(repo)
+                        .with_context(|| format!("unknown input repository {repo}"))?,
+                    format!("//{rest}"),
+                ),
+                None => (&cfg.src, path.to_owned()),
+            };
+            let file = root
+                .join(file_label(&label)?)
+                .canonicalize()
+                .with_context(|| format!("reading repository input {path}"))?;
+            ensure!(file.starts_with(root), "repository input escaped workspace");
             let data = fs::read_to_string(&file)?;
             inputs.insert(file, sha(&data));
             Ok(json!(data))
+        }
+        "metadata_download" => {
+            relative(path)?;
+            let hash = s(&spec["sha256"]);
+            let mut last = anyhow!("no metadata URLs");
+            for url in strings(&spec["urls"]) {
+                let read = if hash.is_empty() {
+                    ensure!(
+                        url.starts_with("https://"),
+                        "unpinned metadata requires HTTPS"
+                    );
+                    reg.metadata(&url, inputs)
+                } else {
+                    ensure!(
+                        hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
+                        "invalid metadata sha256"
+                    );
+                    reg.read(&url, Some(hash)).and_then(|p| {
+                        let data = fs::read_to_string(p)?;
+                        ensure!(sha(&data) == hash, "metadata checksum mismatch for {url}");
+                        inputs.insert(url.clone().into(), hash.into());
+                        Ok(data)
+                    })
+                };
+                match read {
+                    Ok(text) => return Ok(json!({"content":text, "sha256":sha(&text)})),
+                    Err(error) => last = error,
+                }
+            }
+            if spec["allow_fail"] == true {
+                return Ok(J::Null);
+            }
+            Err(last)
         }
         "download" => {
             let hash = s(&spec["sha256"]);
@@ -97,6 +201,29 @@ pub fn op(cfg: &Config, inputs: &mut BTreeMap<PathBuf, String>, op: &str, spec: 
         "extract" => {
             let root = reg.archive(spec, "", inputs)?;
             snapshot(&root, path)
+        }
+        "patch" => {
+            let strip = spec["strip"]
+                .as_u64()
+                .context("expected nonnegative patch strip count")?;
+            let dir = tempfile::tempdir_in(&cfg.cache)?;
+            let repo = dir.path().join("repo");
+            fs::create_dir(&repo)?;
+            write(&repo, &spec["files"])?;
+            let patch = dir.path().join("input.patch");
+            fs::write(
+                &patch,
+                spec["patch"].as_str().context("expected a text patch")?,
+            )?;
+            run(Command::new("git")
+                .current_dir(&repo)
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("GIT_CEILING_DIRECTORIES", dir.path())
+                .args(["apply", "--whitespace=nowarn", "--ignore-space-change"])
+                .arg(format!("-p{strip}"))
+                .arg(patch.canonicalize()?))?;
+            snapshot(&repo, "")
         }
         "execute" => {
             let dir = tempfile::tempdir_in(&cfg.cache)?;

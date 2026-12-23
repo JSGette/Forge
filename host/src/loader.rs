@@ -1,5 +1,7 @@
 #[path = "adapters/datadog/loader.rs"]
 mod agent;
+#[path = "loader_target.rs"]
+mod target;
 use super::*;
 use starlark::{
     any::ProvidesStaticType,
@@ -51,6 +53,7 @@ pub struct Rule {
     pub schema: IndexMap<String, String>,
     pub implementation: Option<(String, String)>,
     pub edges: IndexMap<String, Vec<String>>,
+    metadata: Vec<String>,
 }
 impl Rule {
     pub fn is_test(&self) -> bool {
@@ -59,11 +62,22 @@ impl Rule {
     }
     pub fn refs(&self) -> IndexMap<String, Vec<String>> {
         let fields: Vec<_> = if self.schema.is_empty() {
-            EDGES.split_whitespace().collect()
+            EDGES
+                .split_whitespace()
+                .chain(["package_metadata"])
+                .collect()
         } else {
             self.schema
                 .iter()
-                .filter(|(_, v)| matches!(v.as_str(), "label" | "label_list"))
+                .filter(|(_, v)| {
+                    matches!(
+                        v.as_str(),
+                        "label"
+                            | "label_list"
+                            | "label_keyed_string_dict"
+                            | "string_keyed_label_dict"
+                    )
+                })
                 .map(|(k, _)| k.as_str())
                 .collect()
         };
@@ -81,7 +95,25 @@ impl Rule {
             .into_iter()
             .filter_map(|f| {
                 let a = &self.attrs[f];
-                let v = if a.is_string() {
+                let v = if self
+                    .schema
+                    .get(f)
+                    .is_some_and(|kind| kind == "label_keyed_string_dict")
+                {
+                    a.as_object()
+                        .into_iter()
+                        .flat_map(|d| d.keys().cloned())
+                        .collect()
+                } else if self
+                    .schema
+                    .get(f)
+                    .is_some_and(|kind| kind == "string_keyed_label_dict")
+                {
+                    a.as_object()
+                        .into_iter()
+                        .flat_map(|d| d.values().filter_map(J::as_str).map(str::to_owned))
+                        .collect()
+                } else if a.is_string() {
                     vec![s(a).to_owned()]
                 } else {
                     strings(a)
@@ -148,6 +180,7 @@ impl Settings {
 }
 #[derive(ProvidesStaticType, Default)]
 struct ContextData {
+    metadata: RefCell<Vec<String>>,
     settings: Settings,
     pending: RefCell<HashSet<String>>,
     late: Option<HashMap<String, J>>,
@@ -193,6 +226,40 @@ pub(crate) fn is_package_dir(
 
 #[starlark_module]
 fn bindings(builder: &mut GlobalsBuilder) {
+    fn forge_target<'v>(
+        label: &str,
+        providers: Value<'v>,
+        files: Value<'v>,
+        heap: starlark::values::Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
+        Ok(heap.alloc_complex_no_freeze(target::Target {
+            label: label.to_owned(),
+            providers,
+            files,
+        }))
+    }
+    fn forge_regex_match(value: &str, pattern: &str) -> anyhow::Result<bool> {
+        // Java's (?U) enables Unicode classes, the default in Rust regex.
+        let pattern = pattern.strip_prefix("(?U)").unwrap_or(pattern);
+        Ok(regex::Regex::new(&format!(r"\A(?:{pattern})\z"))?.is_match(value))
+    }
+    fn forge_default_parameters(callback: Value) -> anyhow::Result<Vec<String>> {
+        use starlark::docs::{DocItem, DocMember};
+        let DocItem::Member(DocMember::Function(function)) = callback.documentation() else {
+            bail!("expected a computed default function");
+        };
+        let args = function.params;
+        ensure!(
+            args.pos_only.is_empty() && args.args.is_none() && args.kwargs.is_none(),
+            "computed defaults require named attribute parameters"
+        );
+        Ok(args
+            .pos_or_named
+            .into_iter()
+            .chain(args.named_only)
+            .map(|p| p.name)
+            .collect())
+    }
     fn forge_definition(
         implementation: Value,
         eval: &mut Evaluator,
@@ -277,7 +344,18 @@ fn bindings(builder: &mut GlobalsBuilder) {
         Ok(context(eval).platform.clone())
     }
     fn forge_label(value: &str, eval: &mut Evaluator) -> anyhow::Result<String> {
-        Ok(label(&context(eval).pkg, value))
+        let pkg = &context(eval).pkg;
+        if let Some((repo, local)) = bzlmod::external_path(pkg)
+            && !value.starts_with('@')
+            && !value.starts_with("//command_line_option:")
+        {
+            return Ok(format!("@@{repo}{}", label(local, value)));
+        }
+        Ok(label(pkg, value))
+    }
+    fn forge_package(metadata: Value, eval: &mut Evaluator) -> anyhow::Result<NoneType> {
+        *context(eval).metadata.borrow_mut() = serde_json::from_value(metadata.to_json_value()?)?;
+        Ok(NoneType)
     }
     fn forge_record(
         kind: &str,
@@ -299,8 +377,12 @@ fn bindings(builder: &mut GlobalsBuilder) {
             .collect();
         let mut values = json!({});
         let mut id = None;
+        let mut metadata = cx.metadata.borrow().clone();
         for (k, v) in DictRef::from_value(attrs).context("attributes")?.iter() {
             let k = k.unpack_str().context("attribute name")?;
+            if matches!(k, "package_metadata" | "applicable_licenses") && !v.is_none() {
+                metadata = serde_json::from_value(v.to_json_value()?)?;
+            }
             if k == "name" {
                 id = Some(label(&cx.pkg, v.unpack_str().context("name")?))
             } else if ((kind.starts_with("rust_") || kind == "cargo_build_script")
@@ -313,7 +395,15 @@ fn bindings(builder: &mut GlobalsBuilder) {
                 || (!implementation.is_none()
                     && matches!(
                         k,
-                        "_forge_test" | "timeout" | "flaky" | "shard_count" | "env" | "env_inherit"
+                        "_forge_test"
+                            | "_forge_optional_toolchains"
+                            | "_forge_aspects"
+                            | "_forge_unsupported"
+                            | "timeout"
+                            | "flaky"
+                            | "shard_count"
+                            | "env"
+                            | "env_inherit"
                     ))
                 || schema.contains_key(k)
                 || EDGES
@@ -321,7 +411,9 @@ fn bindings(builder: &mut GlobalsBuilder) {
                     .chain(ATTR.split_whitespace())
                     .any(|x| x == k)
             {
-                values[k] = v.to_json_value()?;
+                values[k] = v
+                    .to_json_value()
+                    .with_context(|| format!("recording {kind} attribute {k}"))?;
             }
         }
         if let Some(key) = id {
@@ -332,6 +424,7 @@ fn bindings(builder: &mut GlobalsBuilder) {
                 attrs: values,
                 schema,
                 implementation,
+                metadata,
                 ..Default::default()
             });
         }
@@ -446,8 +539,57 @@ fn bindings(builder: &mut GlobalsBuilder) {
         Ok(files.into_iter().collect())
     }
 }
+// Generated BUILD files may use tabs for indentation. The Starlark lexer
+// rejects these, but tabs in string literals are part of the rule inputs.
+fn expand_tabs(src: String) -> String {
+    if !src.contains('\t') {
+        return src;
+    }
+    let bytes = src.as_bytes();
+    let mut result = String::with_capacity(src.len());
+    let (mut start, mut i) = (0, 0);
+    while i < bytes.len() {
+        match bytes[i] {
+            b'#' => i += src[i..].find('\n').unwrap_or(src.len() - i),
+            quote @ (b'"' | b'\'') => {
+                let width = if bytes[i..].starts_with(&[quote; 3]) {
+                    3
+                } else {
+                    1
+                };
+                let delimiter = &bytes[i..i + width];
+                i += width;
+                while i < bytes.len() {
+                    if bytes[i..].starts_with(delimiter) {
+                        i += width;
+                        break;
+                    }
+                    i += if bytes[i] == b'\\' { 2 } else { 1 };
+                }
+            }
+            b'\t' => {
+                result.push_str(&src[start..i]);
+                result.push_str("        ");
+                i += 1;
+                start = i;
+            }
+            _ => i += 1,
+        }
+    }
+    result.push_str(&src[start..]);
+    result
+}
+
+#[test]
+fn keep_literal_tabs() {
+    assert_eq!(
+        expand_tabs("f(\n\tmsg = \"\"\"\n\ttext\"\"\", # 'quote\n\ts = 'a\tb'\n)".into()),
+        "f(\n        msg = \"\"\"\n\ttext\"\"\", # 'quote\n        s = 'a\tb'\n)"
+    );
+}
+
 fn parse(path: &str, src: String) -> Result<AstModule> {
-    AstModule::parse(path, src, &Dialect::Extended).map_err(|e| anyhow!("{e}"))
+    AstModule::parse(path, expand_tabs(src), &Dialect::Extended).map_err(|e| anyhow!("{e}"))
 }
 fn evaluate(
     ast: AstModule,
@@ -507,15 +649,27 @@ impl Loader {
             LibraryExtension::StructType,
             LibraryExtension::Json,
             LibraryExtension::SetType,
+            LibraryExtension::Print,
         ])
         .with(bindings)
         .build();
-        let mut prelude = include_str!("prelude.star").to_owned();
+        let mut prelude = concat!(
+            include_str!("definitions.star"),
+            include_str!("prelude.star")
+        )
+        .to_owned();
         for k in NATIVE.split_whitespace() {
             prelude += &format!("{k} = builtin('{k}')\n")
         }
+        let pin = src.join(".bazelversion");
+        let version = if pin.is_file() {
+            fs::read_to_string(pin)?
+        } else {
+            String::new()
+        };
         prelude += &format!(
-            "native = struct({})\n",
+            "native = struct(bazel_version={}, package_relative_label=Label, {})\n",
+            serde_json::to_string(version.trim())?,
             NATIVE
                 .split_whitespace()
                 .chain([
@@ -553,7 +707,7 @@ impl Loader {
             modules: Default::default(),
             loading: Default::default(),
             nodes: Default::default(),
-            watches: Default::default(),
+            watches: BTreeSet::from([".bazelversion".into()]),
             go_inputs: Default::default(),
         })
     }
@@ -703,7 +857,7 @@ impl Loader {
                     outs.push(o.into())
                 }
             }
-            if r.kind == "java_binary" {
+            if r.kind == "java_binary" && r.implementation.is_none() {
                 outs.push(format!("{}_deploy.jar", name(&k)))
             }
             for o in outs {
@@ -812,6 +966,9 @@ impl Loader {
                 ..Default::default()
             }
         };
+        if let Some(feature) = r.attrs["_forge_unsupported"].as_str() {
+            bail!("unsupported {feature} for {k}");
+        }
         let mut refs = r.refs();
         self.agent_deps(&r, &mut refs);
         self.nodes.insert(k.clone(), r);
@@ -824,6 +981,44 @@ impl Loader {
             self.nodes[&k].edges.insert(field, deps);
         }
         Ok(k)
+    }
+    // Metadata edges are consumed by aspects. Keep them out of ordinary
+    // action inputs when no target in this graph requests an aspect.
+    pub fn attach_metadata(&mut self) -> Result<()> {
+        if !self
+            .nodes
+            .values()
+            .any(|r| r.attrs["_forge_aspects"].is_object())
+        {
+            return Ok(());
+        }
+        let targets: Vec<_> = self
+            .nodes
+            .values()
+            .filter(|r| !r.metadata.is_empty())
+            .map(|r| (r.key.clone(), r.metadata.clone()))
+            .collect();
+        for (key, labels) in targets {
+            let from = pkg(&key);
+            let mut deps = vec![];
+            let mut refs = vec![];
+            for raw in labels {
+                let name = label(from, &raw);
+                let dep = self.visit_dep(from, &name)?;
+                if dep != key {
+                    deps.push(dep);
+                    refs.push(raw);
+                }
+            }
+            let r = &mut self.nodes[&key];
+            r.attrs["package_metadata"] = json!(refs);
+            if !r.schema.is_empty() {
+                r.schema
+                    .insert("package_metadata".into(), "label_list".into());
+            }
+            r.edges.insert("package_metadata".into(), deps);
+        }
+        Ok(())
     }
     pub fn provider(&self, r: &Rule, paths: &J) -> Result<J> {
         let (path, func) = r
@@ -861,6 +1056,7 @@ impl Loader {
         edges: &J,
         owners: &J,
         selected: &J,
+        aspect_nodes: impl Fn(&str, &J) -> Result<J>,
     ) -> Result<J> {
         let (path, func) = r.implementation.as_ref().unwrap();
         let m = self
@@ -874,6 +1070,37 @@ impl Loader {
         {
             let h = module.heap();
             let mut ev = Evaluator::new(module);
+            let mut aspects = HashMap::new();
+            if let Some(fields) = r.attrs["_forge_aspects"].as_object() {
+                let apply = self.base.get("apply_aspect")?;
+                for (field, specs) in fields {
+                    let mut results = Vec::new();
+                    for spec in list(specs) {
+                        let path = s(&spec["origin"]);
+                        let func = s(&spec["func"]);
+                        let aspect = self
+                            .modules
+                            .iter()
+                            .find(|(k, _)| filename(k) == path)
+                            .with_context(|| format!("aspect module {path}"))?
+                            .1
+                            .get_any_visibility(func)?
+                            .0;
+                        let nodes = aspect_nodes(field, spec)?;
+                        let args = [
+                            h.access_owned_frozen_value(&aspect),
+                            h.alloc(nodes),
+                            providers,
+                            h.alloc(owners),
+                        ];
+                        let result = ev
+                            .eval_function(h.access_owned_frozen_value(&apply), &args, &[])
+                            .map_err(|e| anyhow!("aspect {path}%{func}: {e}"))?;
+                        results.push(result);
+                    }
+                    aspects.insert(field.clone(), results);
+                }
+            }
             let args = [
                 h.access_owned_frozen_value(&imp),
                 h.alloc(json!(r.schema)),
@@ -900,6 +1127,7 @@ impl Loader {
                     variables["GENDIR"] = variables["BINDIR"].clone();
                     variables
                 }),
+                h.alloc(starlark::values::dict::AllocDict(aspects)),
             ];
             ev.eval_function(h.access_owned_frozen_value(&run), &args, &[])
                 .map_err(|e| anyhow!("{e}"))?

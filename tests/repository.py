@@ -23,9 +23,13 @@ repo(name="dep")
     (src / "BUILD").write_text('genrule(name="out",srcs=["@dep//:value"],outs=["result"],cmd="cat $(SRCS) > $@")')
     definition = src / "demo.bzl"
     definition.write_text(f'''
+load("@bazel_tools//tools/build_defs/repo:cache.bzl", "get_default_canonical_id")
+load("@bazel_tools//tools/build_defs/repo:utils.bzl", "get_auth")
 def _make(ctx):
     ctx.download("{data.as_uri()}", "file", sha256="{pin(data)}")
-    ctx.download_and_extract("{tar.as_uri()}", output="dest", sha256="{pin(tar)}", stripPrefix="root")
+    ctx.download_and_extract("{tar.as_uri()}", output="dest", sha256="{pin(tar)}", stripPrefix="root",
+                             canonical_id=get_default_canonical_id(ctx, ["{tar.as_uri()}"]),
+                             auth=get_auth(ctx, ["{tar.as_uri()}"]))
     ctx.template("text", Label("//:template"), {{"@VALUE@": ctx.read("file")}})
     result = ctx.execute(["/bin/sh","-c","cat text dest/nested > value && echo $MSG"], environment={{"MSG":"ok"}})
     if result.return_code != 0 or result.stdout.strip() != "ok":
@@ -42,3 +46,71 @@ repo = repository_rule(implementation=_make)
     p = subprocess.run(cmd, text=True, capture_output=True)
     assert p.returncode and "checksum mismatch" in p.stderr, p
 print("Repository context tests passed")
+
+# Repository environment is opt-in. Track keys as digests, including empty values.
+with tempfile.TemporaryDirectory() as work:
+    import os
+    import json
+    src = Path(work)
+    (src / ".bazelversion").write_text("9.4.0\n")
+    (src / "MODULE.bazel").write_text('''module(name="demo")
+repo = use_repo_rule("//:demo.bzl", "repo")
+repo(name="dep")
+''')
+    (src / "BUILD").write_text('genrule(name="out",srcs=["@dep//:value"],outs=["result"],cmd="cat $(SRCS) > $@")')
+    (src / "template").write_text("value=@VALUE@")
+    (src / "demo.bzl").write_text('''
+def _make(ctx):
+    if not ctx.os.name or not ctx.os.arch or native.bazel_version != "9.4.0":
+        fail("missing host information")
+    if ctx.which("sh") == None or ctx.which("not-on-path-forge") != None:
+        fail("unexpected tool lookup")
+    value = ctx.getenv("FORGE_TEST_VAR", "fallback")
+    if ctx.os.environ.get("FORGE_TEST_VAR", "fallback") != value:
+        fail("inconsistent repository environment")
+    ctx.report_progress(value)
+    ctx.template("value", ctx.path(Label("@@//:template")), {"@VALUE@": value})
+    ctx.file("BUILD", 'exports_files(["value"])')
+repo = repository_rule(implementation=_make)
+''')
+    dump = src / "dump.json"
+    cmd = [forge, "build", "//:out", "--src", src, "--cache", src / "cache",
+           "--offline", "--adapters=none", "--dump", dump]
+    env = dict(os.environ, FORGE_TEST_VAR="inherited-example")
+    seen = set()
+    for args, expected in [([], "fallback"), (["--repo_env=FORGE_TEST_VAR"], "inherited-example"),
+                           (["--repo_env", "FORGE_TEST_VAR=literal=example"], "literal=example"),
+                           (["--repo_env=FORGE_TEST_VAR="], "")]:
+        p = subprocess.run(cmd + args, env=env, text=True, capture_output=True, check=True)
+        assert (Path(p.stdout.strip()) / "result").read_text() == "value=" + expected
+        if expected:
+            assert expected not in p.stderr and expected not in dump.read_text()
+        seen.add(json.loads(dump.read_text())["bzlmod"]["inputs"]["repo_env:FORGE_TEST_VAR"])
+    assert len(seen) == 4
+print("Repository environment tests passed")
+
+# SDK extensions apply pinned workspace patches to files in the private
+# repository tree. Changing the patch must invalidate the generated files.
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    (src / "MODULE.bazel").write_text('''module(name="example")
+repo = use_repo_rule("//:sdk.bzl", "repo")
+repo(name="sdk", patches=["//:update.patch"])
+''')
+    (src / "sdk.bzl").write_text(r'''
+load("@bazel_tools//tools/build_defs/repo:utils.bzl", "patch", "read_user_netrc", "use_netrc")
+def _impl(ctx):
+    if use_netrc(read_user_netrc(ctx), [], {}):
+        fail("unexpected credentials")
+    ctx.file("BUILD", 'exports_files(["value"])')
+    ctx.file("value", "old\n", executable=False)
+    patch(ctx, patch_args=["-p1"])
+repo = repository_rule(implementation=_impl, attrs={"patches": attr.label_list()})
+''')
+    (src / "BUILD").write_text('genrule(name="out",srcs=["@sdk//:value"],outs=["result"],cmd="cat $(SRCS) > $@")')
+    cmd = [forge, "build", "//:out", "--src", src, "--offline", "--cache", src / "cache", "--adapters=none"]
+    for value in ["one", "two"]:
+        (src / "update.patch").write_text("--- a/value\n+++ b/value\n@@ -1 +1 @@\n-old\n+" + value + "\n")
+        out = Path(subprocess.check_output(cmd, text=True).strip())
+        assert (out / "result").read_text() == value + "\n"
+print("Repository patch tests passed")

@@ -300,6 +300,22 @@ impl Config {
                 | "--experimental_credential_helper_cache_duration" => {
                     cfg.credentials.ttl = Some(credentials::duration(&value()?)?)
                 }
+                "--repo_env" => {
+                    let spec = value()?;
+                    let (key, val) = match spec.split_once('=') {
+                        Some((k, v)) => (k, Some(v.to_owned())),
+                        None => (spec.as_str(), env::var(&spec).ok()),
+                    };
+                    ensure!(
+                        !key.is_empty(),
+                        "missing repository environment variable name"
+                    );
+                    if let Some(val) = val {
+                        cfg.modules.repo_env.insert(key.into(), val);
+                    } else {
+                        cfg.modules.repo_env.remove(key);
+                    }
+                }
                 "--registry" => cfg.modules.registry.push(value()?),
                 "--override_module" | "--override_repository" => {
                     let pair = value()?;
@@ -971,7 +987,8 @@ fn build(mut cfg: Config) -> Result<()> {
             if cfg.target.starts_with("//") {
                 cfg.target = loader::label("", &cfg.target);
             }
-            cfg.target = cfg.resolved.remap("", &cfg.target)?;
+            cfg.target =
+                bzlmod::with_repositories(&mut cfg, |cfg| cfg.resolved.remap("", &cfg.target))?;
         }
     }
     if cfg.query.command == "query"
@@ -1081,7 +1098,7 @@ fn build_target(cfg: &mut Config) -> Result<()> {
         } else if let Some(cache) = &go {
             datadog::graph(cfg, &mut index, cache)?
         } else {
-            state::graph(cfg)?
+            bzlmod::with_repositories(cfg, state::graph)?
         };
         analysis::select_groups(&mut graph, cfg)?;
         graph["bzlmod"] = cfg.resolved.data.clone();

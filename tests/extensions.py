@@ -83,3 +83,139 @@ git_override(module_name="dep", remote="{dep.as_uri()}", commit="{revision}")
     (src / "BUILD").write_text('genrule(name="out",srcs=["@dep//:value"],outs=["result"],cmd="cat $(SRCS) > $@")')
     assert result() == "archive\n"
     print("Git override test passed")
+
+# Unused repository declarations must not trigger fetches or extension execution.
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    data = src / "payload"
+    data.write_bytes(b"file-data")
+    digest = hashlib.sha256(data.read_bytes()).hexdigest()
+    pin = "sha256-" + base64.b64encode(bytes.fromhex(digest)).decode()
+    (src / "MODULE.bazel").write_text(f'''
+module(name = "root")
+http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+http_file(name="unused", url="https://invalid.invalid/file", sha256="{'0'*64}")
+http_file(name="wanted", urls=["{data.as_uri()}"], integrity="{pin}", executable=True, downloaded_file_path="nested/tool")
+ext = use_extension("//:ext.bzl", "unused")
+use_repo(ext, "broken")
+''')
+    (src / "ext.bzl").write_text('''
+def _impl(ctx):
+    fail("broken extension selected")
+unused = module_extension(implementation=_impl)
+''')
+    (src / "BUILD").write_text('''
+genrule(name="out",srcs=["@wanted//file"],outs=["result"],cmd="test -x $(SRCS) && cat $(SRCS) > $@")
+genrule(name="bad",srcs=["@broken//:missing"],outs=["bad.out"],cmd="touch $@")
+genrule(name="fetch",srcs=["@unused//file"],outs=["fetch.out"],cmd="touch $@")
+''')
+    def build(target):
+        return subprocess.run([forge, "build", "//:" + target, "--src", src, "--offline",
+                               "--adapters=none", "--cache", src / "cache"],
+                              capture_output=True, text=True)
+
+    success = build("out")
+    assert success.returncode == 0, success
+    assert (Path(success.stdout.strip()) / "result").read_bytes() == data.read_bytes()
+    for target, msg in [("bad", "broken extension selected"), ("fetch", "offline")]:
+        result = build(target)
+        assert result.returncode and msg in result.stderr, result
+    data.write_text("changed")
+    failure = build("out")
+    assert failure.returncode and "checksum mismatch" in failure.stderr, failure
+print("Deferred repository tests passed")
+
+# A single extension can define a repository per platform. Fetch only the
+# selected repository and track both kinds of workspace-supplied overlay.
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    (src / "MODULE.bazel").write_text('''module(name="example")
+ext = use_extension("//:repos.bzl", "multi")
+use_repo(ext, "current", "other")
+''')
+    (src / "recipe").write_text('filegroup(name="bundle",srcs=["data","metadata/value"])')
+    meta = src / "selected"
+    meta.write_text("first")
+    payload = src / "payload"
+    payload.write_text("archive-")
+    archive = src / "fixture.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(payload, arcname="data")
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    index = src / "index"
+    index.write_text("version 1")
+    pin = hashlib.sha256(index.read_bytes()).hexdigest()
+    (src / "repos.bzl").write_text(f'''
+load("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+def _impl(ctx):
+    version = ctx.download(url=["{index.as_uri()}"], output="versions", sha256="{pin}")
+    if not version.success or version.sha256 != "{pin}" or ctx.read("versions") != "version 1":
+        fail("bad metadata")
+    if ctx.download(url="https://invalid.invalid/optional", output="optional", allow_fail=True).success:
+        fail("unexpected offline network access")
+    http_archive(name="current", url="{archive.as_uri()}", sha256="{digest}",
+                 build_file="//:recipe", files={{"metadata/value": "//:selected"}})
+    http_archive(name="other", url="https://invalid.invalid/other.tar.gz", sha256="{'0'*64}")
+multi = module_extension(implementation=_impl)
+''')
+    (src / "BUILD").write_text('genrule(name="out",srcs=["@current//:bundle"],outs=["result"],cmd="cat $(SRCS) > $@")')
+    cmd = [forge, "build", "--src", src, "--offline", "--cache", src / "cache", "--adapters=none"]
+    for value in ["first", "second"]:
+        meta.write_text(value)
+        out = Path(subprocess.check_output(cmd + ["//:out"], text=True).strip())
+        assert (out / "result").read_text() == "archive-" + value
+    failed = subprocess.run(cmd + ["@other//:bundle"], text=True, capture_output=True)
+    assert failed.returncode and "offline" in failed.stderr, failed
+print("Extension archive selection tests passed")
+
+# A template label default belongs to the defining module. Multiple repositories
+# emitted by the same extension must not run each other's implementations.
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    dep = src / "dep"
+    dep.mkdir()
+    (src / "MODULE.bazel").write_text('''module(name="example")
+bazel_dep(name="rules", version="1")
+local_path_override(module_name="rules", path="dep")
+ext = use_extension("@rules//:defs.bzl", "multi")
+use_repo(ext, "current", "other")
+''')
+    (dep / "MODULE.bazel").write_text("""module(name="rules", version="1")
+ext = use_extension("//:defs.bzl", "multi")
+ext.files(src="//:caller")
+""")
+    (dep / "caller").write_text("dep input")
+    (src / "caller").write_text("wrong input")
+    (dep / "defs.bzl").write_text('''
+def _generate(ctx):
+    if ctx.name == "other":
+        fail("other was requested")
+    ctx.file("BUILD", 'exports_files(["value"])')
+    if ctx.read(Label("//:caller")) != "dep input":
+        fail("bad callback owner")
+    ctx.template("value", ctx.attr._template, {"TOKEN": json.encode(ctx.attr.data)})
+generate = repository_rule(implementation = _generate, attrs = {
+    "_template": attr.label(default = "//:template"),
+    "data": attr.string_list_dict(default = {"z": ["b"], "a": ["c"]}),
+})
+def _impl(ctx):
+    inputs = [ctx.read(t.src) for m in ctx.modules for t in m.tags.files
+              if t.src.name == "caller" and t.src.package == "" and t.src.repo_name]
+    if inputs != ["dep input"]:
+        fail("bad input", inputs)
+    generate(name="other")
+    generate(name="current", data=None)
+multi = module_extension(implementation=_impl, tag_classes={
+    "files": tag_class(attrs={"src": attr.label(mandatory=True)}),
+})
+''')
+    (src / "template").write_text("wrong repository")
+    (src / "BUILD").write_text('genrule(name="out",srcs=["@current//:value"],outs=["result"],cmd="cat $(SRCS) > $@")')
+    cmd = [forge, "build", "--src", src, "--offline", "--cache", src / "cache", "--adapters=none"]
+    for prefix in ["one", "two"]:
+        (dep / "template").write_text(prefix + "TOKEN")
+        out = Path(subprocess.check_output(cmd + ["//:out"], text=True).strip())
+        assert (out / "result").read_text() == prefix + '{"a":["c"],"z":["b"]}'
+    failed = subprocess.run(cmd + ["@other//:value"], text=True, capture_output=True)
+    assert failed.returncode and "other was requested" in failed.stderr, failed
+print("Extension input ownership tests passed")
