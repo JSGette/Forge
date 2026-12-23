@@ -366,3 +366,32 @@ genrule(name="joined",srcs=[":one",":two"],outs=["both"],cmd="cat $(SRCS) > $@")
     result = Path(subprocess.check_output(cmd + ["//:producer"], text=True).strip())
     assert [f.name for f in result.iterdir()] == ["visible"]
 print("Provider-only generated inputs and template variables passed")
+
+# A configure script may invoke a compiler from a nested working directory.
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    dep = src / "sdk"
+    dep.mkdir()
+    (src / "MODULE.bazel").write_text('''module(name="example")
+bazel_dep(name="fixture",version="1")
+local_path_override(module_name="fixture",path="sdk")
+''')
+    (dep / "MODULE.bazel").write_text('module(name="fixture",version="1")')
+    (dep / "input.h").write_text("source\n")
+    (dep / "BUILD").write_text('exports_files(["input.h"])\ngenrule(name="header", outs=["header.h"], cmd="echo ready > $@")')
+    (src / "BUILD").write_text('''load(":rules.bzl","configure")
+configure(name="check",sdk="@fixture//:header",src="@fixture//:input.h",out="result")
+''')
+    (src / "rules.bzl").write_text('''
+def _configure(ctx):
+    header = ctx.bin_dir.path + "/external/" + ctx.attr.sdk.label.repo_name + "/header.h"
+    ctx.actions.run_shell(inputs=ctx.files.sdk + ctx.files.src, outputs=[ctx.outputs.out],
+        arguments=[header,ctx.outputs.out.path,"external/" + ctx.attr.src.label.repo_name + "/input.h"],
+        command='root="$PWD"; mkdir sub; cd sub; cat "$root/$1" "$root/$3" > "$root/$2"')
+configure = rule(implementation=_configure, attrs={"sdk":attr.label(), "src":attr.label(), "out":attr.output()})
+''')
+    cmd = [forge, "build", "//:check", "--src", src, "--cache", src / "cache",
+           "--offline", "--adapters=none"]
+    result = Path(subprocess.check_output(cmd, text=True).strip())
+    assert (result / "result").read_text() == "ready\nsource\n"
+print("Canonical source and generated input paths passed")

@@ -1691,6 +1691,15 @@ impl Loader {
             let mappings = RuleMappings(&self.resolution.maps, pkg(&r.key));
             let mut ev = Evaluator::new(module);
             ev.extra = Some(&mappings);
+            let variables = h.alloc({
+                let mut variables = json!(self.resolution.settings.defines);
+                variables["TARGET_CPU"] = platform::TARGET_CPU.into();
+                variables["COMPILATION_MODE"] = self.resolution.settings.mode().into();
+                variables["BINDIR"] = analysis::BIN.trim_end_matches('/').into();
+                variables["GENDIR"] = variables["BINDIR"].clone();
+                variables
+            });
+            let aspect_actions = h.alloc(json!([]));
             let mut aspects = HashMap::new();
             if let Some(fields) = r.attrs["_forge_aspects"].as_object() {
                 let apply = self.base.get("apply_aspect")?;
@@ -1715,6 +1724,13 @@ impl Loader {
                             h.alloc(owners),
                             h.alloc(results.clone()),
                             h.alloc(&selected["aspects"][field][index.to_string()]),
+                            aspect_actions,
+                            h.alloc(format!(
+                                "{directory}/_forge_aspects/{}",
+                                sha(serde_json::to_vec(&(&r.key, field, index))?)
+                            )),
+                            variables,
+                            Value::new_bool(!self.resolution.maps.is_empty()),
                         ];
                         let result = ev
                             .eval_function(h.access_owned_frozen_value(&apply), &args, &[])
@@ -1759,17 +1775,11 @@ impl Loader {
                 h.alloc(edges),
                 h.alloc(&r.key),
                 providers,
-                h.alloc({
-                    let mut variables = json!(self.resolution.settings.defines);
-                    variables["TARGET_CPU"] = platform::TARGET_CPU.into();
-                    variables["COMPILATION_MODE"] = self.resolution.settings.mode().into();
-                    variables["BINDIR"] = analysis::BIN.trim_end_matches('/').into();
-                    variables["GENDIR"] = variables["BINDIR"].clone();
-                    variables
-                }),
+                variables,
                 h.alloc(starlark::values::dict::AllocDict(aspects)),
                 Value::new_bool(!self.resolution.maps.is_empty()),
                 h.alloc(r.kind.as_str()),
+                aspect_actions,
             ];
             ev.eval_function(h.access_owned_frozen_value(&run), &args, &[])
                 .map_err(|e| anyhow!("{e}"))?

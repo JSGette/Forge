@@ -136,12 +136,10 @@ impl Action {
                 link(Path::new(s(v)), &dir.join(basename(s(v))))?;
             }
         }
-        // Native C++ rules construct include paths from canonical repository
-        // names. Give those paths a view of the same staged input files.
-        if list(&a["commands"])
-            .iter()
-            .any(|cmd| cmd["mnemonic"] == "CppCompile")
-        {
+        // A compiler can also be invoked indirectly, e.g. by configure.
+        // Expose the same declared inputs under the canonical external/
+        // paths used by toolchains, for both source and generated headers.
+        if !list(&a["commands"]).is_empty() {
             for root in [Path::new(""), Path::new(analysis::BIN)] {
                 let staged = root.join("_forge_external");
                 if staged.is_dir() {

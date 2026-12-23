@@ -452,8 +452,7 @@ def _toolchain_providers(group, providers):
         selected[canonical] = selected[key]
     return selected | {forge_label_value(k): v for k, v in selected.items()}
 
-def apply_aspect(spec, nodes, providers, owners, previous, bindings):
-    selected = _toolchain_providers(bindings or {}, providers)
+def apply_aspect(spec, nodes, providers, owners, previous, bindings, recorded, directory, variables, bzlmod_enabled):
     results = {}
     for node in nodes:
         label = node["label"]
@@ -488,15 +487,14 @@ def apply_aspect(spec, nodes, providers, owners, previous, bindings):
             info.update(results.get(key, {}))
             toolchains[ty] = _edge_target(key, info)
         attrs["name"] = label.rsplit(":", 1)[1]
-        ctx = struct(
-            label = forge_label_value(label),
-            toolchains = selected,
-            bin_dir = struct(path = "bazel-out/forge/bin"),
-            configuration = struct(host_path_separator = ":", is_tool_configuration = _is_tool_configuration),
-            rule = struct(kind = node["kind"], attr = struct(**attrs), toolchains = forge_groups(dict(toolchains, toolchain_types = lambda: toolchains.keys()), None)),
+        rule = struct(kind = node["kind"], attr = struct(**attrs), toolchains = forge_groups(dict(toolchains, toolchain_types = lambda: toolchains.keys()), None))
+        result = record_commands(
+            spec.impl, {}, {}, {}, directory + "/" + str(len(recorded)), node["package"], owners,
+            bindings, {}, label, providers, dict(variables), {}, bzlmod_enabled, node["kind"], recorded,
+            aspect_target = _edge_target(label, base), aspect_rule = rule,
         )
         provided = {}
-        for value in (spec.impl(_edge_target(label, base), ctx) or []):
+        for value in _provider_list(result):
             key = value._forge_provider
             if key in provided or key in base:
                 fail("duplicate aspect provider on " + label)
@@ -509,7 +507,7 @@ def _provider_list(result):
         return [result]
     return result or []
 
-def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindings, edges, label, providers, variables, aspects, bzlmod_enabled, rule_class):
+def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindings, edges, label, providers, variables, aspects, bzlmod_enabled, rule_class, recorded, aspect_target = None, aspect_rule = None):
     files = {}
     single = {}
     executables = {}
@@ -811,9 +809,24 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
         attr = struct(**attrs),
         outputs = struct(**outputs),
     )
+    if aspect_target != None:
+        ctx = struct(rule = aspect_rule, **{key: getattr(ctx, key) for key in dir(ctx)})
     forge_set_subrule_context(ctx)
-    result = impl(ctx)
+    result = impl(aspect_target, ctx) if aspect_target != None else impl(ctx)
     forge_set_subrule_context(None)
+    if aspect_target != None:
+        recorded.append((commands, declared, shared))
+        return result
+    if recorded:
+        pending = []
+        for steps, outputs_by_path, shareable in recorded:
+            for aspect_path, output in outputs_by_path.items():
+                if aspect_path in declared:
+                    fail("duplicate aspect output " + aspect_path)
+                declared[aspect_path] = output
+            shared.update(shareable)
+            pending.extend(steps)
+        commands = pending + commands
     provided = {}
     for value in _provider_list(result):
         if not hasattr(value, "_forge_provider"):

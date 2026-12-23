@@ -98,3 +98,31 @@ report(name="report",srcs=[":included",":overridden",":ignored"],out="metadata")
     result = Path(subprocess.check_output(cmd, text=True).strip())
     assert (result / "metadata").read_text() == "first,second"
 print("Package metadata tests passed")
+
+# Distinct target applications may declare the same basename. The consumer
+# must see the real files and run after the actions that create them.
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    (src / "rules.bzl").write_text("""
+Notes = provider(fields=["files"])
+def _notes(target, ctx):
+    marker = ctx.actions.declare_file("name.txt")
+    ctx.actions.write(marker, ctx.label.name + "\\n")
+    return [Notes(files=depset([marker], transitive=[d[Notes].files for d in ctx.rule.attr.srcs]))]
+notes = aspect(implementation=_notes, attr_aspects=["srcs"])
+def _summary(ctx):
+    files = ctx.attr.target[Notes].files.to_list()
+    ctx.actions.run_shell(inputs=files, outputs=[ctx.outputs.out],
+        arguments=[ctx.outputs.out] + files, command='dest=$1; shift; cat "$@" > "$dest"')
+summary = rule(implementation=_summary, attrs={"target":attr.label(aspects=[notes]), "out":attr.output()})
+""")
+    (src / "BUILD").write_text('''load(":rules.bzl", "summary")
+filegroup(name="one", srcs=[])
+filegroup(name="two", srcs=[":one"])
+summary(name="summary", target=":two", out="result")
+''')
+    cmd = [forge, "build", "//:summary", "--src", src, "--cache", src / "cache",
+           "--offline", "--adapters=none"]
+    result = Path(subprocess.check_output(cmd, text=True).strip())
+    assert (result / "result").read_text() == "one\ntwo\n"
+print("Aspect action dependencies passed")

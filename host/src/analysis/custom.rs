@@ -141,7 +141,7 @@ impl Mapping<'_> {
                 }
             } else {
                 result.push(
-                    json!({"label":key,"kind":rule.kind,"attrs":rule.attrs,"schema":rule.schema,
+                    json!({"label":key,"package":pkg(key),"kind":rule.kind,"attrs":rule.attrs,"schema":rule.schema,
                     "files":self.files(key),"edges":self.target_inputs(rule)?,"propagate":attrs,"tools":tools}),
                 );
             }
