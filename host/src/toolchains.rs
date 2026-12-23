@@ -185,12 +185,13 @@ fn matches(l: &mut Loader, r: &Rule, field: &str, values: &Constraints) -> Resul
     Ok(true)
 }
 fn select(l: &mut Loader, from: &str, types: &[String]) -> Result<J> {
-    select_group(l, from, types, &[], &[], &mut HashMap::new())
+    select_group(l, from, None, types, &[], &[], &mut HashMap::new())
 }
 
 fn select_group(
     l: &mut Loader,
     from: &str,
+    aspect_owner: Option<&str>,
     types: &[String],
     optional: &[String],
     required: &[String],
@@ -205,10 +206,12 @@ fn select_group(
         .unwrap_or_else(|| HOST.into());
     // Type and constraint labels use the repository mapping in scope
     // when rule() was called, even if a different package instantiates it.
-    let declaration = l
-        .nodes
-        .get(from)
-        .and_then(|r| r.attrs["_forge_toolchain_owner"].as_str())
+    let declaration = aspect_owner
+        .or_else(|| {
+            l.nodes
+                .get(from)
+                .and_then(|r| r.attrs["_forge_toolchain_owner"].as_str())
+        })
         .map(|s| l.resolution.remap("", s))
         .transpose()?;
     let owner = declaration.as_deref().unwrap_or(from);
@@ -402,8 +405,21 @@ pub fn bind(l: &mut Loader) -> Result<J> {
     let mut index = 0;
     while let Some((_, n)) = l.nodes.get_index(index) {
         index += 1;
+        let mut aspect_groups = Vec::new();
+        for (field, specs) in n.attrs["_forge_aspects"].as_object().into_iter().flatten() {
+            for (index, spec) in list(specs).iter().enumerate() {
+                if spec["requirements"].is_object() {
+                    aspect_groups.push((
+                        field.clone(),
+                        index.to_string(),
+                        spec["requirements"].clone(),
+                    ));
+                }
+            }
+        }
         if n.implementation.is_none()
-            || (list(&n.attrs["toolchains"]).is_empty()
+            || (aspect_groups.is_empty()
+                && list(&n.attrs["toolchains"]).is_empty()
                 && !n.attrs["_forge_exec_groups"].is_object())
         {
             continue;
@@ -412,13 +428,14 @@ pub fn bind(l: &mut Loader) -> Result<J> {
         let types = strings(&n.attrs["toolchains"]);
         let optional = strings(&n.attrs["_forge_optional_toolchains"]);
         let groups = n.attrs["_forge_exec_groups"].clone();
-        let mut selected = select_group(l, &from, &types, &optional, &[], &mut selections)?;
+        let mut selected = select_group(l, &from, None, &types, &optional, &[], &mut selections)?;
         let mut dependencies = BTreeSet::new();
         bind_providers(l, &mut selected, &mut dependencies)?;
         for (name, spec) in groups.as_object().into_iter().flatten() {
             let mut group = select_group(
                 l,
                 &from,
+                None,
                 &strings(&spec["types"]),
                 &strings(&spec["optional"]),
                 &strings(&spec["constraints"]),
@@ -427,6 +444,22 @@ pub fn bind(l: &mut Loader) -> Result<J> {
             .with_context(|| format!("execution group {name} of {from}"))?;
             bind_providers(l, &mut group, &mut dependencies)?;
             selected["exec_groups"][name] = group;
+        }
+        // An aspect requests its own toolchains. These must not leak into
+        // the rule's ctx.toolchains or change propagation via ctx.rule.
+        for (field, index, spec) in aspect_groups {
+            let mut group = select_group(
+                l,
+                &from,
+                spec["owner"].as_str(),
+                &strings(&spec["types"]),
+                &strings(&spec["optional"]),
+                &[],
+                &mut selections,
+            )
+            .with_context(|| format!("aspect on {from}.{field}"))?;
+            bind_providers(l, &mut group, &mut dependencies)?;
+            selected["aspects"][&field][&index] = group;
         }
         if !dependencies.is_empty() {
             let edges = &mut l.nodes.get_mut(&from).unwrap().edges;

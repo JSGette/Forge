@@ -6,14 +6,20 @@ import tempfile
 forge = Path(__file__).resolve().parents[1] / "forge"
 with tempfile.TemporaryDirectory() as work:
     src = Path(work)
+    (src / "MODULE.bazel").write_text('module(name="example")\nregister_toolchains("//:registered")')
     (src / "metadata.bzl").write_text('''
 Tag = provider(fields=["text"])
 Collected = provider(fields=["tags"])
+def _tool(ctx):
+    return [platform_common.ToolchainInfo(text="ready")]
+tool = rule(implementation=_tool)
 def _node(ctx):
     return [Tag(text=ctx.attr.text)]
 node = rule(implementation=_node, attrs={"text":attr.string(), "deps":attr.label_list(), "other":attr.label()})
 
 def _visit(target, ctx):
+    if ctx.toolchains["//:kind"].text != "ready" or ctx.toolchains[Label("//:kind")].text != "ready":
+        fail("missing aspect toolchain")
     direct = [target[Tag].text]
     transitive = []
     for name in dir(ctx.rule.attr):
@@ -22,9 +28,11 @@ def _visit(target, ctx):
             if type(dep) == "Target" and Collected in dep:
                 transitive.append(dep[Collected].tags)
     return [Collected(tags=depset(direct, transitive=transitive))]
-collect = aspect(implementation=_visit, required_providers=[[Tag]], attr_aspects=["deps"], provides=[Collected])
+collect = aspect(implementation=_visit, toolchains=["//:kind"], required_providers=[[Tag]], attr_aspects=["deps"], provides=[Collected])
 
 def _report(ctx):
+    if "//:kind" in ctx.toolchains:
+        fail("aspect toolchain leaked to rule")
     if Collected in ctx.attr.unrelated:
         fail("leaked provider")
     ctx.actions.write(ctx.outputs.out, ",".join(ctx.attr.target[Collected].tags.to_list()))
@@ -35,7 +43,10 @@ report = rule(implementation=_report, attrs={
 })
 ''')
     (src / "BUILD").write_text('''
-load(":metadata.bzl", "node", "report")
+load(":metadata.bzl", "node", "report", "tool")
+toolchain_type(name="kind")
+tool(name="implementation")
+toolchain(name="registered", toolchain_type=":kind", toolchain=":implementation")
 node(name="leaf", text="leaf")
 node(name="skipped", text="ignored")
 filegroup(name="plain", srcs=[])

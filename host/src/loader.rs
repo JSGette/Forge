@@ -1696,7 +1696,7 @@ impl Loader {
                 let apply = self.base.get("apply_aspect")?;
                 for (field, specs) in fields {
                     let mut results = Vec::new();
-                    for spec in list(specs) {
+                    for (index, spec) in list(specs).iter().enumerate() {
                         let path = s(&spec["origin"]);
                         let func = s(&spec["func"]);
                         let aspect = self
@@ -1714,6 +1714,7 @@ impl Loader {
                             providers,
                             h.alloc(owners),
                             h.alloc(results.clone()),
+                            h.alloc(&selected["aspects"][field][index.to_string()]),
                         ];
                         let result = ev
                             .eval_function(h.access_owned_frozen_value(&apply), &args, &[])

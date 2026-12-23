@@ -85,10 +85,13 @@ def builtin(kind):
         forge_record(kind, kwargs, {}, None)
     return register
 
-def aspect(implementation, attr_aspects = [], required_providers = [], required_aspect_providers = [], toolchains_aspects = [], **kwargs):
+def aspect(implementation, attr_aspects = [], required_providers = [], required_aspect_providers = [], toolchains_aspects = [], toolchains = [], **kwargs):
     origin, func = forge_aspect_definition(struct(impl = implementation, required = required_providers, previous = required_aspect_providers))
     unsupported = [k for k in kwargs if kwargs[k] and k not in ["doc", "provides", "apply_to_generating_rules"]]
-    return dict(origin = origin, func = func, propagate = attr_aspects, toolchains = [str(x) for x in toolchains_aspects], unsupported = unsupported)
+    requirements = _requirements(toolchains) if toolchains else None
+    if requirements:
+        requirements["owner"] = forge_label(":_")
+    return dict(origin = origin, func = func, requirements = requirements, propagate = attr_aspects, toolchains = [str(x) for x in toolchains_aspects], unsupported = unsupported)
 
 def attribute(kind):
     def make(default = None, **kwargs):
@@ -434,7 +437,23 @@ def _matches_providers(info, requirements):
     alternatives = requirements if type(requirements[0]) == "list" else [requirements]
     return any([all([p in info for p in group]) for group in alternatives])
 
-def apply_aspect(spec, nodes, providers, owners, previous):
+def _toolchain_providers(group, providers):
+    selected = {}
+    for key, binding in group.get("types", {}).items():
+        if binding == None:
+            selected[key] = None
+            continue
+        target = binding["provider_target"]
+        info = providers.get(target, {}).get(platform_common.ToolchainInfo)
+        if info == None:
+            fail("missing ToolchainInfo from " + target)
+        selected[key] = info
+    for canonical, key in group.get("canonical_types", {}).items():
+        selected[canonical] = selected[key]
+    return selected | {forge_label_value(k): v for k, v in selected.items()}
+
+def apply_aspect(spec, nodes, providers, owners, previous, bindings):
+    selected = _toolchain_providers(bindings or {}, providers)
     results = {}
     for node in nodes:
         label = node["label"]
@@ -471,6 +490,7 @@ def apply_aspect(spec, nodes, providers, owners, previous):
         attrs["name"] = label.rsplit(":", 1)[1]
         ctx = struct(
             label = forge_label_value(label),
+            toolchains = selected,
             bin_dir = struct(path = "bazel-out/forge/bin"),
             configuration = struct(host_path_separator = ":", is_tool_configuration = _is_tool_configuration),
             rule = struct(kind = node["kind"], attr = struct(**attrs), toolchains = forge_groups(dict(toolchains, toolchain_types = lambda: toolchains.keys()), None)),
@@ -636,20 +656,6 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
             short = mode.startswith("rootpath") or (short_paths and mode.startswith("location"))
             text += " ".join([_short_path(p) if short else p for p in paths]) + rest
         return text
-    def toolchain_providers(group):
-        selected = {}
-        for key, binding in group.get("types", {}).items():
-            if binding == None:
-                selected[key] = None
-                continue
-            target = binding["provider_target"]
-            info = providers.get(target, {}).get(platform_common.ToolchainInfo)
-            if info == None:
-                fail("missing ToolchainInfo from " + target)
-            selected[key] = info
-        for canonical, key in group.get("canonical_types", {}).items():
-            selected[canonical] = selected[key]
-        return selected | {forge_label_value(k): v for k, v in selected.items()}
     bindings = bindings or {}
     groups = bindings.get("exec_groups", {})
     def execution(options):
@@ -794,8 +800,8 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
         var = variables,
         bin_dir = struct(path = bin_dir),
         genfiles_dir = struct(path = bin_dir),
-        toolchains = toolchain_providers(bindings),
-        exec_groups = {name: struct(toolchains = toolchain_providers(group)) for name, group in groups.items()},
+        toolchains = _toolchain_providers(bindings, providers),
+        exec_groups = {name: struct(toolchains = _toolchain_providers(group, providers)) for name, group in groups.items()},
         actions = actions,
         runfiles = collect_runfiles,
         expand_location = expand_location,
