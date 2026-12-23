@@ -248,7 +248,7 @@ with tempfile.TemporaryDirectory() as work:
         header = f"{name:<16}{0:<12}{0:<6}{0:<6}{100644:<8}{len(data):<10}`\n"
         return header.encode() + data + b"\n" * (len(data) % 2)
 
-    def package(target):
+    def package(target, kind="deb", compression="zst"):
         buf = io.BytesIO()
         with tarfile.open(fileobj=buf, mode="w") as archive:
             item = tarfile.TarInfo("./usr/src/header")
@@ -261,12 +261,18 @@ with tempfile.TemporaryDirectory() as work:
         data = buf.getvalue()
         frame = b"\x28\xb5\x2f\xfd\x60" + (len(data)-256).to_bytes(2, "little")
         frame += (len(data)*8 + 1).to_bytes(3, "little") + data
+        if compression == "xz":
+            import lzma
+            frame = lzma.compress(data)
+        elif compression == "gz":
+            import gzip
+            frame = gzip.compress(data)
         archive = src / "payload.deb"
-        archive.write_bytes(b"!<arch>\n" + member("debian-binary", b"2.0\n") + member("data.tar.zst", frame))
+        archive.write_bytes(b"!<arch>\n" + member("debian-binary", b"2.0\n") + member("data.tar." + compression, frame))
         (src / "repo.bzl").write_text(f'''
 def _make(ctx):
-    ctx.download_and_extract("{archive.as_uri()}", output="deb", type="deb", sha256="{pin(archive)}")
-    ctx.extract("deb/data.tar.zst")
+    ctx.download_and_extract("{archive.as_uri()}", output="deb", type="{kind}", sha256="{pin(archive)}")
+    ctx.extract("deb/data.tar.{compression}")
     ctx.delete("deb")
     ctx.file("BUILD", 'exports_files(["lib/link"])')
 pkg = repository_rule(implementation=_make)
@@ -278,8 +284,13 @@ pkg(name="headers")
 ''')
     (src / "BUILD").write_text('genrule(name="out",srcs=["@headers//:lib/link"],outs=["value"],cmd="cat $(SRCS) > $@")')
     cmd = [forge, "build", "//:out", "--src", src, "--cache", src / "cache", "--offline", "--adapters=none"]
-    for target in ["/usr/src/header", "../usr/src/header"]:
-        package(target)
+    for target, kind, compression in [
+        ("/usr/src/header", "deb", "zst"),
+        ("../usr/src/header", "ar", "xz"),
+        ("../usr/src/header", ".ar", "gz"),
+        ("../usr/src/header", "deb", "zst"),
+    ]:
+        package(target, kind, compression)
         path = Path(subprocess.check_output(cmd, text=True).strip())
         assert (path / "value").read_bytes() == b"demo"
     definition = src / "repo.bzl"

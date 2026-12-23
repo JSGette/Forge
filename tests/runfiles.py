@@ -113,6 +113,8 @@ cat "$RUNFILES_DIR/_main/tool/alias"
     return [DefaultInfo(files=depset([other, f]), executable=f, runfiles=ctx.runfiles(files=[ctx.file.src,alias]))]
 make_tool = rule(implementation=_tool, executable=True, attrs={"src":attr.label(allow_single_file=True), "dest":attr.string()})
 def _use(ctx):
+    if ctx.attr.tool.files_to_run.executable.path != ctx.executable.tool.path:
+        fail("missing executable on target")
     ctx.actions.run(executable=ctx.executable.tool, outputs=[ctx.outputs.out], arguments=[ctx.outputs.out])
 use = rule(implementation=_use, attrs={"tool":attr.label(executable=True,cfg="exec"), "out":attr.output()})
 ''')

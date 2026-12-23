@@ -213,11 +213,11 @@ fn deb_payload(data: &[u8]) -> Result<&[u8]> {
         .context("expected a data.tar.xz member")
 }
 
-pub(super) fn deb_members(data: &[u8]) -> Result<Vec<(&str, &[u8])>> {
+pub(super) fn ar_members(data: &[u8]) -> Result<Vec<(&str, &[u8])>> {
     let mut members = vec![];
     let mut ar = data
         .strip_prefix(b"!<arch>\n")
-        .context("invalid Debian archive")?;
+        .context("invalid ar archive")?;
     while let Some(header) = ar.get(..60) {
         ensure!(&header[58..] == b"`\n", "invalid ar header");
         let len = std::str::from_utf8(&header[48..58])?
@@ -237,6 +237,11 @@ pub(super) fn deb_members(data: &[u8]) -> Result<Vec<(&str, &[u8])>> {
             .context("truncated ar padding")?;
     }
     ensure!(ar.is_empty(), "truncated ar header");
+    Ok(members)
+}
+
+pub(super) fn deb_members(data: &[u8]) -> Result<Vec<(&str, &[u8])>> {
+    let members = ar_members(data)?;
     ensure!(
         members
             .first()

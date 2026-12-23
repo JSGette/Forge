@@ -477,7 +477,7 @@ pub fn op(
             }
             Err(last)
         }
-        "extract" if matches!(s(&spec["type"]), "deb" | ".deb") => {
+        "extract" if matches!(s(&spec["type"]), "deb" | ".deb" | "ar" | ".ar") => {
             ensure!(
                 s(&spec["strip_prefix"]).is_empty(),
                 "deb strip_prefix is unsupported"
@@ -490,7 +490,12 @@ pub fn op(
             } else {
                 relative(path)?
             };
-            for (name, data) in fetch::deb_members(&bytes)? {
+            let members = if s(&spec["type"]).ends_with("deb") {
+                fetch::deb_members(&bytes)?
+            } else {
+                fetch::ar_members(&bytes)?
+            };
+            for (name, data) in members {
                 let target = prefix.join(name);
                 let key = target.to_str().context("archive file name")?;
                 ensure!(out.get(key).is_none(), "duplicate ar member {key}");
@@ -502,15 +507,25 @@ pub fn op(
             let root = reg.archive(spec, "", inputs)?;
             snapshot(&root, path, root.file_name().and_then(|v| v.to_str()))
         }
-        "extract_archive" if path.ends_with(".tar.zst") => {
+        "extract_archive"
+            if [".tar.zst", ".tar.xz", ".tar.gz", ".tar"]
+                .iter()
+                .any(|suffix| path.ends_with(suffix)) =>
+        {
             ensure!(
                 spec["rename_files"]
                     .as_object()
                     .is_some_and(|v| v.is_empty()),
-                "rename_files is unsupported for tar.zst"
+                "rename_files is unsupported for tar"
             );
             let archive = bytes(cfg, &spec["archive"])?;
-            extract_zstd(cfg, &archive, s(&spec["output"]), s(&spec["strip_prefix"]))
+            extract_tar(
+                cfg,
+                path,
+                &archive,
+                s(&spec["output"]),
+                s(&spec["strip_prefix"]),
+            )
         }
         "extract_archive" => {
             ensure!(
@@ -734,7 +749,7 @@ fn link_target(name: &Path, link: &Path) -> Result<PathBuf> {
     Ok(dst)
 }
 
-fn extract_zstd(cfg: &Config, archive: &[u8], output: &str, strip: &str) -> Result<J> {
+fn extract_tar(cfg: &Config, name: &str, archive: &[u8], output: &str, strip: &str) -> Result<J> {
     let subtree = if strip.is_empty() {
         PathBuf::new()
     } else {
@@ -747,11 +762,21 @@ fn extract_zstd(cfg: &Config, archive: &[u8], output: &str, strip: &str) -> Resu
     };
     let store = cfg.cache.join("bzlmod/repos");
     fs::create_dir_all(&store)?;
-    let id = sha(format!("tar.zst:{strip}:{}", sha(archive)));
+    let id = sha(serde_json::to_vec(&(name, strip, sha(archive)))?);
     let root = store.join(&id);
     let temp = tempfile::tempdir_in(&store)?;
-    let stream = ruzstd::decoding::StreamingDecoder::new_with_max_window_size(archive, 128 << 20)
-        .map_err(|e| anyhow!("zstd: {e}"))?;
+    let stream: Box<dyn std::io::Read + '_> = if name.ends_with(".tar.xz") {
+        Box::new(lzma_rust2::XzReader::new(archive, false))
+    } else if name.ends_with(".tar.gz") {
+        Box::new(flate2::read::GzDecoder::new(archive))
+    } else if name.ends_with(".tar.zst") {
+        Box::new(
+            ruzstd::decoding::StreamingDecoder::new_with_max_window_size(archive, 128 << 20)
+                .map_err(|e| anyhow!("zstd: {e}"))?,
+        )
+    } else {
+        Box::new(archive)
+    };
     let mut tar = tar::Archive::new(stream);
     let mut files = json!({});
     for entry in tar.entries()? {

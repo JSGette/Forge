@@ -118,6 +118,8 @@ local_path_override(module_name="fixture",path="dep")
     (dep / "owner.bzl").write_text("""
 Owner = provider(fields=["label"])
 def _owner(ctx):
+    if ctx.label.workspace_root != "_forge_external/" + ctx.label.repo_name:
+        fail("bad canonical workspace root", ctx.label.workspace_root)
     return [Owner(label=ctx.label)]
 owner = rule(implementation=_owner)
 """)

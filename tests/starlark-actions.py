@@ -25,6 +25,10 @@ def _pair(ctx):
         fail("bad make variable expansion")
     f = ctx.outputs.header
     g, log = ctx.outputs.parts
+    if type(ctx.attr.header) != "Label" or ctx.attr.header.name != "a/file" or ctx.attr.header.package != "pkg":
+        fail("expected output label")
+    if [v.name for v in ctx.attr.parts] != ["b/file", "build.log"]:
+        fail("expected output labels")
     tmp = ctx.actions.declare_file("generated.in", sibling=f)
     if tmp.dirname != f.dirname or tmp.is_source or ctx.file.src.extension != "in":
         fail("bad file metadata")
@@ -304,16 +308,21 @@ def _impl(ctx):
         command="cat $1 $2 > $3 && printf done >> $3",
     )
     ctx.actions.symlink(output=linked, target_file=stamped, use_exec_root_for_source=False)
+    repeated = ctx.actions.declare_shareable_artifact(ctx.attr.dest)
+    ctx.actions.symlink(output=repeated, target_file=ctx.info_file if ctx.attr.name == "conflict" else stamped)
     return [DefaultInfo(files=depset([linked]))]
 link_rule = rule(implementation=_impl, attrs={"dest":attr.string()})
 ''')
     (pkg / "BUILD").write_text('''load(":rules.bzl", "link_rule")
 link_rule(name="ok", dest="_solib/test.so")
 link_rule(name="outside", dest="../../bad")
+link_rule(name="conflict", dest="_solib/test.so")
 ''')
     cmd = [forge, "build", "--src", src, "--cache", src / "cache", "--offline", "--adapters=none"]
     result = Path(subprocess.check_output(cmd + ["//pkg:ok"], text=True).strip())
     assert [f.read_text() for f in result.rglob("*") if f.is_file()] == ["done"]
+    bad = subprocess.run(cmd + ["//pkg:conflict"], text=True, capture_output=True)
+    assert bad.returncode and "conflicting symlinks" in bad.stderr, bad.stderr
     bad = subprocess.run(cmd + ["//pkg:outside"], text=True, capture_output=True)
     assert bad.returncode and "invalid output name" in bad.stderr, bad.stderr
 print("Unstamped action inputs and shared link outputs passed")

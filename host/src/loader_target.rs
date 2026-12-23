@@ -13,6 +13,7 @@ pub(super) struct Target<'v> {
     pub label: String,
     pub providers: Value<'v>,
     pub files: Value<'v>,
+    pub files_to_run: Value<'v>,
 }
 impl std::fmt::Display for Target<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -39,6 +40,7 @@ impl<'v> StarlarkValue<'v> for Target<'v> {
     fn get_attr(&self, name: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match name {
             "files" => Some(self.files),
+            "files_to_run" => Some(self.files_to_run),
             "label" => {
                 Some(heap.alloc_simple(crate::bzlmod::label::TagLabel::from_target(&self.label)))
             }
@@ -46,7 +48,7 @@ impl<'v> StarlarkValue<'v> for Target<'v> {
         }
     }
     fn dir_attr(&self) -> Vec<String> {
-        vec!["files".into(), "label".into()]
+        vec!["files".into(), "files_to_run".into(), "label".into()]
     }
 }
 

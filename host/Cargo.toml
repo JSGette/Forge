@@ -35,7 +35,7 @@ opt-level = 2
 debug = 0
 
 [features]
-standalone = ["dep:lzma-rust2", "dep:toml"]
+standalone = ["dep:toml"]
 
 [dependencies.libc]
 version = "0.2"
@@ -51,7 +51,6 @@ default-features = false
 
 [dependencies.lzma-rust2]
 version = "0.16"
-optional = true
 default-features = false
 features = ["std", "xz"]
 

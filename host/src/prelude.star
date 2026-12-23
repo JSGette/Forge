@@ -308,7 +308,7 @@ def file(p, owner, directory = False):
         extension = base.rpartition(".")[2] if "." in base else "",
         is_source = not p.startswith("bazel-out/forge/bin/"),
         is_directory = directory,
-        owner = struct(package = package, workspace_name = repo, repo_name = repo, workspace_root = "external/" + repo if repo else ""),
+        owner = struct(package = package, workspace_name = repo, repo_name = repo, workspace_root = "_forge_external/" + repo if repo else ""),
     )
 
 def path(x):
@@ -421,7 +421,7 @@ def _edge_info(edge, providers, owners):
     return info
 
 def _edge_target(label, info):
-    return forge_target(label, info, getattr(info[DefaultInfo], "files", depset()))
+    return forge_target(label, info, getattr(info[DefaultInfo], "files", depset()), info[DefaultInfo].files_to_run)
 
 def _is_tool_configuration():
     return False
@@ -512,6 +512,8 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
             relative = sibling.path.removeprefix(bin_dir + "/").rpartition("/")[0]
             parent = bin_dir + ("/" + relative if relative else "")
         result = file((parent + "/" if parent else "") + name, pkg, tree)
+        if shareable and result.path in shared:
+            return declared[result.path]
         if result.path in declared:
             fail("duplicate declared output " + result.path)
         declared[result.path] = result
@@ -566,8 +568,10 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
                     # An attribute transition exposes a list even for a single configuration.
                     attrs[k] = targets
         elif kind == "output":
+            attrs[k] = forge_label_value(str(target).rsplit(":", 1)[0] + ":" + values[k]) if values.get(k) != None else None
             outputs[k] = declare_file(values[k]) if values.get(k) != None else None
         elif kind == "output_list":
+            attrs[k] = [forge_label_value(str(target).rsplit(":", 1)[0] + ":" + name) for name in values.get(k, [])]
             outputs[k] = [declare_file(name) for name in values.get(k, [])]
         else:
             attrs[k] = values.get(k, _empty_attr(kind))
@@ -748,6 +752,7 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
             substitutions.update(computed_substitutions.entries)
         commands.append(dict(mnemonic = "TemplateExpand", template = template.path, inputs = [template.path], substitutions = substitutions, executable = is_executable, outputs = [output.path]))
     symlinks = {}
+    shared_links = {}
     def declare_symlink(filename, sibling = None):
         out = declare_file(filename, sibling)
         symlinks[out.path] = True
@@ -760,7 +765,14 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
             return
         if target_file == None or target_path != None or kwargs:
             fail("symlink requires a declared target_file")
-        commands.append(dict(mnemonic = "Symlink", link = target_file.path, executable = is_executable, inputs = [target_file.path], outputs = [output.path]))
+        command = dict(mnemonic = "Symlink", link = target_file.path, executable = is_executable, inputs = [target_file.path], outputs = [output.path])
+        if output.path in shared:
+            if output.path in shared_links:
+                if shared_links[output.path] != command:
+                    fail("conflicting symlinks for " + output.path)
+                return
+            shared_links[output.path] = command
+        commands.append(command)
     actions = struct(declare_shareable_artifact = declare_shareable_artifact, declare_directory = declare_directory, declare_symlink = declare_symlink, template_dict = template_dict, run = run, run_shell = run_shell, write = write, args = make_args, declare_file = declare_file, expand_template = expand_template, symlink = symlink)
     ctx = struct(
         label = target,

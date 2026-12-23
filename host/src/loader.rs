@@ -458,12 +458,14 @@ fn bindings(builder: &mut GlobalsBuilder) {
         label: &str,
         providers: Value<'v>,
         files: Value<'v>,
+        files_to_run: Value<'v>,
         heap: starlark::values::Heap<'v>,
     ) -> anyhow::Result<Value<'v>> {
         Ok(heap.alloc_complex_no_freeze(target::Target {
             label: label.to_owned(),
             providers,
             files,
+            files_to_run,
         }))
     }
     fn forge_default_parameters(callback: Value) -> anyhow::Result<Vec<String>> {
