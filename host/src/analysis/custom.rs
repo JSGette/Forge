@@ -425,6 +425,7 @@ impl Mapping<'_> {
         // Preserve the path list even for a single grouped output. A consumer
         // may request only the provider metadata, leaving no files to stage.
         if action["directories"].is_array()
+            || (!is_root && declared.iter().any(|path| !published.contains(path)))
             || published.len() != 1
             || action["output_groups"].is_object()
             || action["copies"].is_object()
@@ -604,10 +605,33 @@ fn stage_forwarded_inputs(actions: &mut serde_json::Map<String, J>, key: &str) -
 
     let mut sources = Vec::new();
     let mut deps = IndexMap::new();
+    let mut promoted = Vec::new();
     let mut stack: Vec<_> = direct.keys().collect();
     let mut seen: HashSet<_> = stack.iter().copied().collect();
     while let Some(id) = stack.pop() {
         let ancestor = &actions[id];
+        // A custom provider may carry a generated File outside DefaultInfo
+        // and OutputGroupInfo. Publish it only if a consuming command asks
+        // for its path and the producer is in this consumer's closure.
+        for path in list(&ancestor["commands"])
+            .iter()
+            .flat_map(|step| list(&step["outputs"]))
+        {
+            if missing.remove(s(path))
+                && !deps
+                    .get(id)
+                    .is_some_and(|paths| dependency_paths(paths).any(|p| p == s(path)))
+            {
+                let paths = deps
+                    .entry(id.clone())
+                    .or_insert_with(|| direct.get(id).cloned().unwrap_or_else(|| json!([])));
+                paths
+                    .as_array_mut()
+                    .context("expected generated file dependency")?
+                    .push(path.clone());
+                promoted.push((id.clone(), path.clone()));
+            }
+        }
         for source in list(&ancestor["sources"]) {
             if missing.remove(s(source)) {
                 sources.push(source.clone());
@@ -640,6 +664,15 @@ fn stage_forwarded_inputs(actions: &mut serde_json::Map<String, J>, key: &str) -
                     deps.insert(dep.clone(), J::Array(selected));
                 }
             }
+        }
+    }
+    for (id, path) in promoted {
+        let producer = &mut actions[&id];
+        let outputs = producer["outputs"]
+            .as_array_mut()
+            .context("expected generated outputs")?;
+        if !outputs.contains(&path) {
+            outputs.push(path);
         }
     }
     let action = &mut actions[key];

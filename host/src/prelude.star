@@ -141,6 +141,12 @@ def rule(implementation, attrs = {}, **kwargs):
         if kw.get("_forge_inherit_attrs"):
             return {k: spec for k, spec in attrs.items() if not k.startswith("_")}
         values = dict(defaults)
+        # The common BUILD attribute supplies make variables. Toolchain
+        # type requirements come separately from the rule declaration.
+        instance_schema = schema
+        if kw.get("toolchains") != None and "toolchains" not in schema:
+            values["_forge_variable_sources"] = kw.pop("toolchains")
+            instance_schema = dict(schema, _forge_variable_sources = "label_list")
         if toolchain_owner != None:
             values["_forge_toolchain_owner"] = toolchain_owner
         if type(implicit) != "dict":
@@ -211,7 +217,7 @@ def rule(implementation, attrs = {}, **kwargs):
                 values["_forge_unsupported"] = "feature flag transition via " + kwargs["cfg"]._feature_flag_attribute
             else:
                 values["_forge_platform"] = kwargs["cfg"](struct(**values))
-        forge_record(kind, values, schema, (origin, func))
+        forge_record(kind, values, instance_schema, (origin, func))
     return register
 
 def select(options, no_match_error = ""):
@@ -263,9 +269,12 @@ def file(p, owner, directory = False):
     repo, package = _owner_package(owner)
     short = _short_path(p)
     base = p.split("/")[-1]
+    root = "bazel-out/forge/bin" if p.startswith("bazel-out/forge/bin/") else ""
+    if root and p.startswith(root + "/_forge_external/"):
+        root += "/_forge_external/" + p.split("/")[4]
     return struct(
         _forge_file = True,
-        root = struct(path = "bazel-out/forge/bin" if p.startswith("bazel-out/forge/bin/") else ""),
+        root = struct(path = root),
         path = p,
         short_path = short,
         dirname = p.rpartition("/")[0],
@@ -506,6 +515,10 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
         else:
             empty = {"string": "", "bool": False, "int": 0, "string_list": [], "int_list": [], "string_dict": {}, "string_list_dict": {}}
             attrs[k] = values.get(k, empty.get(kind))
+    for source in attrs.pop("_forge_variable_sources", []):
+        if platform_common.TemplateVariableInfo not in source:
+            fail("expected TemplateVariableInfo from " + str(source.label))
+        variables.update(source[platform_common.TemplateVariableInfo].variables)
     def expand_make_variables(attribute_name, command, additional_substitutions):
         env = dict(variables)
         env.update(additional_substitutions)
@@ -522,13 +535,19 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
         return text[1:]
     def expand_location(input, targets = [], short_paths = False):
         # Label resolution has already happened on the dependency edges.
-        locations = {edge.get("spec", edge["key"]): edge["files"] for entries in edges.values() for edge in entries}
+        locations = {}
+        for entries in edges.values():
+            for edge in entries:
+                locations[edge["label"]] = edge["files"]
+                locations[edge.get("spec", edge["key"])] = edge["files"]
+        for out in predeclared:
+            locations["//" + pkg + ":" + out.path.removeprefix(directory + "/")] = [out.path]
         parts = input.split("$(")
         text = parts[0]
         for part in parts[1:]:
             expression, close, rest = part.partition(")")
             mode, space, spec = expression.partition(" ")
-            if mode not in ["location", "locations"] or not space or not close:
+            if mode not in ["location", "locations", "execpath", "execpaths", "rootpath", "rootpaths"] or not space or not close:
                 text += "$(" + part
                 continue
             spec = spec.strip()
@@ -539,9 +558,10 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
             if spec not in locations:
                 fail("undeclared location " + spec)
             paths = locations[spec]
-            if mode == "location" and len(paths) != 1:
+            if not mode.endswith("s") and len(paths) != 1:
                 fail("location requires one file for " + spec)
-            text += " ".join([_short_path(p) if short_paths else p for p in paths]) + rest
+            short = mode.startswith("rootpath") or (short_paths and mode.startswith("location"))
+            text += " ".join([_short_path(p) if short else p for p in paths]) + rest
         return text
     def toolchain_providers(group):
         selected = {}
@@ -657,7 +677,7 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
         out = declare_file(filename, sibling)
         symlinks[out.path] = True
         return out
-    def symlink(output, target_file = None, target_path = None, is_executable = False, progress_message = None, **kwargs):
+    def symlink(output, target_file = None, target_path = None, is_executable = False, progress_message = None, use_exec_root_for_source = False, **kwargs):
         if output.path in symlinks:
             if target_file != None or not target_path or target_path.startswith("/") or is_executable or kwargs:
                 fail("expected a relative runfile symlink")

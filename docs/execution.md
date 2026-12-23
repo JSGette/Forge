@@ -29,7 +29,7 @@ For compatibility, the parser skips [known obsolete flags](../host/src/obsolete_
 
 ## Starlark rules and output groups
 
-The [action examples](../tests/starlark-actions.py) cover `attr.output`, `attr.output_list`, `ctx.outputs` and `ctx.actions.declare_file` with an optional sibling. Predeclared files have individual BUILD labels. A rule can return a subset through `DefaultInfo(files=depset(...))`. That subset determines what a consumer sees through the rule label. An explicit file label still selects the named output even when the default set is empty. Private intermediate files stay in the action workspace. A provider-only rule can have an empty result directory.
+The [action examples](../tests/starlark-actions.py) cover `attr.output`, `attr.output_list`, `ctx.outputs` and `ctx.actions.declare_file` with an optional sibling. Predeclared files have individual BUILD labels. A rule can return a subset through `DefaultInfo(files=depset(...))`. That subset determines what a consumer sees through the rule label. An explicit file label still selects the named output even when the default set is empty. Private intermediate files stay in the action workspace. A generated file passed through a custom provider is published to the local cache when a downstream command explicitly requests it. It remains outside the default output set. A provider-only rule can have an empty result directory.
 
 Use `ctx.actions.declare_directory` to publish a tree of regular files and directories. The action must create the directory. Forge validates the tree before publication and includes nested files in the local cache digest. Tree outputs cannot contain symlinks or overlap other declared outputs. Pass the tree path as a single argument with `expand_directories = False`. Automatic expansion into individual files is unsupported.
 
@@ -41,7 +41,7 @@ Use `ctx.actions.args()` with `add`, `add_all` and `add_joined` for argument lis
 
 When a rule uses a generated program through `ctx.executable` or `DefaultInfo.files_to_run`, Forge stages that program’s runtime inputs beside the executable under `<executable>.runfiles`. Main-workspace files live in `_main/` and external files live under their canonical repository names. A change to a tool’s runfiles invalidates the consuming command.
 
-`ctx.expand_make_variables` expands `$(NAME)` from `ctx.var` and the supplied substitutions. `ctx.expand_location` resolves declared dependency labels and supports `short_paths=True`. The available files come from the rule's label attributes. Forge uses eager, deduplicated lists for `depset` and exposes `to_list()`. Use `ctx.attr.src[DefaultInfo].files` or `ctx.files.src` for the dependency's files.
+`ctx.expand_make_variables` expands `$(NAME)` from `ctx.var` and the supplied substitutions. The common `toolchains` attribute on a rule instance can provide variables via `platform_common.TemplateVariableInfo`. `ctx.expand_location` resolves declared dependencies and predeclared outputs. It supports `short_paths=True` and the singular and plural forms of `location`, `execpath` and `rootpath`. Forge uses eager, deduplicated lists for `depset` and exposes `to_list()`. Use `ctx.attr.src[DefaultInfo].files` or `ctx.files.src` for the dependency's files.
 
 For example, put the following in `generate.bzl`.
 

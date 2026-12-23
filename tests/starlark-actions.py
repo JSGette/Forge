@@ -41,6 +41,12 @@ def _manifest(ctx):
     all = depset(transitive=deps)
     if ctx.expand_location("$(locations :pair)", short_paths=True) != "pkg/a/file pkg/b/file":
         fail("bad location expansion")
+    if ctx.expand_location("$(execpaths :pair)", short_paths=True) != " ".join([f.path for f in ctx.attr.srcs[0][DefaultInfo].files.to_list()]):
+        fail("expected execution paths")
+    if ctx.expand_location("$(rootpaths :pair)") != "pkg/a/file pkg/b/file":
+        fail("expected runfiles paths")
+    if ctx.expand_location("$(execpath " + ctx.outputs.list.basename + ")") != ctx.outputs.list.path:
+        fail("expected predeclared output path")
     lines = ctx.actions.args().add("--mode", ctx.var["COMPILATION_MODE"], format="mode=%s")
     lines.add_all("--items", all, map_each=lambda f: f.basename,
         before_each="-f", uniquify=True, terminate_with="--")
@@ -166,13 +172,13 @@ with tempfile.TemporaryDirectory() as work:
     (dep / "pkg").mkdir(parents=True)
     (dep / "MODULE.bazel").write_text('module(name="example",version="1")')
     (dep / "pkg/data").write_text("ok")
-    (dep / "pkg/BUILD").write_text('exports_files(["data"])')
+    (dep / "pkg/BUILD").write_text('exports_files(["data"])\ngenrule(name="header", outs=["include/auto.h"],cmd="echo ok > $@")')
     (src / "MODULE.bazel").write_text('''
 module(name="root")
 bazel_dep(name="example",repo_name="alias",version="1")
 local_path_override(module_name="example",path="dep")
 ''')
-    (src / "BUILD").write_text('load(":defs.bzl","check")\ncheck(name="probe",src="@alias//pkg:data",out="result")')
+    (src / "BUILD").write_text('load(":defs.bzl","check")\ncheck(name="probe",src="@alias//pkg:data",header="@alias//pkg:header",out="result")')
     (src / "defs.bzl").write_text('''
 def _check(ctx):
     f = ctx.file.src
@@ -181,8 +187,11 @@ def _check(ctx):
     expected = "../" + f.owner.workspace_name + "/pkg/data"
     if f.short_path != expected or ctx.expand_location("$(location @alias//pkg:data)", short_paths=True) != expected:
         fail("bad short path " + f.short_path)
+    header = ctx.file.header
+    if header.is_source or header.path.removeprefix(header.root.path + "/") != "pkg/include/auto.h":
+        fail("bad generated artifact root " + header.root.path)
     ctx.actions.write(ctx.outputs.out, "ok")
-check = rule(implementation=_check, attrs={"src":attr.label(), "out":attr.output()})
+check = rule(implementation=_check, attrs={"src":attr.label(), "header":attr.label(), "out":attr.output()})
 ''')
     out = Path(subprocess.check_output([forge, "build", "//:probe", "--src", src,
                "--cache", src / "cache", "--offline", "--adapters=none"], text=True).strip())
@@ -288,7 +297,7 @@ def _impl(ctx):
         arguments=[ctx.info_file.path, ctx.version_file.path, stamped.path],
         command="cat $1 $2 > $3 && printf done >> $3",
     )
-    ctx.actions.symlink(output=linked, target_file=stamped)
+    ctx.actions.symlink(output=linked, target_file=stamped, use_exec_root_for_source=False)
     return [DefaultInfo(files=depset([linked]))]
 link_rule = rule(implementation=_impl, attrs={"dest":attr.string()})
 ''')
@@ -302,3 +311,43 @@ link_rule(name="outside", dest="../../bad")
     bad = subprocess.run(cmd + ["//pkg:outside"], text=True, capture_output=True)
     assert bad.returncode and "invalid output name" in bad.stderr, bad.stderr
 print("Unstamped action inputs and shared link outputs passed")
+
+# A generated file can reach multiple consumers through a provider, even
+# though it is absent from the producer's DefaultInfo and output groups.
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    (src / "rules.bzl").write_text('''
+Manifest = provider(fields=["file"])
+def _make(ctx):
+    f = ctx.actions.declare_file("metadata")
+    ctx.actions.write(f, "imports")
+    ctx.actions.write(ctx.outputs.out, "public")
+    return [Manifest(file=f), DefaultInfo(files=depset([ctx.outputs.out]))]
+make = rule(implementation=_make, attrs={"out":attr.output()})
+def _relay(ctx):
+    return [ctx.attr.source[Manifest], platform_common.TemplateVariableInfo({"DIR":"prefix"})]
+relay = rule(implementation=_relay, attrs={"source":attr.label()})
+def _read(ctx):
+    f = ctx.attr.source[Manifest].file
+    prefix = ctx.expand_make_variables("args", "$(DIR)", {})
+    if ctx.var["DIR"] != prefix:
+        fail("missing toolchain variable")
+    ctx.actions.run_shell(inputs=[f], outputs=[ctx.outputs.out],
+                          arguments=[f.path, ctx.outputs.out.path, prefix],
+                          command="printf $3 > $2 && cat $1 >> $2")
+read = rule(implementation=_read, attrs={"source":attr.label(), "out":attr.output()})
+''')
+    (src / "BUILD").write_text('''
+load(":rules.bzl", "make", "relay", "read")
+make(name="producer",out="visible")
+relay(name="middle",source=":producer")
+read(name="one",source=":middle",out="first",toolchains=[":middle"])
+read(name="two",source=":middle",out="second",toolchains=[":middle"])
+genrule(name="joined",srcs=[":one",":two"],outs=["both"],cmd="cat $(SRCS) > $@")
+''')
+    cmd = [forge, "build", "--src", src, "--cache", src / "cache", "--offline", "--adapters=none"]
+    result = Path(subprocess.check_output(cmd + ["//:joined"], text=True).strip())
+    assert (result / "both").read_text() == "prefiximportsprefiximports"
+    result = Path(subprocess.check_output(cmd + ["//:producer"], text=True).strip())
+    assert [f.name for f in result.iterdir()] == ["visible"]
+print("Provider-only generated inputs and template variables passed")
