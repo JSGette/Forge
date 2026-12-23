@@ -25,9 +25,9 @@ def use_repo_rule(bzl_file, rule_name):
         forge_events.append(dict(op = "repository", file = bzl_file, rule = rule_name, attrs = kwargs))
     return apply
 
-def _tag(ext, tag):
+def _tag(ext, tag, dev):
     def apply(**attrs):
-        forge_events.append(dict(op = "tag", ext = ext, tag = tag, attrs = attrs))
+        forge_events.append(dict(op = "tag", ext = ext, tag = tag, attrs = attrs, dev = dev))
     return apply
 
 def use_extension(extension_bzl_file, extension_name, **kwargs):
@@ -35,7 +35,7 @@ def use_extension(extension_bzl_file, extension_name, **kwargs):
     if kwargs.get("isolate", False):
         ext += "#" + str(len(forge_events))
     forge_events.append(dict(op = "extension", ext = ext, attrs = kwargs))
-    return struct(_id = ext, **{k: _tag(ext, k) for k in _methods})
+    return struct(_id = ext, **{k: _tag(ext, k, kwargs.get("dev_dependency", False)) for k in _methods})
 
 def use_repo(extension_proxy, *args, **kwargs):
     forge_events.append(dict(op = "use_repo", ext = extension_proxy._id, args = list(args), attrs = kwargs))

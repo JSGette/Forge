@@ -133,14 +133,17 @@ fn restrict(work: &Path, reads: BTreeSet<PathBuf>) -> Result<()> {
 pub fn repository() -> Result<()> {
     use std::os::unix::process::CommandExt;
     let work = env::current_dir()?;
+    let mut args = env::args().skip(2);
+    let mut reads: BTreeSet<PathBuf> =
+        serde_json::from_str(&args.next().context("missing repository inputs")?)?;
+    reads.insert(env::current_exe()?);
     if env::args().nth(1).as_deref() == Some("__repo")
-        && let Err(e) = restrict(&work, BTreeSet::from([env::current_exe()?]))
+        && let Err(e) = restrict(&work, reads)
     {
         eprintln!("repository sandbox: {e:#}");
         std::process::exit(125);
     }
 
-    let mut args = env::args().skip(2);
     let mut cmd = Command::new(args.next().context("missing program")?);
     let vars: std::collections::BTreeMap<String, String> =
         serde_json::from_str(&args.next_back().context("missing environment")?)?;

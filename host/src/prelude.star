@@ -44,7 +44,8 @@ def analysis_test_transition(settings):
 def transition(implementation, inputs, outputs):
     platform = "//command_line_option:platforms"
     if outputs != [platform] or any([key != platform for key in inputs]):
-        return struct(_unsupported_transition = "configuration transition with outputs " + str(outputs))
+        origin, func, _ = forge_definition(implementation)
+        return struct(_setting_transition = dict(origin = origin, func = func, inputs = inputs, outputs = outputs))
     def apply(attr):
         settings = {"//command_line_option:platforms": [forge_platform()]}
         changed = implementation({key: settings[key] for key in inputs}, attr)
@@ -55,6 +56,17 @@ def transition(implementation, inputs, outputs):
             fail("expected one target platform")
         return value[0]
     return apply
+
+def label_flag(name, build_setting_default, **kwargs):
+    forge_record("alias", dict(name = name, actual = build_setting_default, _forge_label_setting = True), {}, None)
+
+def apply_transition(impl, settings, label_keys, output_keys, attrs):
+    for key in label_keys:
+        settings[key] = forge_label_value(settings[key])
+    changed = impl(settings, struct(**attrs))
+    if type(changed) != "dict" or sorted(changed.keys()) != sorted(output_keys):
+        fail("transition must return one configuration with the declared outputs")
+    return changed
 
 def _as_list(value):
     return value.to_list() if hasattr(value, "to_list") else value
@@ -89,6 +101,8 @@ def depset(direct = [], order = "default", transitive = []):
 
 def builtin(kind):
     def register(*args, **kwargs):
+        if kwargs.get("_forge_display"):
+            return "<built-in rule " + kind + ">"
         forge_record(kind, kwargs, {}, None)
     return register
 
@@ -106,7 +120,7 @@ def attribute(kind):
             default = [forge_label(str(item)) for item in default]
         elif kind == "string_keyed_label_dict" and type(default) == "dict":
             default = {key: forge_label(str(value)) for key, value in default.items()}
-        return (kind, default, kwargs.get("mandatory", False), kwargs.get("aspects", []))
+        return (kind, default, kwargs.get("mandatory", False), kwargs.get("aspects", []), getattr(kwargs.get("cfg"), "_setting_transition", None))
     return make
 
 attr = struct(**{k: attribute(k) for k in ["label", "label_list", "label_keyed_string_dict", "string_keyed_label_dict", "output", "output_list", "string", "bool", "int", "string_list", "int_list", "string_dict", "string_list_dict"]})
@@ -175,10 +189,13 @@ def rule(implementation, attrs = {}, **kwargs):
     defaults = {k: a[1] for k, a in attrs.items() if a[1] != None}
     computed = {k: forge_default_parameters(v) for k, v in defaults.items() if type(v) == "function"}
     aspects = {k: a[3] for k, a in attrs.items() if a[3]}
+    transitions = {k: a[4] for k, a in attrs.items() if len(a) > 4 and a[4] != None}
     setting = kwargs.get("build_setting")
     if setting != None:
         schema["build_setting_default"] = setting.kind
     def register(**kw):
+        if kw.get("_forge_display"):
+            return "<rule " + kind + ">"
         if kw.get("_forge_inherit_attrs"):
             return {k: spec for k, spec in attrs.items() if not k.startswith("_")}
         values = dict(defaults)
@@ -239,9 +256,11 @@ def rule(implementation, attrs = {}, **kwargs):
             default_group = _requirements(kwargs["toolchains"])
             values["toolchains"] = default_group["types"]
             values["_forge_optional_toolchains"] = default_group["optional"]
+        if transitions:
+            values["_forge_attr_transitions"] = transitions
         if kwargs.get("cfg") != None and "_forge_unsupported" not in values:
-            if hasattr(kwargs["cfg"], "_unsupported_transition"):
-                values["_forge_unsupported"] = kwargs["cfg"]._unsupported_transition
+            if hasattr(kwargs["cfg"], "_setting_transition"):
+                values["_forge_transition"] = kwargs["cfg"]._setting_transition
             elif hasattr(kwargs["cfg"], "_feature_flag_attribute"):
                 values["_forge_unsupported"] = "feature flag transition via " + kwargs["cfg"]._feature_flag_attribute
             else:
@@ -425,7 +444,8 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
     files = {}
     single = {}
     repo, package = _owner_package(pkg)
-    target = forge_label_value("@@" + repo + "//" + package + ":" + label.rsplit(":", 1)[1] if repo else label)
+    visible_label = values.get("_forge_original_label", label)
+    target = forge_label_value("@@" + repo + "//" + package + ":" + visible_label.rsplit(":", 1)[1] if repo else visible_label)
     attrs = {"name": target.name}
     outputs = {}
     declared = {}

@@ -219,3 +219,104 @@ multi = module_extension(implementation=_impl, tag_classes={
     failed = subprocess.run(cmd + ["@other//:value"], text=True, capture_output=True)
     assert failed.returncode and "other was requested" in failed.stderr, failed
 print("Extension input ownership tests passed")
+
+# A module extension may use a tool from a resolved dependency. Its inputs
+# must be readable, tracked and protected from writes by the repository sandbox.
+with tempfile.TemporaryDirectory() as work:
+    tmp = Path(work)
+    src, sdk = tmp / "workspace", tmp / "sdk"
+    src.mkdir()
+    sdk.mkdir()
+    (sdk / "MODULE.bazel").write_text('module(name="sdk", version="1")')
+    (sdk / "BUILD").write_text('exports_files(["ROOT", "tool"])')
+    (sdk / "ROOT").touch()
+    tool = sdk / "tool"
+    tool.write_text('#!/bin/sh\nif touch "$0.modified" 2>/dev/null; then exit 1; fi\ncat input > output\n')
+    tool.chmod(0o755)
+    (src / "MODULE.bazel").write_text('''
+module(name="demo")
+bazel_dep(name="sdk",version="1")
+local_path_override(module_name="sdk",path="../sdk")
+ext = use_extension("//:tools.bzl", "tools", dev_dependency=True)
+ext.make(name="result")
+use_repo(ext,"result")
+''')
+    (src / "BUILD").write_text('genrule(name="out",srcs=["@result//:value"],outs=["data"],cmd="cat $(SRCS) > $@")')
+    extension = src / "tools.bzl"
+    extension.write_text('''
+def _repo(ctx):
+    ctx.file("BUILD", 'exports_files(["value"])')
+    ctx.file("value",ctx.attr.value)
+repo = repository_rule(implementation=_repo, attrs={"value": attr.string()})
+def _ext(ctx):
+    tag = ctx.modules[0].tags.make[0]
+    if not ctx.is_dev_dependency(tag):
+        fail("missing dev dependency")
+    tool = ctx.path(Label("@sdk//:ROOT")).dirname.get_child("tool")
+    ctx.watch(tool)
+    sibling = ctx.path(Label("@@//:MODULE.bazel")).dirname.get_child("message")
+    if not sibling.exists or not tool.exists:
+        fail("missing input")
+    ctx.file("input", ctx.read(sibling))
+    result = ctx.execute(["env", "-i", str(tool)])
+    if result.return_code != 0:
+        fail(result.stderr)
+    repo(name=tag.name,value=ctx.read("output"))
+tools = module_extension(implementation=_ext, tag_classes={"make": tag_class(attrs={"name":attr.string()})})
+''')
+    command = [forge, "build", "//:out", "--src", src, "--cache", tmp / "cache",
+               "--offline", "--adapters=none"]
+    for message in ["first", "second"]:
+        (src / "message").write_text(message)
+        result = subprocess.run(command, capture_output=True, text=True)
+        assert not result.returncode, result.stderr
+        assert (Path(result.stdout.strip()) / "data").read_text() == message
+        assert not (sdk / "tool.modified").exists()
+    (src / "message").unlink()
+    (src / "message").symlink_to("/etc/passwd")
+    result = subprocess.run(command, capture_output=True, text=True)
+    assert result.returncode and "escaped workspace" in result.stderr, result
+print("Module extension tool and path tests passed")
+
+# Extension facts belong to the canonical extension ID. A deferred download
+# goes to the private module directory and is available to ctx.execute.
+with tempfile.TemporaryDirectory() as work:
+    import json
+    src = Path(work)
+    payload = src / "payload"
+    payload.write_text("verified")
+    digest = hashlib.sha256(payload.read_bytes()).hexdigest()
+    (src / "MODULE.bazel").write_text('''module(name="demo")
+ext = use_extension("//:metadata.bzl", "metadata")
+use_repo(ext,"result")
+''')
+    (src / "MODULE.bazel.lock").write_text(json.dumps({
+        "lockFileVersion": 26,
+        "facts": {"@@//:metadata.bzl%metadata": {"digest": digest, "url": payload.as_uri()}},
+    }))
+    (src / "BUILD").write_text('genrule(name="out",srcs=["@result//:value"],outs=["data"],cmd="cat $(SRCS) > $@")')
+    (src / "metadata.bzl").write_text('''
+def _repo(ctx):
+    ctx.file("BUILD", 'exports_files(["value"])')
+    ctx.file("value",ctx.attr.value)
+repo = repository_rule(implementation=_repo, attrs={"value": attr.string()})
+def _ext(ctx):
+    item = ctx.path("cache").get_child("mod", "@v", "version.mod")
+    fetch = ctx.download(ctx.facts["url"], output=item, sha256=ctx.facts["digest"], block=False)
+    if not fetch.wait().success:
+        fail("download failed")
+    check = ctx.execute(["cat", str(item)])
+    if check.return_code or check.stdout != ctx.read(item):
+        fail("missing or changed staged download")
+    repo(name="result",value=check.stdout)
+metadata = module_extension(implementation=_ext)
+''')
+    command = [forge, "build", "//:out", "--src", src, "--cache", src / "cache",
+               "--offline", "--adapters=none"]
+    result = subprocess.run(command, capture_output=True, text=True)
+    assert not result.returncode, result.stderr
+    assert (Path(result.stdout.strip()) / "data").read_text() == "verified"
+    payload.write_text("tampered")
+    result = subprocess.run(command, capture_output=True, text=True)
+    assert result.returncode and "checksum" in result.stderr, result
+print("Module extension facts and staged download tests passed")

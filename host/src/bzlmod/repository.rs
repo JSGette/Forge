@@ -5,7 +5,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use starlark::values::{Heap, StarlarkPagablePanic, StarlarkValue, Value, starlark_value};
 
-// Retain the original label for reads, including the caller's repository mapping.
+// Paths are resolved through the module mapping before they reach Starlark.
 #[derive(
     Debug,
     starlark::any::ProvidesStaticType,
@@ -26,23 +26,68 @@ impl std::fmt::Display for RepoPath {
 }
 #[starlark_value(type = "path")]
 impl<'v> StarlarkValue<'v> for RepoPath {
+    fn get_methods() -> Option<&'static starlark::environment::Methods> {
+        Some(PATH_METHODS.methods())
+    }
     fn get_attr(&self, name: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match name {
             "exists" => Some(heap.alloc(self.exists)),
+            "dirname" => {
+                let parent = Path::new(&self.path).parent()?;
+                Some(heap.alloc_simple(Self {
+                    path: if parent.as_os_str().is_empty() {
+                        ".".into()
+                    } else {
+                        parent.to_str()?.into()
+                    },
+                    exists: self.exists,
+                }))
+            }
             "basename" => Some(heap.alloc(loader::name(&self.path).rsplit('/').next()?)),
             _ => None,
         }
     }
     fn dir_attr(&self) -> Vec<String> {
-        vec!["exists".into(), "basename".into()]
+        vec![
+            "exists".into(),
+            "basename".into(),
+            "dirname".into(),
+            "get_child".into(),
+        ]
     }
 }
 
-pub fn write(dir: &Path, files: &J) -> Result<()> {
+starlark::methods_static!(PATH_METHODS = path_methods);
+
+#[starlark::starlark_module]
+fn path_methods(builder: &mut starlark::environment::MethodsBuilder) {
+    fn get_child<'v>(
+        this: Value<'v>,
+        #[starlark(args)] names: starlark::values::tuple::UnpackTuple<&str>,
+        eval: &mut starlark::eval::Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<Value<'v>> {
+        let mut path = PathBuf::from(this.to_str());
+        for name in names {
+            path.push(relative(name)?);
+        }
+        let path = path
+            .strip_prefix(".")
+            .unwrap_or(&path)
+            .to_str()
+            .context("non-UTF8 input")?;
+        let exists = extension::path_exists(eval, path)?;
+        Ok(eval.heap().alloc_simple(RepoPath {
+            path: path.into(),
+            exists,
+        }))
+    }
+}
+
+pub fn write(cfg: &Config, dir: &Path, files: &J) -> Result<()> {
     for (name, file) in files.as_object().context("repository files")? {
         let path = dir.join(relative(name)?);
         fs::create_dir_all(path.parent().unwrap())?;
-        let data = bytes(file)?;
+        let data = bytes(cfg, file)?;
         fs::write(&path, data)?;
         fs::set_permissions(
             path,
@@ -55,7 +100,20 @@ pub fn write(dir: &Path, files: &J) -> Result<()> {
     }
     Ok(())
 }
-fn bytes(file: &J) -> Result<Vec<u8>> {
+fn bytes(cfg: &Config, file: &J) -> Result<Vec<u8>> {
+    if let Some(id) = file["archive"].as_str() {
+        ensure!(
+            id.len() == 64 && id.bytes().all(|c| c.is_ascii_hexdigit()),
+            "invalid archive key"
+        );
+        let root = cfg.cache.join("bzlmod/repos").join(id);
+        let source = root.join(relative(s(&file["entry"]))?).canonicalize()?;
+        ensure!(
+            source.starts_with(&root) && source.is_file(),
+            "invalid archive input"
+        );
+        return Ok(fs::read(source)?);
+    }
     if let Some(data) = file["base64"].as_str() {
         return Ok(STANDARD.decode(data)?);
     }
@@ -75,7 +133,7 @@ fn read_content(data: Vec<u8>) -> String {
     String::from_utf8(data)
         .unwrap_or_else(|err| err.into_bytes().into_iter().map(char::from).collect())
 }
-fn snapshot(root: &Path, prefix: &str) -> Result<J> {
+fn snapshot(root: &Path, prefix: &str, archive: Option<&str>) -> Result<J> {
     let mut files = json!({});
     let prefix = if prefix.is_empty() {
         PathBuf::new()
@@ -91,14 +149,32 @@ fn snapshot(root: &Path, prefix: &str) -> Result<J> {
             e.file_type().is_file(),
             "repository outputs must be regular files"
         );
-        let path = prefix.join(e.path().strip_prefix(root)?);
-        files[path.to_str().context("repository path")?] = json!({"base64":STANDARD.encode(fs::read(e.path())?),"executable":e.metadata()?.permissions().mode()&0o111 != 0});
+        let entry = e.path().strip_prefix(root)?;
+        let path = prefix.join(entry);
+        let executable = e.metadata()?.permissions().mode() & 0o111 != 0;
+        // The extracted archive is immutable in the resolver cache. Keep a
+        // reference instead of sending SDK-sized byte strings through Starlark.
+        files[path.to_str().context("repository path")?] = match archive {
+            Some(id) => json!({"archive":id,"entry":entry,"executable":executable}),
+            None => json!({"base64":STANDARD.encode(fs::read(e.path())?),"executable":executable}),
+        };
     }
     Ok(files)
 }
 
+// Only published repository roots can supply executables to repository rules.
+// Check both the requested path and the resolved symlink destination.
+fn external_root<'a>(cfg: &'a Config, file: &Path) -> Option<&'a PathBuf> {
+    cfg.resolved
+        .roots
+        .values()
+        .filter(|root| file.starts_with(root) && root.parent().is_some())
+        .max_by_key(|root| root.components().count())
+}
+
 pub fn op(
     cfg: &Config,
+    work: &Path,
     inputs: &mut BTreeMap<PathBuf, String>,
     operation: &str,
     spec: &J,
@@ -171,12 +247,23 @@ pub fn op(
         }
         "read" | "watch" | "exists" => {
             if let Some(input) = spec["files"].get(path) {
-                return Ok(json!(read_content(bytes(input)?)));
+                return Ok(json!(read_content(bytes(cfg, input)?)));
             }
             // The repository sandbox exposes release metadata for local tool
             // discovery. Other absolute paths must not grant host file access.
             let (root, file) = if matches!(path, "/etc/os-release" | "/usr/lib/os-release") {
                 (None, PathBuf::from(path))
+            } else if path.starts_with('/') && !path.starts_with("//") {
+                let root = external_root(cfg, Path::new(path))
+                    .or_else(|| Path::new(path).starts_with(&cfg.src).then_some(&cfg.src))
+                    .context("invalid repository input path")?;
+                relative(
+                    Path::new(path)
+                        .strip_prefix(root)?
+                        .to_str()
+                        .context("non-UTF8 input")?,
+                )?;
+                (Some(root), PathBuf::from(path))
             } else {
                 if operation == "exists" && !path.starts_with('@') && !path.starts_with("//") {
                     relative(path)?;
@@ -213,8 +300,13 @@ pub fn op(
                 "repository input escaped workspace"
             );
             if operation == "exists" {
+                let location = if root.is_some() {
+                    json!(file)
+                } else {
+                    json!(path)
+                };
                 inputs.entry(file).or_insert_with(|| "present".into());
-                return Ok(json!(true));
+                return Ok(location);
             }
             let data = fs::read(&file)?;
             inputs.insert(file, sha(&data));
@@ -280,7 +372,7 @@ pub fn op(
         }
         "extract" => {
             let root = reg.archive(spec, "", inputs)?;
-            snapshot(&root, path)
+            snapshot(&root, path, root.file_name().and_then(|v| v.to_str()))
         }
         "extract_zip" => {
             ensure!(path.ends_with(".zip"), "ctx.extract requires a ZIP archive");
@@ -288,6 +380,7 @@ pub fn op(
             // ctx.execute. Only regular files may leave the sandbox.
             let mut result = op(
                 cfg,
+                work,
                 inputs,
                 "execute",
                 &json!({
@@ -332,7 +425,7 @@ pub fn op(
             let dir = tempfile::tempdir_in(&cfg.cache)?;
             let repo = dir.path().join("repo");
             fs::create_dir(&repo)?;
-            write(&repo, &spec["files"])?;
+            write(cfg, &repo, &spec["files"])?;
             let patch = dir.path().join("input.patch");
             fs::write(
                 &patch,
@@ -346,15 +439,44 @@ pub fn op(
                 .args(["apply", "--whitespace=nowarn", "--ignore-space-change"])
                 .arg(format!("-p{strip}"))
                 .arg(patch.canonicalize()?))?;
-            snapshot(&repo, "")
+            snapshot(&repo, "", None)
         }
         "execute" => {
-            let dir = tempfile::tempdir_in(&cfg.cache)?;
-            let repo = dir.path().join("repo");
+            // Use the same private path that module_ctx.path handed out.
+            // Recreate its contents from the staged files for every command.
+            let repo = work.to_path_buf();
+            if repo.exists() {
+                fs::remove_dir_all(&repo)?;
+            }
             fs::create_dir(&repo)?;
-            write(&repo, &spec["files"])?;
+            write(cfg, &repo, &spec["files"])?;
             let argv = strings(&spec["arguments"]);
             ensure!(!argv.is_empty(), "empty repository command");
+            // Bind only files declared via read/watch. Keep repository and
+            // workspace siblings outside the command's mount namespace.
+            let mut reads: BTreeSet<PathBuf> = inputs
+                .iter()
+                .filter(|(file, hash)| {
+                    hash.len() == 64
+                        && file.is_absolute()
+                        && file.is_file()
+                        && (file.starts_with(&cfg.src) || external_root(cfg, file).is_some())
+                })
+                .map(|(file, _)| file.clone())
+                .collect();
+            // Include external tools invoked through env or other launchers.
+            for arg in &argv {
+                let exe = Path::new(arg);
+                if let Some(root) = external_root(cfg, exe) {
+                    let real = exe.canonicalize()?;
+                    ensure!(
+                        real.starts_with(root) && real.is_file(),
+                        "invalid repository executable"
+                    );
+                    inputs.insert(real.clone(), sha(fs::read(real)?));
+                    reads.insert(root.clone());
+                }
+            }
             let mut cmd = Command::new(&cfg.host);
             cmd.current_dir(&repo)
                 .env_clear()
@@ -362,6 +484,7 @@ pub fn op(
                 .env("HOME", &repo)
                 .env("TMPDIR", &repo)
                 .arg("__repo")
+                .arg(serde_json::to_string(&reads)?)
                 .args(argv)
                 .arg(serde_json::to_string(&spec["environment"])?);
             let result = cmd.output()?;
@@ -370,7 +493,7 @@ pub fn op(
                 "repository sandbox failed: {}",
                 String::from_utf8_lossy(&result.stderr)
             );
-            let files = snapshot(&repo, "")?;
+            let files = snapshot(&repo, "", None)?;
             Ok(
                 json!({"files":files,"return_code":result.status.code().unwrap_or(-1),"stdout":String::from_utf8_lossy(&result.stdout),"stderr":String::from_utf8_lossy(&result.stderr)}),
             )

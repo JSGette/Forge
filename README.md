@@ -177,6 +177,7 @@ python3 tests/extensions.py
 python3 tests/repository.py
 python3 tests/providers.py
 python3 tests/exec-groups.py
+python3 tests/transitions.py
 python3 tests/commands.py
 python3 tests/sandbox.py
 python3 tests/credentials.py

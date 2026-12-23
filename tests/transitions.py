@@ -1,0 +1,63 @@
+"""Scoped Starlark settings and shared provider configurations."""
+from pathlib import Path
+import tempfile
+import subprocess
+
+forge = Path(__file__).resolve().parents[1] / "forge"
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    (src / "rules.bzl").write_text('''
+Info = provider(fields=["tags"])
+def _setting(ctx):
+    return [Info(tags=ctx.build_setting_value)]
+setting = rule(implementation=_setting,build_setting=config.string_list(flag=True))
+def _change(settings, attr):
+    if type(settings["//:profile"]) != "Label" or settings["//:profile"].name != "empty":
+        fail("bad label input")
+    return {"//:tags": sorted(settings["//:tags"] + attr.extra), "//:profile":settings["//:profile"], "//command_line_option:platforms":settings["//command_line_option:platforms"]}
+keys = ["//:profile", "//:tags", "//command_line_option:platforms"]
+shift = transition(implementation=_change,inputs=keys,outputs=keys)
+def _reset(settings, attr):
+    return {"//:tags": []}
+reset = transition(implementation=_reset, inputs=[],outputs=["//:tags"])
+def _show(ctx):
+    ctx.actions.write(ctx.outputs.out, ctx.attr.branch + ":" + ",".join(ctx.attr.tags_input[Info].tags))
+show = rule(implementation=_show, cfg=shift, attrs={
+    "branch": attr.string(), "tags_input":attr.label(default="//:tags"),
+    "out":attr.output(),"extra":attr.string_list(),
+})
+def _outer(ctx):
+    return [DefaultInfo(files=depset(ctx.files.dep))]
+pass_through = rule(implementation=_outer, cfg=shift, attrs={"extra":attr.string_list(), "dep":attr.label()})
+outer = rule(implementation=_outer, cfg=shift, attrs={"extra":attr.string_list(), "dep":attr.label(cfg=reset)})
+''')
+    (src / "BUILD").write_text('''
+load(":rules.bzl","setting","show","outer","pass_through")
+filegroup(name="empty")
+label_flag(name="profile", build_setting_default=":empty")
+setting(name="tags", build_setting_default=[])
+config_setting(name="has_fast",flag_values={":tags":"fast"})
+show(name="on", extra=["log","fast"], branch=select({":has_fast":"fast", "//conditions:default":"slow"}), out="result")
+show(name="off", extra=[], branch=select({":has_fast":"fast", "//conditions:default":"slow"}), out="base")
+outer(name="cleared", extra=["fast"], dep=":off")
+filegroup(name="shared",srcs=[":on",":off"])
+pass_through(name="again", extra=["fast"], dep=":off")
+filegroup(name="conflict",srcs=[":off",":again"])
+''')
+    def build(target, fail=False):
+        result = subprocess.run([forge, "build", "//:" + target, "--src", src,
+                    "--cache", src / "cache", "--offline", "--adapters=none"],
+                    text=True, capture_output=True)
+        if fail:
+            assert result.returncode and "multiple configurations required" in result.stderr, result
+        else:
+            assert result.returncode == 0, result
+            return Path(result.stdout.strip())
+    assert (build("on")/"result").read_text() == "fast:fast,log"
+    assert (build("off")/"base").read_text() == "slow:"
+    assert (build("cleared")/"base").read_text() == "slow:"
+    build("conflict", fail=True)
+    shared = build("shared")
+    assert (shared/"result").read_text() == "fast:fast,log"
+    assert (shared/"base").read_text() == "slow:"
+print("Rule and attribute transitions passed")

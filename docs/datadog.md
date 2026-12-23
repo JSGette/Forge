@@ -143,7 +143,17 @@ native_build //deps/agent_data_plane:all_files
 native_build //packages/agent/linux:debian
 ```
 
-The first six targets were verified on Linux amd64 with pinned downloads in the cache. The certificate bundle matched its SHA-256 pin. The `nfsiostat` output matched the archive source with the Python path substituted. For `gstatus`, the 26 Python files matched the pinned zipapp and the generated wrapper used `/opt/datadog-agent`. Their outputs are inputs to packaging. Package paths and permissions are carried by providers. The SNMP database and the Agent Data Plane archive require access to Datadog artifact servers or a cache containing the exact pinned files. At this revision Linux amd64 requires `agent-data-plane-1.9.6-linux-amd64.tar.gz`. The full target currently stops at `//cmd/agent:agent` through `//packages/agent/dependencies:_collected_libs`. Its rules_go transition changes build settings including Go tags and link mode. Forge supports only a single platform output for rule transitions. The separate Agent Data Plane check can expose a missing download even while analysis of the full target is blocked.
+The first six targets were verified on Linux amd64 with pinned downloads in the cache. The certificate bundle matched its SHA-256 pin. The `nfsiostat` output matched the archive source with the Python path substituted. For `gstatus`, the 26 Python files matched the pinned zipapp and the generated wrapper used `/opt/datadog-agent`. Their outputs are inputs to packaging. Package paths and permissions are carried by providers. The SNMP database and the Agent Data Plane archive normally require access to Datadog artifact servers or a cache containing the pinned files.
+
+For Linux amd64, the Agent Data Plane check also passed with an explicit replacement for the unavailable `agent-data-plane-1.9.6-linux-amd64.tar.gz` archive. The [Saluki release job](https://github.com/DataDog/saluki/blob/1.9.6/.gitlab/release.yml) copies the executable and licenses from the release image. The test used `gcr.io/datadoghq/agent-data-plane@sha256:9c97040e1ad0f18e439ab22586c2f020f1276136e4373fbb87a636c53b5d67d5` and the BUILD template from `deps/agent_data_plane/agent_data_plane.MODULE.bazel`. It compared all 19 selected files against that payload. This verifies the image contents only. The original tarball digest remains unverified. The test added these options to the build command.
+
+```bash
+--override_repository=agent_data_plane_linux_amd64="$SALUKI_PAYLOAD" \
+--override_repository=gnu_binutils="$STRIP_REPO" \
+--extra_toolchains=@gnu_binutils//:strip
+```
+
+The local strip toolchain used the Linux script from `bazel/toolchains/dd_strip/configure.bzl` with GNU objcopy and strip. The stripped binary and debug output had matching ELF build IDs. The full Debian build now evaluates the rules_go build-setting transition and reaches Gazelle's Go module resolution. Neither that analysis step nor the component checks establish a successful Debian package build.
 
 ## Standalone verification
 

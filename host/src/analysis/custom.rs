@@ -102,6 +102,12 @@ impl Mapping<'_> {
             .context("expected rule actions")?
             .drain(..)
             .collect::<Vec<_>>();
+        ensure!(
+            n.attrs["_forge_original_label"].is_null()
+                || (declared.is_empty() && commands.is_empty()),
+            "multiple configurations required for action-producing rule {}",
+            n.attrs["_forge_original_label"]
+        );
         // Pure mapping rules (for example pkg_files) expose their inputs in
         // DefaultInfo. Keep the original file identities for all consumers.
         if commands.is_empty()

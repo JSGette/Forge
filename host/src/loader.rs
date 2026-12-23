@@ -2,6 +2,8 @@
 mod agent;
 #[path = "loader_target.rs"]
 mod target;
+#[path = "loader_transition.rs"]
+mod transition;
 use super::*;
 use starlark::{
     any::ProvidesStaticType,
@@ -15,6 +17,7 @@ use starlark::{
     },
 };
 use std::cell::RefCell;
+use transition::Flags;
 // An unmatched select can belong to a sibling rule. Keep the error until
 // that rule is requested. Never serialize it as a valid attribute value.
 #[derive(Debug, ProvidesStaticType, allocative::Allocative, NoSerialize, StarlarkPagablePanic)]
@@ -203,6 +206,8 @@ impl Settings {
 struct ContextData {
     metadata: RefCell<Vec<String>>,
     settings: Settings,
+    flags: Flags,
+    aliases: std::collections::BTreeMap<String, String>,
     pending: RefCell<HashSet<String>>,
     late: Option<HashMap<String, J>>,
     project_conditions: bool,
@@ -248,9 +253,18 @@ pub(crate) fn is_package_dir(
 #[starlark_module]
 fn bindings(builder: &mut GlobalsBuilder) {
     // Bazel legacy macros use str(callable) to distinguish functions from rules.
-    fn str(#[starlark(require = pos)] value: Value) -> anyhow::Result<String> {
+    fn str<'v>(
+        #[starlark(require = pos)] value: Value<'v>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<String> {
         if let Some(name) = value.function_name() {
             let rendered = value.to_str();
+            if rendered == "prelude.star.register" {
+                return Ok(eval
+                    .eval_function(value, &[], &[("_forge_display", Value::new_bool(true))])
+                    .map_err(|e| anyhow!("{e}"))?
+                    .to_str());
+            }
             if let Some((origin, _)) = rendered.rsplit_once('.')
                 && origin.ends_with(".bzl")
             {
@@ -340,7 +354,7 @@ fn bindings(builder: &mut GlobalsBuilder) {
                 provisional.get_or_insert(key.clone());
             }
             if let Some(attrs) = attrs {
-                let Some(mut tests) = cx.settings.predicates(attrs) else {
+                let Some(mut tests) = cx.predicates(attrs) else {
                     continue;
                 };
                 let constraints = strings(&attrs["constraint_values"]);
@@ -391,7 +405,15 @@ fn bindings(builder: &mut GlobalsBuilder) {
         Ok(heap.alloc_simple(bzlmod::label::TagLabel(label.into())))
     }
     fn forge_label(value: &str, eval: &mut Evaluator) -> anyhow::Result<String> {
-        let pkg = &context(eval).pkg;
+        let cx = context(eval);
+        let pkg = &cx.pkg;
+        if let Some((alias, path)) = value.strip_prefix('@').and_then(|v| v.split_once("//"))
+            && !alias.is_empty()
+            && !alias.starts_with('@')
+            && let Some(canonical) = cx.aliases.get(alias)
+        {
+            return Ok(format!("@@{canonical}//{path}"));
+        }
         if let Some((repo, local)) = bzlmod::external_path(pkg)
             && !value.starts_with('@')
             && !value.starts_with("//command_line_option:")
@@ -452,6 +474,8 @@ fn bindings(builder: &mut GlobalsBuilder) {
                             | "_forge_optional_toolchains"
                             | "_forge_exec_groups"
                             | "_forge_aspects"
+                            | "_forge_transition"
+                            | "_forge_attr_transitions"
                             | "_forge_unsupported"
                             | "timeout"
                             | "flaky"
@@ -459,6 +483,7 @@ fn bindings(builder: &mut GlobalsBuilder) {
                             | "env"
                             | "env_inherit"
                     ))
+                || (kind == "alias" && k == "_forge_label_setting")
                 || schema.contains_key(k)
                 || EDGES
                     .split_whitespace()
@@ -724,6 +749,10 @@ pub struct Loader {
     pub packages: IndexMap<String, String>,
     pub modules: IndexMap<String, FrozenModule>,
     loading: HashSet<String>,
+    templates: HashMap<String, Rule>,
+    active_flags: Flags,
+    node_flags: HashMap<String, Flags>,
+    conditional: HashSet<String>,
     pub nodes: IndexMap<String, Rule>,
     pub watches: BTreeSet<String>,
     pub go_inputs: watches::Watches,
@@ -758,6 +787,7 @@ impl Loader {
             NATIVE
                 .split_whitespace()
                 .chain([
+                    "label_flag",
                     "package_name",
                     "glob",
                     "package",
@@ -791,6 +821,10 @@ impl Loader {
             packages: Default::default(),
             modules: Default::default(),
             loading: Default::default(),
+            templates: Default::default(),
+            active_flags: Default::default(),
+            node_flags: Default::default(),
+            conditional: Default::default(),
             nodes: Default::default(),
             watches: BTreeSet::from([".bazelversion".into()]),
             go_inputs: Default::default(),
@@ -804,7 +838,12 @@ impl Loader {
         }
         self.resolution.path(&self.src, file)
     }
-    fn load(&mut self, path: &str, p: &str) -> Result<FrozenModule> {
+    fn evaluate_rules(
+        &mut self,
+        path: &str,
+        p: &str,
+        flags: Flags,
+    ) -> Result<(FrozenModule, Vec<Rule>)> {
         self.watches.insert(path.into());
         self.go_inputs.path(&self.path(path))?;
         let source = fs::read_to_string(self.path(path)).with_context(|| path.to_owned())?;
@@ -857,6 +896,11 @@ impl Loader {
             imports.insert(spec.into(), self.modules[&k].clone());
         }
         let mut cx = ContextData {
+            aliases: bzlmod::external_path(p)
+                .and_then(|(owner, _)| self.resolution.maps.get(owner))
+                .cloned()
+                .unwrap_or_default(),
+            flags,
             settings: self.resolution.settings.clone(),
             project_conditions: self.resolution.adapters.bazel,
             platform: self
@@ -909,7 +953,14 @@ impl Loader {
         }
         self.watches.extend(cx.watches.into_inner());
         self.go_inputs.extend(cx.glob_inputs.into_inner());
-        for r in cx.rules.into_inner() {
+        Ok((module, cx.rules.into_inner()))
+    }
+    fn load(&mut self, path: &str, p: &str) -> Result<FrozenModule> {
+        let (module, rules) = self.evaluate_rules(path, p, Flags::default())?;
+        for r in rules {
+            if r.kind == "config_setting" && r.attrs["flag_values"].is_object() {
+                self.conditional.insert(p.to_owned());
+            }
             let k = r.key.clone();
             validate(&k)?;
             let mut outs = vec![];
@@ -1032,10 +1083,22 @@ impl Loader {
             }
             return Ok(resolved);
         }
-        if self.nodes.contains_key(&k) {
+        let mut r = if let Some(rule) = self.templates.get(&k) {
+            if self.node_flags.get(&k) == Some(&self.active_flags)
+                && rule.attrs["_forge_transition"].is_null()
+            {
+                return Ok(k);
+            }
+            rule.clone()
+        } else if self.nodes.contains_key(&k) {
             return Ok(k);
-        }
-        let r = if let Some(rule) = self.rules.remove(&k) {
+        } else if let Some(rule) = self.rules.remove(&k) {
+            if rule.implementation.is_some()
+                || self.conditional.contains(p)
+                || matches!(rule.kind.as_str(), "alias" | "filegroup" | "genrule")
+            {
+                self.templates.insert(k.clone(), rule.clone());
+            }
             rule
         } else {
             let kind = if k.starts_with('@') {
@@ -1052,6 +1115,59 @@ impl Loader {
                 ..Default::default()
             }
         };
+        let incoming = self.active_flags.clone();
+        let flags = self
+            .transition_flags(&r, &r.attrs["_forge_transition"])
+            .with_context(|| format!("unsupported configuration transition for {k}"))?;
+        let original = k;
+        let k = if let Some(first) = self.node_flags.get(&original) {
+            if first == &flags {
+                return Ok(original);
+            }
+            let variant = format!(
+                "{}~cfg-{}",
+                original,
+                sha(serde_json::to_vec(flags.as_ref())?)
+            );
+            ensure!(
+                !self.rules.contains_key(&variant) && !self.outputs.contains_key(&variant),
+                "configured label collides with target {variant}"
+            );
+            if let Some(existing) = self.nodes.get(&variant) {
+                ensure!(
+                    existing.attrs["_forge_original_label"] == original,
+                    "configured label collision"
+                );
+                return Ok(variant);
+            }
+            variant
+        } else {
+            original.clone()
+        };
+        if !flags.is_empty() && r.kind != "source" && self.conditional.contains(p) {
+            let path = self.packages[p].clone();
+            let (_, rules) = self.evaluate_rules(&path, p, flags.clone())?;
+            r = rules
+                .into_iter()
+                .find(|r| r.key == original)
+                .with_context(|| format!("missing configured rule {original}"))?;
+        }
+        if k != original {
+            ensure!(
+                r.implementation.is_some() || matches!(r.kind.as_str(), "alias" | "filegroup"),
+                "multiple configurations required for {original}"
+            );
+            r.attrs["_forge_original_label"] = json!(original);
+            r.key = k.clone();
+        }
+        if let Some(value) = flags.get(&original) {
+            if r.attrs["_forge_label_setting"] == true {
+                r.attrs["actual"] = value.clone();
+            } else {
+                r.attrs["build_setting_default"] = value.clone();
+            }
+        }
+        self.node_flags.insert(k.clone(), flags.clone());
         r.check_selection()?;
         if let Some(feature) = r.attrs["_forge_unsupported"].as_str() {
             bail!("unsupported {feature} for {k}");
@@ -1060,6 +1176,15 @@ impl Loader {
         self.agent_deps(&r, &mut refs);
         self.nodes.insert(k.clone(), r);
         for (field, labels) in refs {
+            self.active_flags = flags.clone();
+            if !labels.is_empty()
+                && !self.nodes[&k].attrs["_forge_attr_transitions"][&field].is_null()
+            {
+                let rule = self.nodes[&k].clone();
+                self.active_flags = self
+                    .transition_flags(&rule, &rule.attrs["_forge_attr_transitions"][&field])
+                    .with_context(|| format!("configuration transition on {k}.{field}"))?;
+            }
             let deps = labels
                 .iter()
                 .map(|x| self.visit_dep(p, x))
@@ -1067,6 +1192,7 @@ impl Loader {
                 .with_context(|| format!("{k}.{field}"))?;
             self.nodes[&k].edges.insert(field, deps);
         }
+        self.active_flags = incoming;
         Ok(k)
     }
     // Metadata edges are consumed by aspects. Keep them out of ordinary

@@ -73,7 +73,10 @@ def _make(ctx):
     if not template.exists or template.basename != "template" or ctx.path("value").exists:
         fail("bad repository input")
     ctx.watch(template)
-    ctx.template("value", template, {"@VALUE@": value})
+    ctx.symlink(template, ctx.path("copy"))
+    ctx.template(ctx.path("value"), ctx.path("copy"), {"@VALUE@": value})
+    if not ctx.delete(ctx.path("copy")):
+        fail("bad path deletion")
     if not ctx.path("value").exists or ctx.read(ctx.path("value")) != "value=" + value:
         fail("bad staged file")
     release = ctx.path("/etc/os-release")

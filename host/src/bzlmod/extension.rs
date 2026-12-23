@@ -13,9 +13,25 @@ struct Emissions {
     owner: String,
     rows: RefCell<Vec<J>>,
     requested: Option<String>,
+    work: PathBuf,
     missing: RefCell<Option<String>>,
     cfg: Config,
     inputs: RefCell<BTreeMap<PathBuf, String>>,
+}
+
+pub(super) fn path_exists(eval: &Evaluator, path: &str) -> Result<bool> {
+    let ctx = eval.extra.unwrap().downcast_ref::<Emissions>().unwrap();
+    if Path::new(path).starts_with(&ctx.work) {
+        return Ok(false);
+    }
+    Ok(repository::op(
+        &ctx.cfg,
+        &ctx.work,
+        &mut ctx.inputs.borrow_mut(),
+        "exists",
+        &json!({"path":path}),
+    )?
+    .is_string())
 }
 
 // Bazel sorts object keys recursively. Extensions compare encoded declarations
@@ -96,6 +112,7 @@ fn bindings(builder: &mut GlobalsBuilder) {
         let ctx = eval.extra.unwrap().downcast_ref::<Emissions>().unwrap();
         let data = repository::op(
             &ctx.cfg,
+            &ctx.work,
             &mut ctx.inputs.borrow_mut(),
             op,
             &spec.to_json_value()?,
@@ -233,12 +250,16 @@ impl Runtime<'_> {
         let callable = self.load(path)?.get(symbol)?;
         let base = self.load("<extension>")?.get("forge_call_extension")?;
         let mut emitted = Emissions::default();
+        let dir = tempfile::tempdir_in(&self.cfg.cache)?;
+        emitted.work = dir.path().join("repo");
         emitted.requested = requested.map(str::to_owned);
         emitted
             .cfg
             .resolved
             .roots
             .clone_from(&self.resolution.roots);
+        // Labels created by callbacks retain their defining module's mapping.
+        emitted.cfg.resolved.maps.clone_from(&self.resolution.maps);
         // Direct rule arguments use the caller's repository mapping.
         let owner = caller.unwrap_or_else(|| external_path(loader::pkg(path)).map_or("", |v| v.0));
         if let Some(mapping) = self.resolution.maps.get(owner) {
@@ -270,7 +291,15 @@ impl Runtime<'_> {
             ev.extra = Some(&emitted);
             let v = h.access_owned_frozen_value(&callable);
             if caller.is_none() {
-                ev.eval_function(h.access_owned_frozen_value(&base), &[v, h.alloc(args)], &[])
+                ev.eval_function(
+                    h.access_owned_frozen_value(&base),
+                    &[
+                        v,
+                        h.alloc(args),
+                        h.alloc(emitted.work.to_str().context("non-UTF8 scratch path")?),
+                    ],
+                    &[],
+                )
             } else {
                 let kw: Vec<_> = args
                     .as_object()
@@ -351,7 +380,7 @@ fn materialize(
             let out = dir.join(sha(serde_json::to_vec(spec)?));
             if !out.exists() {
                 let temp = tempfile::tempdir_in(&dir)?;
-                repository::write(temp.path(), &spec["files"])?;
+                repository::write(reg.cfg, temp.path(), &spec["files"])?;
                 if let Err(e) = fs::rename(temp.path(), &out)
                     && !out.is_dir()
                 {
@@ -479,7 +508,7 @@ pub fn evaluate(
         } else if isolate.is_empty() {
             format!("{origin}+{symbol}+")
         } else {
-            format!("{origin}+{symbol}+{}+", &sha(isolate)[..12])
+            format!("{origin}+{symbol}+{}+", &sha(&isolate)[..12])
         };
         let mut users = vec![];
         let mut imports = vec![];
@@ -513,11 +542,23 @@ pub fn evaluate(
             }
             users.push(json!({"owner":owner,"name":s(&decl["name"]),"version":s(&decl["version"]),"root":owner.is_empty(),"tags":tags}));
         }
+        // An isolated usage has a separate lockfile identity and must never
+        // inherit facts recorded for a shared extension.
+        let facts = if isolate.is_empty() {
+            let (repo, pkg) = external_path(loader::pkg(&file)).unwrap_or(("", loader::pkg(&file)));
+            let id = format!("@@{repo}//{pkg}:{}%{symbol}", loader::name(&file));
+            reg.lock["facts"]
+                .get(&id)
+                .cloned()
+                .unwrap_or_else(|| json!({}))
+        } else {
+            json!({})
+        };
         let recipe = std::sync::Arc::new(Recipe::Extension {
             file,
             symbol,
             prefix: prefix.clone(),
-            users: json!(users).into(),
+            users: json!({"modules":users,"facts":facts}).into(),
             substitutes: substitutes.clone(),
         });
         if !lazy && !defer && !imports.is_empty() {
