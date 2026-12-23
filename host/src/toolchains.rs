@@ -27,7 +27,7 @@ pub(crate) fn expand(l: &mut Loader, pattern: &str, kind: &str) -> Result<Vec<Ru
         } else {
             ":all"
         };
-        let root = key(l, "", &format!("{prefix}{suffix}"))?;
+        let root = l.load_label("", &label("", &format!("{prefix}{suffix}")))?;
         let root = pkg(&root);
         ensure!(
             !root.split('/').any(|p| p == "..") && !root.starts_with('/'),
@@ -72,7 +72,7 @@ pub(crate) fn expand(l: &mut Loader, pattern: &str, kind: &str) -> Result<Vec<Ru
         }
         return Ok(rules);
     }
-    let k = key(l, "", pattern)?;
+    let k = l.load_label("", &label("", pattern))?;
     if !matches!(loader::name(&k), "all" | "*" | "all-targets") {
         let rule = get(l, &k)?;
         ensure!(rule.kind == kind, "{pattern} is not a {kind}");
@@ -94,7 +94,7 @@ type Constraints = BTreeMap<String, String>;
 
 // Normalize the materialized @platforms module and its built-in fallback
 // to the same spelling before comparing them to the host platform.
-fn constraint_key(l: &Loader, from: &str, spec: &str) -> Result<String> {
+pub(crate) fn constraint_key(l: &Loader, from: &str, spec: &str) -> Result<String> {
     let mut label = key(l, from, spec)?;
     if let Some((repo, package)) = bzlmod::external_path(pkg(&label))
         && l.resolution
@@ -233,11 +233,17 @@ fn select_group(
                             let setting = key(l, &rule.key, &setting)?;
                             let config = get(l, &setting)?;
                             ensure!(
-                                config.kind == "config_setting",
+                                matches!(config.kind.as_str(), "config_setting" | "alias"),
                                 "unsupported target setting {setting}"
                             );
-                            compatible &= l.resolution.settings.predicates(&config.attrs).is_some();
-                            compatible &= matches(l, &config, "constraint_values", &constraints)?;
+                            compatible &= l.matches_setting(
+                                from,
+                                config,
+                                constraints.values().cloned().collect(),
+                            )?;
+                            if !compatible {
+                                break;
+                            }
                         }
                         if compatible {
                             candidates.push((ty, rule));
@@ -254,12 +260,15 @@ fn select_group(
                     {
                         continue;
                     }
-                    let implementation = key(
-                        l,
-                        &rule.key,
-                        rule.attrs["toolchain"]
-                            .as_str()
-                            .context("missing toolchain")?,
+                    let p = pkg(&rule.key);
+                    let implementation = l.load_label(
+                        p,
+                        &label(
+                            p,
+                            rule.attrs["toolchain"]
+                                .as_str()
+                                .context("missing toolchain")?,
+                        ),
                     )?;
                     chosen[ty.as_str()] =
                         json!({"registration":rule.key,"implementation":implementation});
@@ -293,7 +302,7 @@ fn bind_providers(l: &mut Loader, selected: &mut J, files: &mut BTreeSet<String>
         let mut paths = json!({});
         for (attr, labels) in implementation.refs() {
             for label in labels {
-                let resolved = l.resolution.remap(pkg(&implementation.key), &label)?;
+                let resolved = l.load_label(pkg(&implementation.key), &label)?;
                 let file = filename(&resolved);
                 ensure!(
                     l.path(&file).is_file(),

@@ -18,6 +18,8 @@ pub(super) struct RepoPath {
     pub path: String,
     #[serde(skip)]
     pub exists: bool,
+    #[serde(skip)]
+    pub is_dir: bool,
 }
 impl std::fmt::Display for RepoPath {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -32,6 +34,7 @@ impl<'v> StarlarkValue<'v> for RepoPath {
     fn get_attr(&self, name: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match name {
             "exists" => Some(heap.alloc(self.exists)),
+            "is_dir" => Some(heap.alloc(self.is_dir)),
             "dirname" => {
                 let parent = Path::new(&self.path).parent()?;
                 Some(heap.alloc_simple(Self {
@@ -41,6 +44,7 @@ impl<'v> StarlarkValue<'v> for RepoPath {
                         parent.to_str()?.into()
                     },
                     exists: self.exists,
+                    is_dir: true,
                 }))
             }
             "basename" => Some(heap.alloc(loader::name(&self.path).rsplit('/').next()?)),
@@ -50,6 +54,8 @@ impl<'v> StarlarkValue<'v> for RepoPath {
     fn dir_attr(&self) -> Vec<String> {
         vec![
             "exists".into(),
+            "is_dir".into(),
+            "readdir".into(),
             "basename".into(),
             "dirname".into(),
             "get_child".into(),
@@ -61,6 +67,26 @@ starlark::methods_static!(PATH_METHODS = path_methods);
 
 #[starlark::starlark_module]
 fn path_methods(builder: &mut starlark::environment::MethodsBuilder) {
+    fn readdir<'v>(
+        this: Value<'v>,
+        eval: &mut starlark::eval::Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<Vec<Value<'v>>> {
+        let dir = this.to_str();
+        let children = extension::staged_entries(eval, &dir)?
+            .context("readdir requires a staged directory")?;
+        ensure!(!children.contains_key(""), "not a directory");
+        Ok(children
+            .into_iter()
+            .map(|(name, is_dir)| {
+                eval.heap().alloc_simple(RepoPath {
+                    path: format!("{dir}/{name}"),
+                    exists: true,
+                    is_dir,
+                })
+            })
+            .collect())
+    }
+
     fn get_child<'v>(
         this: Value<'v>,
         #[starlark(args)] names: starlark::values::tuple::UnpackTuple<&str>,
@@ -75,10 +101,11 @@ fn path_methods(builder: &mut starlark::environment::MethodsBuilder) {
             .unwrap_or(&path)
             .to_str()
             .context("non-UTF8 input")?;
-        let exists = extension::path_exists(eval, path)?;
+        let (exists, is_dir) = extension::path_status(eval, path)?;
         Ok(eval.heap().alloc_simple(RepoPath {
             path: path.into(),
             exists,
+            is_dir,
         }))
     }
 }
@@ -145,13 +172,29 @@ fn snapshot(root: &Path, prefix: &str, archive: Option<&str>) -> Result<J> {
         if e.file_type().is_dir() {
             continue;
         }
-        ensure!(
-            e.file_type().is_file(),
-            "repository outputs must be regular files"
-        );
-        let entry = e.path().strip_prefix(root)?;
-        let path = prefix.join(entry);
-        let executable = e.metadata()?.permissions().mode() & 0o111 != 0;
+        let path = prefix.join(e.path().strip_prefix(root)?);
+        // SDK archives can alias executable files. Freeze only targets within
+        // this verified archive. Command outputs must still be regular files.
+        let source = if archive.is_some() && e.file_type().is_symlink() {
+            let source = e
+                .path()
+                .canonicalize()
+                .with_context(|| format!("invalid archive symlink {}", path.display()))?;
+            ensure!(
+                source.starts_with(root) && source.is_file(),
+                "invalid archive symlink {}",
+                path.display()
+            );
+            source
+        } else {
+            ensure!(
+                e.file_type().is_file(),
+                "repository outputs must be regular files"
+            );
+            e.path().to_owned()
+        };
+        let entry = source.strip_prefix(root)?;
+        let executable = source.metadata()?.permissions().mode() & 0o111 != 0;
         // The extracted archive is immutable in the resolver cache. Keep a
         // reference instead of sending SDK-sized byte strings through Starlark.
         files[path.to_str().context("repository path")?] = match archive {
@@ -245,7 +288,7 @@ pub fn op(
             }
             Ok(J::Null)
         }
-        "read" | "watch" | "exists" => {
+        "read" | "watch" | "exists" | "archive_input" => {
             if let Some(input) = spec["files"].get(path) {
                 return Ok(json!(read_content(bytes(cfg, input)?)));
             }
@@ -310,6 +353,9 @@ pub fn op(
             }
             let data = fs::read(&file)?;
             inputs.insert(file, sha(&data));
+            if operation == "archive_input" {
+                return Ok(json!({"base64":STANDARD.encode(data),"executable":false}));
+            }
             if operation == "watch" {
                 return Ok(J::Null);
             }
@@ -385,7 +431,20 @@ pub fn op(
             snapshot(&root, path, root.file_name().and_then(|v| v.to_str()))
         }
         "extract_zip" => {
-            ensure!(path.ends_with(".zip"), "ctx.extract requires a ZIP archive");
+            ensure!(
+                path.ends_with(".zip") || path.ends_with(".whl"),
+                "ctx.extract requires a ZIP archive"
+            );
+            let mut prefix = s(&spec["output"]).to_owned();
+            if !prefix.is_empty() {
+                relative(&prefix)?;
+                prefix.push('/');
+            }
+            let archive = if spec["archive"].is_null() {
+                op(cfg, work, inputs, "archive_input", &json!({"path":path}))?
+            } else {
+                spec["archive"].clone()
+            };
             // Keep the unpacker inside the same isolated scratch tree as
             // ctx.execute. Only regular files may leave the sandbox.
             let mut result = op(
@@ -394,7 +453,7 @@ pub fn op(
                 inputs,
                 "execute",
                 &json!({
-                    "files":{"archive.zip":spec["archive"]},
+                    "files":{"archive.zip":archive},
                     "arguments":["unzip","-q","-o","archive.zip","-d","contents"],
                     "environment":{},
                 }),
@@ -420,8 +479,9 @@ pub fn op(
                     .and_then(J::as_str)
                     .unwrap_or(name);
                 relative(renamed)?;
+                let renamed = format!("{prefix}{renamed}");
                 ensure!(
-                    out.get(renamed).is_none(),
+                    out.get(&renamed).is_none(),
                     "duplicate archive output {renamed}"
                 );
                 out[renamed] = data.take();

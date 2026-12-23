@@ -9,12 +9,19 @@ with tempfile.TemporaryDirectory() as work:
     (src / "factory.bzl").write_text("""
 def factory(impl):
     keys = ["//:tags","//command_line_option:extra_toolchains",
-            "//command_line_option:enable_runfiles","//command_line_option:build_runfile_links"]
+            "//command_line_option:enable_runfiles","//command_line_option:build_runfile_links","//command_line_option:stamp"]
     return transition(implementation=impl, inputs=keys, outputs=keys)
 """)
     (src / "rules.bzl").write_text('''
 load(":factory.bzl","factory")
 Info = provider(fields=["tags"])
+def _major(ctx):
+    ver = ctx.attr.version[config_common.FeatureFlagInfo].value
+    return [config_common.FeatureFlagInfo(value=ver.split(".")[0])]
+major = rule(implementation=_major, build_setting=config.string(flag=False), attrs={"version":attr.label()})
+def _version(ctx):
+    return [config_common.FeatureFlagInfo(value=ctx.build_setting_value)]
+version = rule(implementation=_version, build_setting=config.string(flag=True))
 def _setting(ctx):
     return [Info(tags=ctx.build_setting_value)]
 setting = rule(implementation=_setting,build_setting=config.string_list(flag=True))
@@ -40,12 +47,26 @@ def _outer(ctx):
 pass_through = rule(implementation=_outer, cfg=shift, attrs={"extra":attr.string_list(), "dep":attr.label()})
 outer = rule(implementation=_outer, cfg=shift, attrs={"extra":attr.string_list(), "dep":attr.label(cfg=reset)})
 ''')
+    (src / "unrelated").mkdir()
+    (src / "unrelated/BUILD").write_text('fail("unrelated package evaluated")')
+    (src / "settings").mkdir()
+    (src / "settings/BUILD").write_text("""
+load("//:rules.bzl","major","version")
+version(name="version", build_setting_default="3.12")
+major(name="major", build_setting_default="", version=":version")
+config_setting(name="v3", flag_values={":major":"3"})
+config_setting(name="v2", flag_values={":major":"2"})
+alias(name="current", actual=select({":v3":":v3","//conditions:default":":v2"}))
+""")
     (src / "BUILD").write_text('''
 load(":rules.bzl","setting","show","outer","pass_through")
 filegroup(name="empty")
+alias(name="unrelated",actual=select({"@@//unrelated:condition":":empty"}))
+alias(name="selected",actual=select({"@@//settings:v3":":remote"}))
 label_flag(name="profile", build_setting_default=":empty")
 setting(name="tags", build_setting_default=[])
 config_setting(name="has_fast",flag_values={":tags":"fast"})
+show(name="remote", extra=[], branch=select({"//settings:current":"current","//settings:v2":"old"}), out="remote.txt")
 show(name="on", extra=["log","fast"], branch=select({":has_fast":"fast", "//conditions:default":"slow"}), out="result")
 show(name="off", extra=[], branch=select({":has_fast":"fast", "//conditions:default":"slow"}), out="base")
 outer(name="cleared", extra=["fast"], dep=":off")
@@ -62,6 +83,8 @@ filegroup(name="conflict",srcs=[":off",":again"])
         else:
             assert result.returncode == 0, result
             return Path(result.stdout.strip())
+    assert (build("selected")/"remote.txt").read_text() == "current:"
+    assert (build("remote")/"remote.txt").read_text() == "current:"
     assert (build("on")/"result").read_text() == "fast:fast,log"
     assert (build("off")/"base").read_text() == "slow:"
     assert (build("cleared")/"base").read_text() == "slow:"

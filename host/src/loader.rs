@@ -1,5 +1,7 @@
 #[path = "adapters/datadog/loader.rs"]
 mod agent;
+#[path = "loader_conditions.rs"]
+mod conditions;
 #[path = "loader_target.rs"]
 mod target;
 #[path = "loader_transition.rs"]
@@ -21,7 +23,7 @@ use transition::Flags;
 // An unmatched select can belong to a sibling rule. Keep the error until
 // that rule is requested. Never serialize it as a valid attribute value.
 #[derive(Debug, ProvidesStaticType, allocative::Allocative, NoSerialize, StarlarkPagablePanic)]
-struct UnmatchedSelect(String);
+struct UnmatchedSelect(String, Vec<String>);
 impl std::fmt::Display for UnmatchedSelect {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         write!(f, "<select: {}>", self.0)
@@ -72,6 +74,7 @@ pub struct Rule {
     pub implementation: Option<(String, String)>,
     pub edges: IndexMap<String, Vec<String>>,
     metadata: Vec<String>,
+    retry_conditions: Vec<String>,
 }
 impl Rule {
     fn check_selection(&self) -> Result<()> {
@@ -209,7 +212,8 @@ struct ContextData {
     flags: Flags,
     aliases: std::collections::BTreeMap<String, String>,
     pending: RefCell<HashSet<String>>,
-    late: Option<HashMap<String, J>>,
+    retry_conditions: HashSet<String>,
+    late: Option<HashMap<String, Option<BTreeSet<String>>>>,
     project_conditions: bool,
     platform: String,
     declarations_only: bool,
@@ -337,9 +341,13 @@ fn bindings(builder: &mut GlobalsBuilder) {
     }
     fn forge_unmatched_select<'v>(
         message: &str,
+        keys: Value,
         heap: starlark::values::Heap<'v>,
     ) -> anyhow::Result<Value<'v>> {
-        Ok(heap.alloc_simple(UnmatchedSelect(message.into())))
+        Ok(heap.alloc_simple(UnmatchedSelect(
+            message.into(),
+            strings(&keys.to_json_value()?),
+        )))
     }
     fn forge_select(keys: Value, eval: &mut Evaluator) -> anyhow::Result<Vec<String>> {
         let cx = context(eval);
@@ -347,20 +355,37 @@ fn bindings(builder: &mut GlobalsBuilder) {
         let mut matches: Vec<(String, BTreeSet<String>)> = vec![];
         let host = platform::conditions();
         let keys = strings(&keys.to_json_value()?);
+        // A select with only cross-package branches and no fallback can be
+        // deferred as an unmatched attribute until its rule is requested.
+        let defer = keys.iter().all(|k| {
+            k.starts_with('@')
+                && !host.contains(&conditions::host_key(k))
+                && !cx.retry_conditions.contains(k)
+        });
         let mut provisional = None;
         for key in &keys {
             let absolute = label(&cx.pkg, key);
+            let host_key = conditions::host_key(key);
+            if let Some(tests) = cx.late.as_ref().and_then(|v| v.get(&absolute)) {
+                if let Some(tests) = tests {
+                    matches.push((key.clone(), tests.clone()));
+                }
+                continue;
+            }
             let attrs = rules
                 .iter()
                 .find(|r| r.kind == "config_setting" && r.key == absolute)
-                .map(|r| &r.attrs)
-                .or_else(|| cx.late.as_ref()?.get(&absolute));
-            // A later local config_setting takes precedence even if its label
-            // also matches a built-in host condition on the first pass.
-            if attrs.is_none()
+                .map(|r| &r.attrs);
+            if !defer
                 && cx.late.is_none()
-                && pkg(&absolute) == cx.pkg
                 && key != "//conditions:default"
+                && ((attrs.is_none() && pkg(&absolute) == cx.pkg)
+                    || (!cx.project_conditions
+                        && !cx.declarations_only
+                        && !host.contains(&host_key)
+                        && !cx.path.ends_with(".bzl")
+                        && (attrs.is_none()
+                            || attrs.is_some_and(|a| a["flag_values"].is_object()))))
             {
                 cx.pending.borrow_mut().insert(absolute);
                 provisional.get_or_insert(key.clone());
@@ -370,14 +395,17 @@ fn bindings(builder: &mut GlobalsBuilder) {
                     continue;
                 };
                 let constraints = strings(&attrs["constraint_values"]);
-                if !constraints.iter().all(|c| host.contains(c)) {
+                if !constraints
+                    .iter()
+                    .all(|c| host.contains(&conditions::host_key(c)))
+                {
                     continue;
                 }
                 tests.extend(constraints);
                 if !tests.is_empty() {
                     matches.push((key.clone(), tests));
                 }
-            } else if host.contains(key)
+            } else if host.contains(&host_key)
                 && (cx.project_conditions || !key.starts_with("//src/conditions:"))
             {
                 matches.push((key.clone(), BTreeSet::from([key.clone()])));
@@ -416,9 +444,21 @@ fn bindings(builder: &mut GlobalsBuilder) {
     ) -> anyhow::Result<Value<'v>> {
         Ok(heap.alloc_simple(bzlmod::label::TagLabel(label.into())))
     }
-    fn forge_label(value: &str, eval: &mut Evaluator) -> anyhow::Result<String> {
+    fn forge_label(
+        value: &str,
+        #[starlark(default = false)] definition: bool,
+        eval: &mut Evaluator,
+    ) -> anyhow::Result<String> {
         let cx = context(eval);
-        let pkg = &cx.pkg;
+        let caller = definition
+            .then(|| eval.call_stack_nth_location(1))
+            .flatten();
+        let pkg = caller
+            .as_ref()
+            .map(|loc| loc.filename())
+            .filter(|f| f.ends_with(".bzl"))
+            .map(|f| f.rsplit_once('/').map_or("", |t| t.0))
+            .unwrap_or(&cx.pkg);
         if let Some((alias, path)) = value.strip_prefix('@').and_then(|v| v.split_once("//"))
             && !alias.is_empty()
             && !alias.starts_with('@')
@@ -458,12 +498,16 @@ fn bindings(builder: &mut GlobalsBuilder) {
             .collect();
         let mut values = json!({});
         let mut id = None;
+        let mut retry_conditions = Vec::new();
         let mut metadata = cx.metadata.borrow().clone();
         for (k, v) in DictRef::from_value(attrs).context("attributes")?.iter() {
             let k = k.unpack_str().context("attribute name")?;
             if k != "name"
                 && let Some(err) = v.downcast_ref::<UnmatchedSelect>()
             {
+                if !cx.project_conditions && err.1.iter().all(|k| k.starts_with('@')) {
+                    retry_conditions.extend(err.1.clone());
+                }
                 values["_forge_selection_error"] = json!(format!("{k}: {}", err.0));
                 continue;
             }
@@ -516,6 +560,7 @@ fn bindings(builder: &mut GlobalsBuilder) {
                 schema,
                 implementation,
                 metadata,
+                retry_conditions,
                 ..Default::default()
             });
         }
@@ -842,7 +887,7 @@ impl Loader {
             String::new()
         };
         prelude += &format!(
-            "native = struct(bazel_version={}, package_relative_label=Label, {})\n",
+            "native = struct(bazel_version={}, package_relative_label=package_relative_label, {})\n",
             serde_json::to_string(version.trim())?,
             NATIVE
                 .split_whitespace()
@@ -905,6 +950,7 @@ impl Loader {
         path: &str,
         p: &str,
         flags: Flags,
+        retry: &[String],
     ) -> Result<(FrozenModule, Vec<Rule>)> {
         self.watches.insert(path.into());
         self.go_inputs.path(&self.path(path))?;
@@ -963,6 +1009,7 @@ impl Loader {
                 .cloned()
                 .unwrap_or_default(),
             flags,
+            retry_conditions: retry.iter().cloned().collect(),
             settings: self.resolution.settings.clone(),
             project_conditions: self.resolution.adapters.bazel,
             platform: self
@@ -997,14 +1044,25 @@ impl Loader {
         }
         let mut module = evaluate(ast, &self.globals, Some(&self.base), &imports, &cx)?;
         if !cx.pending.get_mut().is_empty() {
-            cx.late = Some(
-                cx.rules
-                    .take()
-                    .into_iter()
-                    .filter(|r| r.kind == "config_setting" && cx.pending.get_mut().contains(&r.key))
-                    .map(|r| (r.key, r.attrs))
-                    .collect(),
-            );
+            let local = cx
+                .rules
+                .take()
+                .into_iter()
+                .map(|r| (r.key.clone(), r))
+                .collect::<HashMap<_, _>>();
+            let mut late = HashMap::new();
+            for label in cx.pending.take() {
+                let Some(key) = self.condition_key(p, &label)? else {
+                    continue;
+                };
+                if let Some(rule) = self.condition_rule(&local, &key)? {
+                    let matched = self
+                        .condition_tests(&cx, &local, rule, &platform::conditions())?
+                        .filter(|tests| !tests.is_empty());
+                    late.insert(label, matched);
+                }
+            }
+            cx.late = Some(late);
             module = evaluate(
                 parse(path, source)?,
                 &self.globals,
@@ -1018,7 +1076,7 @@ impl Loader {
         Ok((module, cx.rules.into_inner()))
     }
     fn load(&mut self, path: &str, p: &str) -> Result<FrozenModule> {
-        let (module, rules) = self.evaluate_rules(path, p, Flags::default())?;
+        let (module, rules) = self.evaluate_rules(path, p, Flags::default(), &[])?;
         for r in rules {
             if r.kind == "config_setting" && r.attrs["flag_values"].is_object() {
                 self.conditional.insert(p.to_owned());
@@ -1073,7 +1131,7 @@ impl Loader {
         }
         Ok(module)
     }
-    fn load_label(&mut self, from: &str, label: &str) -> Result<String> {
+    pub(crate) fn load_label(&mut self, from: &str, label: &str) -> Result<String> {
         if let Some(cfg) = &self.repository_config {
             self.resolution.load_label(cfg, from, label)
         } else {
@@ -1112,6 +1170,7 @@ impl Loader {
                 seen.insert(current.clone()),
                 "alias cycle through {current}"
             );
+            let rule = self.configured_rule(rule.clone(), self.active_flags.clone())?;
             rule.check_selection()?;
             let actual = rule.attrs["actual"]
                 .as_str()
@@ -1213,14 +1272,7 @@ impl Loader {
         } else {
             original.clone()
         };
-        if !flags.is_empty() && r.kind != "source" && self.conditional.contains(p) {
-            let path = self.packages[p].clone();
-            let (_, rules) = self.evaluate_rules(&path, p, flags.clone())?;
-            r = rules
-                .into_iter()
-                .find(|r| r.key == original)
-                .with_context(|| format!("missing configured rule {original}"))?;
-        }
+        r = self.configured_rule(r, flags.clone())?;
         if k != original {
             ensure!(
                 r.implementation.is_some() || matches!(r.kind.as_str(), "alias" | "filegroup"),

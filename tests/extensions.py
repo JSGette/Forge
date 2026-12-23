@@ -33,14 +33,19 @@ direct = use_repo_rule("//:repo.bzl", "write_repo")
 direct(name="direct", text="direct")
 ''')
     (src / "repo.bzl").write_text('''
+load("@bazel_tools//tools/build_defs/repo:utils.bzl", "update_attrs", "workspace_and_buildfile")
 def _repo(ctx):
-    ctx.file("BUILD.bazel", 'exports_files(["value"])', executable = False)
+    if update_attrs(ctx.attr, ["text"], {"text": "new"}) != {"name":ctx.name,"text":"new"}:
+        fail("bad replay attributes")
+    workspace_and_buildfile(ctx)
     ctx.file("value",ctx.attr.text + "\\n", executable = False)
-write_repo = repository_rule(implementation=_repo, attrs={"text":attr.string()})
+write_repo = repository_rule(implementation=_repo, attrs={"text":attr.string(), "build_file_content":attr.string(default='exports_files(["value"])')})
 ''')
     (src / "ext.bzl").write_text('''
 load(":repo.bzl","write_repo")
 def _impl(ctx):
+    if not ctx.root_module_has_non_dev_dependency:
+        fail("expected non-dev use")
     for mod in ctx.modules:
         for tag in mod.tags.make:
             write_repo(name=tag.name, text=tag.text + " " + mod.name)
@@ -257,7 +262,7 @@ def _ext(ctx):
     labels = [key.name for key in tag.bindings if tag.bindings[key] == "input"]
     if labels != ["message"]:
         fail("bad label dictionary")
-    if not ctx.is_dev_dependency(tag):
+    if ctx.root_module_has_non_dev_dependency or not ctx.is_dev_dependency(tag):
         fail("missing dev dependency")
     tool = ctx.path(Label("@sdk//:ROOT")).dirname.get_child("tool")
     ctx.watch(tool)
@@ -302,7 +307,7 @@ use_repo(ext,"result")
 ''')
     (src / "MODULE.bazel.lock").write_text(json.dumps({
         "lockFileVersion": 26,
-        "facts": {"@@//:metadata.bzl%metadata": {"digest": digest, "url": payload.as_uri()}},
+        "facts": {"//:metadata.bzl%metadata": {"digest": digest, "url": payload.as_uri()}},
     }))
     (src / "BUILD").write_text('genrule(name="out",srcs=["@result//:value"],outs=["data"],cmd="cat $(SRCS) > $@")')
     (src / "metadata.bzl").write_text('''

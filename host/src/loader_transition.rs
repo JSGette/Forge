@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 pub(super) type Flags = Arc<BTreeMap<String, J>>;
+const STAMP: &str = "//command_line_option:stamp";
 const COVERAGE: &str = "//command_line_option:collect_code_coverage";
 const RUNFILES: &str = "//command_line_option:enable_runfiles";
 const LINKS: &str = "//command_line_option:build_runfile_links";
@@ -76,6 +77,7 @@ impl Loader {
             .to_owned();
         let options = BTreeMap::from([
             (COVERAGE, json!(false)),
+            (STAMP, json!(false)),
             (RUNFILES, json!("auto")),
             (LINKS, json!(true)),
             (EXTRA, json!(self.resolution.extra)),

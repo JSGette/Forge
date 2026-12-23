@@ -12,6 +12,9 @@ register_execution_platforms("//:first", "//:second")
 register_toolchains("//:all")
 ''')
     (src / "defs.bzl").write_text('''
+def _flavor(ctx):
+    return [config_common.FeatureFlagInfo(value="standard" if ctx.build_setting_value == "auto" else ctx.build_setting_value)]
+flavor = rule(implementation=_flavor, build_setting=config.string(flag=True))
 def _tool(ctx):
     return [platform_common.ToolchainInfo(text=ctx.attr.text)]
 tool = rule(implementation=_tool, attrs={"text":attr.string()})
@@ -40,7 +43,10 @@ empty = rule(implementation=_empty, attrs={"out":attr.output(), "constraints":at
     graph = src / "graph.json"
     build = src / "BUILD"
     declarations = '''
-load(":defs.bzl","emit","tool","empty")
+load(":defs.bzl","emit","tool","empty","flavor")
+flavor(name="flavor", build_setting_default="auto")
+config_setting(name="standard",flag_values={":flavor":"standard"})
+alias(name="default_flavor",actual=":standard")
 constraint_setting(name="setting")
 constraint_value(name="one",constraint_setting=":setting")
 constraint_value(name="two",constraint_setting=":setting")
@@ -50,7 +56,7 @@ toolchain_type(name="type")
 toolchain_type(name="optional")
 tool(name="a",text="A")
 tool(name="b",text="B")
-toolchain(name="reg_a",toolchain_type=":type",toolchain=":a",exec_compatible_with=[":one"])
+toolchain(name="reg_a",toolchain_type=":type",toolchain=":a",target_settings=[":default_flavor"],exec_compatible_with=[":one"])
 toolchain(name="reg_b",toolchain_type=":type",toolchain=":b",exec_compatible_with=[":two"])
 emit(name="good",out="result")
 emit(name="bad",out="bad.txt",group="absent")

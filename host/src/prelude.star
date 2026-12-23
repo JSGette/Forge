@@ -109,9 +109,7 @@ def _target():
     return None
 
 def _none():
-    def reset(attr):
-        fail("config.none transitions are unsupported")
-    return reset
+    return struct(_none_transition = True)
 
 def _exec(exec_group = None):
     return struct(exec_group = exec_group)
@@ -233,6 +231,8 @@ def rule(implementation, attrs = {}, **kwargs):
         if kwargs.get("cfg") != None and "_forge_unsupported" not in values:
             if hasattr(kwargs["cfg"], "_setting_transition"):
                 values["_forge_transition"] = kwargs["cfg"]._setting_transition
+            elif hasattr(kwargs["cfg"], "_none_transition"):
+                values["_forge_unsupported"] = "config.none transition"
             elif hasattr(kwargs["cfg"], "_feature_flag_attribute"):
                 values["_forge_unsupported"] = "feature flag transition via " + kwargs["cfg"]._feature_flag_attribute
             else:
@@ -249,7 +249,7 @@ def select(options, no_match_error = ""):
         return options[keys[0]]
     if "//conditions:default" in options:
         return options["//conditions:default"]
-    return forge_unmatched_select(no_match_error or ("no host selection in " + str(options.keys())))
+    return forge_unmatched_select(no_match_error or ("no host selection in " + str(options.keys())), options.keys())
 
 def glob(include, exclude = [], allow_empty = True, **kwargs):
     result = forge_glob(include, exclude)
@@ -268,7 +268,10 @@ def Label(x):
         return x
     if x.startswith("@") and "//" not in x:
         return struct(workspace_name = x[1:], workspace_root = "external/" + x[1:])
-    return forge_label_value(forge_label(x))
+    return forge_label_value(forge_label(x, True))
+
+def package_relative_label(x):
+    return x if type(x) == "Label" else forge_label_value(forge_label(x))
 
 def _owner_package(pkg):
     if pkg.startswith("_forge_external/"):
@@ -588,12 +591,6 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
         runfiles = [f.path for f in runtime.files.to_list()] if runtime != None else None,
     )
 
-def _template_variables(variables):
-    return {"variables": variables}
-
-_TemplateVariableInfo, _raw_template_variables = provider(fields = ["variables"], init = _template_variables)
-platform_common = struct(ConstraintValueInfo = provider(fields = ["label"]), ToolchainInfo = struct, TemplateVariableInfo = _TemplateVariableInfo)
-
 def package_name():
     return forge_label(":_").split("//", 1)[1][:-2]
 
@@ -705,3 +702,18 @@ def _create_dex_merger_actions(*args, **kwargs):
     fail("Android DEX actions are unsupported")
 
 android_common = struct(create_dex_merger_actions = _create_dex_merger_actions)
+
+proto_common_do_not_use = struct(INCOMPATIBLE_ENABLE_PROTO_TOOLCHAIN_RESOLUTION = True)
+
+def setting_value(impl, value, attrs, inputs, schema, key):
+    owner, package = _owner_package(key.removeprefix("//").rsplit(":", 1)[0])
+    target = forge_label_value("@@" + owner + "//" + package + ":" + key.rsplit(":", 1)[1] if owner else key)
+    defaults = {"string": "", "bool": False, "int": 0, "string_list": [], "int_list": [], "label_list": [], "string_dict": {}, "string_list_dict": {}}
+    fields = {k: attrs.get(k, defaults.get(kind)) for k, kind in schema.items()}
+    fields["name"] = target.name
+    for name, flag in inputs.items():
+        fields[name] = {config_common.FeatureFlagInfo: config_common.FeatureFlagInfo(value = flag)}
+    for info in impl(struct(build_setting_value = value, attr = struct(**fields), label = target)):
+        if getattr(info, "_forge_provider", None) == config_common.FeatureFlagInfo:
+            return info.value
+    return value

@@ -82,3 +82,9 @@ def depset(direct = [], order = "default", transitive = []):
 
 # rules_python uses a full regular expression match for importable names.
 py_internal = struct(regex_match = forge_regex_match)
+
+def _template_variables(variables):
+    return {"variables": variables}
+
+_TemplateVariableInfo, _raw_template_variables = provider(fields = ["variables"], init = _template_variables)
+platform_common = struct(ConstraintValueInfo = provider(fields = ["label"]), ToolchainInfo = struct, TemplateVariableInfo = _TemplateVariableInfo)

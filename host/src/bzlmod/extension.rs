@@ -21,19 +21,59 @@ struct Emissions {
     inputs: RefCell<BTreeMap<PathBuf, String>>,
 }
 
-pub(super) fn path_exists(eval: &Evaluator, path: &str) -> Result<bool> {
+// A path may have been created before a download/extraction. Consult the
+// current staging dictionary whenever a child or directory is requested.
+pub(super) fn staged_entries(
+    eval: &Evaluator,
+    path: &str,
+) -> Result<Option<std::collections::BTreeMap<String, bool>>> {
     let ctx = eval.extra.unwrap().downcast_ref::<Emissions>().unwrap();
-    if Path::new(path).starts_with(&ctx.work) {
-        return Ok(false);
+    let Ok(dir) = Path::new(path).strip_prefix(&ctx.work) else {
+        return Ok(None);
+    };
+    let mut entries = std::collections::BTreeMap::new();
+    if let Some(files) = eval
+        .module()
+        .get("forge_staged_files")
+        .and_then(starlark::values::dict::DictRef::from_value)
+    {
+        for key in files.keys() {
+            let name = key.unpack_str().context("staged file name")?;
+            if !name.starts_with(dir.to_str().context("staged path")?) {
+                continue;
+            }
+            let item = relative(name)?;
+            let Ok(child) = item.strip_prefix(dir) else {
+                continue;
+            };
+            let mut parts = child.iter();
+            let first = parts
+                .next()
+                .map_or(Ok(""), |v| v.to_str().context("staged path"))?;
+            entries.insert(first.to_owned(), parts.next().is_some());
+        }
     }
-    Ok(repository::op(
+    Ok(Some(entries))
+}
+
+pub(super) fn path_status(eval: &Evaluator, path: &str) -> Result<(bool, bool)> {
+    let ctx = eval.extra.unwrap().downcast_ref::<Emissions>().unwrap();
+    if let Some(entries) = staged_entries(eval, path)? {
+        let exists = !entries.is_empty() || Path::new(path) == ctx.work;
+        return Ok((exists, exists && !entries.contains_key("")));
+    }
+    let file = repository::op(
         &ctx.cfg,
         &ctx.work,
         &mut ctx.inputs.borrow_mut(),
         "exists",
         &json!({"path":path}),
-    )?
-    .is_string())
+    )?;
+    Ok((
+        file.is_string(),
+        file.as_str()
+            .is_some_and(|v| Path::new(v).is_absolute() && Path::new(v).is_dir()),
+    ))
 }
 
 // Bazel sorts object keys recursively. Extensions compare encoded declarations
@@ -87,14 +127,32 @@ fn bindings(builder: &mut GlobalsBuilder) {
             .context("non-UTF8 scratch path")?
             .to_owned())
     }
+    fn forge_stage_files<'v>(
+        files: Value<'v>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<NoneType> {
+        eval.module().set("forge_staged_files", files);
+        Ok(NoneType)
+    }
     fn forge_repo_path<'v>(
         path: &str,
         exists: bool,
-        heap: starlark::values::Heap<'v>,
+        eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Value<'v>> {
-        Ok(heap.alloc_simple(repository::RepoPath {
+        let (staged, is_dir) = if exists || !Path::new(path).is_absolute() || path.starts_with("//")
+        {
+            (
+                false,
+                staged_entries(eval, path)?.is_some_and(|e| !e.contains_key("")),
+            )
+        } else {
+            path_status(eval, path)?
+        };
+        let exists = exists || staged;
+        Ok(eval.heap().alloc_simple(repository::RepoPath {
             path: path.into(),
             exists,
+            is_dir,
         }))
     }
     fn forge_tag_label<'v>(
@@ -558,6 +616,7 @@ pub fn evaluate(
             format!("{origin}+{symbol}+{}+", &sha(&isolate)[..12])
         };
         let mut users = vec![];
+        let mut root_non_dev = false;
         let mut imports = vec![];
         let mut substitutes = BTreeMap::new();
         for (owner, ext) in group {
@@ -570,6 +629,9 @@ pub fn evaluate(
             let mut tags = vec![];
             for d in ev.iter().filter(|e| e["ext"] == ext) {
                 match s(&d["op"]) {
+                    "extension" if owner.is_empty() && d["attrs"]["dev_dependency"] != true => {
+                        root_non_dev = true
+                    }
                     "tag" => tags.push(d),
                     "use_repo" => {
                         for (alias, name) in pairs(d) {
@@ -594,8 +656,12 @@ pub fn evaluate(
         let facts = if isolate.is_empty() {
             let (repo, pkg) = external_path(loader::pkg(&file)).unwrap_or(("", loader::pkg(&file)));
             let id = format!("@@{repo}//{pkg}:{}%{symbol}", loader::name(&file));
-            reg.lock["facts"]
-                .get(&id)
+            let facts = &reg.lock["facts"];
+            // Root extension IDs in MODULE.bazel.lock omit the repository
+            // marker. Older Forge fixtures used an explicit empty name.
+            facts
+                .get(if repo.is_empty() { &id[2..] } else { &id })
+                .or_else(|| facts.get(&id))
                 .cloned()
                 .unwrap_or_else(|| json!({}))
         } else {
@@ -605,7 +671,9 @@ pub fn evaluate(
             file,
             symbol,
             prefix: prefix.clone(),
-            users: json!({"modules":users,"facts":facts,"prefix":prefix}).into(),
+            users:
+                json!({"modules":users,"facts":facts,"prefix":prefix,"root_non_dev":root_non_dev})
+                    .into(),
             substitutes: substitutes.clone(),
         });
         if !lazy && !defer && !imports.is_empty() {

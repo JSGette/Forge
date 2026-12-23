@@ -13,6 +13,10 @@ with tempfile.TemporaryDirectory() as tmp:
     tar = src / "fixture.tar.gz"
     with tarfile.open(tar, "w:gz") as archive:
         archive.add(data, arcname="root/nested")
+        alias = tarfile.TarInfo("root/alias")
+        alias.type = tarfile.SYMTYPE
+        alias.linkname = "nested"
+        archive.addfile(alias)
     def pin(file):
         return hashlib.sha256(file.read_bytes()).hexdigest()
 
@@ -30,8 +34,11 @@ def _make(ctx):
     ctx.download_and_extract("{tar.as_uri()}", output="dest", sha256="{pin(tar)}", stripPrefix="root",
                              canonical_id=get_default_canonical_id(ctx, ["{tar.as_uri()}"]),
                              auth=get_auth(ctx, ["{tar.as_uri()}"]))
+    ctx.symlink("dest/alias", "linked")
+    if not ctx.delete("dest") or ctx.path("dest/nested").exists:
+        fail("bad directory delete")
     ctx.template("text", Label("//:template"), {{"@VALUE@": ctx.read("file")}})
-    result = ctx.execute(["/bin/sh","-c","cat text dest/nested > value && echo $MSG"], environment={{"MSG":"ok"}})
+    result = ctx.execute(["/bin/sh","-c","cat text linked > value && echo $MSG"], environment={{"MSG":"ok"}})
     if result.return_code != 0 or result.stdout.strip() != "ok":
         fail(result.stderr)
     ctx.file("BUILD", 'exports_files(["value"])')
@@ -42,7 +49,16 @@ repo = repository_rule(implementation=_make)
         (src / "template").write_text(prefix + "@VALUE@")
         out = Path(subprocess.check_output(cmd, text=True).strip())
         assert (out / "result").read_text() == prefix + "datadata"
-    definition.write_text(definition.read_text().replace(pin(data), "0" * 64))
+    outside = src / "outside.tar.gz"
+    with tarfile.open(outside, "w:gz") as archive:
+        archive.add(data, arcname="other")
+        alias.linkname = "../other"
+        archive.addfile(alias)
+    good = definition.read_text()
+    definition.write_text(good.replace(tar.as_uri(), outside.as_uri()).replace(pin(tar), pin(outside)))
+    p = subprocess.run(cmd, text=True, capture_output=True)
+    assert p.returncode and "invalid archive symlink" in p.stderr, p
+    definition.write_text(good.replace(pin(data), "0" * 64))
     p = subprocess.run(cmd, text=True, capture_output=True)
     assert p.returncode and "checksum mismatch" in p.stderr, p
 print("Repository context tests passed")
@@ -153,6 +169,15 @@ unpack(name="archive", src="@program//file:downloaded")
 def _unpack(ctx):
     content = ctx.read(ctx.path(ctx.attr.src))
     ctx.file("tmp.zip", content[content.index("\n") + 1:], legacy_utf8=False)
+    out = ctx.path("site-packages")
+    ctx.file("tmp.whl", content[content.index("\n") + 1:], legacy_utf8=False)
+    ctx.extract("tmp.whl", output=out)
+    if [(item.basename, item.is_dir) for item in out.readdir()] != [("lib", True), ("notice", False)]:
+        fail("bad directory entries")
+    if not out.get_child("lib", "data").exists or out.get_child("missing").exists:
+        fail("bad child path")
+    if ctx.read(out.get_child("notice")) != "license":
+        fail("bad wheel")
     ctx.extract("tmp.zip", rename_files={"lib/data":"result"})
     if not ctx.delete("tmp.zip") or ctx.delete("tmp.zip"):
         fail("bad delete")

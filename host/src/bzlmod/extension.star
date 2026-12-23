@@ -1,4 +1,5 @@
 def _file_ops(files):
+    forge_stage_files(files)
     work = forge_workdir()
     def local(value):
         return "" if str(value) == work else str(value).removeprefix(work + "/").removeprefix("./")
@@ -57,10 +58,18 @@ def repository_rule(implementation, attrs = {}, **kwargs):
         files = {}
         ops = _file_ops(files)
         create, read, execute, path, watch = ops.create, ops.read, ops.execute, ops.path, ops.watch
-        def extract_zip(archive, rename_files = {}):
-            files.update(json.decode(forge_repo("extract_zip", dict(path = ops.local(archive), archive = files[ops.local(archive)], rename_files = rename_files))))
+        def extract_zip(archive, rename_files = {}, output = ""):
+            name = ops.local(archive)
+            files.update(json.decode(forge_repo("extract_zip", dict(path = name, archive = files.get(name), rename_files = rename_files, output = ops.local(output)))))
         def delete(path):
-            return files.pop(ops.local(path), None) != None
+            name = ops.local(path)
+            removed = files.pop(name, None) != None
+            if not removed and name:
+                children = [key for key in files if key.startswith(name + "/")]
+                for key in children:
+                    files.pop(key)
+                removed = bool(children)
+            return removed
         def template(path, template, substitutions = {}, executable = True, **kwargs):
             content = read(template)
             for k, v in substitutions.items():
@@ -95,8 +104,12 @@ def repository_rule(implementation, attrs = {}, **kwargs):
         def metadata(**kwargs):
             return struct(**kwargs)
         def symlink(target, link_name):
-            # Repository publication uses regular files. Snapshot text inputs.
-            create(link_name, read(target), executable = False)
+            # Preserve binary bytes and permissions for a staged file alias.
+            source = ops.local(target)
+            if source in files:
+                files[ops.local(link_name)] = files[source]
+            else:
+                create(link_name, read(target), executable = False)
         ctx = struct(watch = watch, extract = extract_zip, delete = delete, patch = apply_patch, symlink = symlink, repo_metadata = metadata, which = which, getenv = getenv, os = os, report_progress = report_progress, path = path, attr = struct(**values), name = values["name"], original_name = name, file = create, read = read, template = template, download = download, download_and_extract = extract, execute = execute)
         implementation(ctx)
         forge_emit_repository("generated", dict(name = name, files = files))
@@ -201,7 +214,7 @@ def forge_call_extension(ext, usage):
     os = struct(**json.decode(forge_repo("os", {})))
     def report_progress(status = ""):
         pass
-    ext.implementation(struct(facts = usage["facts"], path = ops.path, watch = ops.watch, execute = ops.execute, file = ops.create, is_dev_dependency = is_dev_dependency, report_progress = report_progress, download = download, modules = modules, extension_metadata = metadata, read = ops.read, getenv = getenv, os = os))
+    ext.implementation(struct(root_module_has_non_dev_dependency = usage["root_non_dev"], facts = usage["facts"], path = ops.path, watch = ops.watch, execute = ops.execute, file = ops.create, is_dev_dependency = is_dev_dependency, report_progress = report_progress, download = download, modules = modules, extension_metadata = metadata, read = ops.read, getenv = getenv, os = os))
 
 # Only parse text explicitly provided by a module. No implicit home directory reads.
 def parse_netrc(contents, filename = None):
@@ -249,3 +262,27 @@ def patch(ctx, patches = None, patch_args = None, patch_cmds = None, **kwargs):
     strip = int(args[0][2:]) if args else 0
     for patch_file in files:
         ctx.patch(patch_file, strip = strip)
+
+def update_attrs(orig, keys, override):
+    result = {k: getattr(orig, k) for k in keys if getattr(orig, k, None) != None}
+    result["name"] = orig.name
+    result.update(override)
+    return result
+
+def workspace_and_buildfile(ctx):
+    for key, path in [("workspace_file", "WORKSPACE"), ("build_file", "BUILD.bazel")]:
+        source = getattr(ctx.attr, key, None)
+        content = getattr(ctx.attr, key + "_content", "")
+        if source and content:
+            fail("conflicting " + key + " and " + key + "_content")
+        if source:
+            ctx.file(path, ctx.read(source), executable = False)
+        elif content:
+            ctx.file(path, content, executable = False)
+        elif key == "workspace_file":
+            ctx.file(path, 'workspace(name = "{}")\n'.format(ctx.name), executable = False)
+
+# A module may export both archive and git rules. Reject the operation at
+# repository evaluation, so importing an unused git recipe needs no VCS.
+def git_repo(ctx, directory):
+    fail("git_worker.git_repo is unsupported for " + ctx.name)
