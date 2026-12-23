@@ -349,7 +349,7 @@ fn analyze_loaded(
                 };
             }
             let mut inputs = json!({});
-            for field in n.edges.keys() {
+            for field in n.edges.keys().filter(|key| key.as_str() != "$toolchains") {
                 inputs[field] = json!(map.expand(n, field).into_iter().collect::<IndexSet<_>>());
             }
             let mut srcs: Vec<_> = group
@@ -473,9 +473,6 @@ fn analyze_loaded(
             a["tools"] = json!(tools);
             if let Some(selected) = bindings.get(&n.key) {
                 a["toolchains"] = selected.clone();
-                srcs.extend(strings(&selected["files"]));
-                srcs.sort();
-                srcs.dedup();
             }
             a["sources"] = json!(srcs);
             if a["runfiles"].is_array() {

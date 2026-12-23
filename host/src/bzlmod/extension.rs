@@ -824,6 +824,12 @@ impl Recipe {
                                 mapping: mapping.clone(),
                             };
                             r.pending.insert(dest, pending.into());
+                        } else {
+                            // A caller-supplied root replaces the files only.
+                            // The extension still defines sibling visibility.
+                            r.maps
+                                .entry(dest)
+                                .or_insert_with(|| mapping.as_ref().clone());
                         }
                     } else {
                         let root = materialize(reg, &record, inputs)?;
@@ -835,7 +841,9 @@ impl Recipe {
                     }
                 }
                 ensure!(
-                    requested.is_empty() || r.pending.contains_key(requested),
+                    requested.is_empty()
+                        || r.pending.contains_key(requested)
+                        || r.maps.contains_key(requested),
                     "{file}%{symbol} did not generate @{requested}"
                 );
             }
@@ -931,6 +939,20 @@ impl Resolution {
     // Labels on the ordinary load and dependency paths can be resolved
     // before visiting the child. No previously loaded package needs a retry.
     pub(crate) fn load_label(&mut self, cfg: &Config, from: &str, label: &str) -> Result<String> {
+        // An overridden extension repository can be the first consumer of
+        // a sibling. Discover the original mapping without running its recipe.
+        if label.starts_with('@')
+            && !label.starts_with("@@")
+            && let Some((owner, _)) = external_path(from)
+            && !self.maps.contains_key(owner)
+            && self.roots.contains_key(owner)
+            && matches!(
+                self.pending.get(owner).map(|p| p.as_ref()),
+                Some(Recipe::Extension { .. })
+            )
+        {
+            self.provide_next(cfg, owner)?;
+        }
         loop {
             let error = match self.remap(from, label) {
                 Ok(key) => return Ok(key),

@@ -21,7 +21,12 @@ impl Mapping<'_> {
                 } else {
                     (self.provider_key(key), self.files(key))
                 };
-                let mut entry = json!({"key":provider,"label":requested,"spec":raw,"files":files});
+                let source = self
+                    .loader
+                    .nodes
+                    .get(provider)
+                    .is_some_and(|r| r.kind == "source");
+                let mut entry = json!({"key":provider,"label":requested,"spec":raw,"files":files,"source":source});
                 if self
                     .loader
                     .nodes

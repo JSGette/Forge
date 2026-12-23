@@ -97,39 +97,6 @@ def attribute(kind):
 
 attr = struct(**{k: attribute(k) for k in ["label", "label_list", "label_keyed_string_dict", "string_keyed_label_dict", "output", "output_list", "string", "bool", "int", "string_list", "int_list", "string_dict", "string_list_dict"]})
 
-def _setting(kind):
-    def declare(flag = False, **kwargs):
-        return struct(kind = kind, flag = flag)
-    return declare
-
-def exec_group(toolchains = [], exec_compatible_with = []):
-    return struct(toolchains = toolchains, exec_compatible_with = exec_compatible_with)
-
-def _target():
-    return None
-
-def _none():
-    return struct(_none_transition = True)
-
-def _exec(exec_group = None):
-    return struct(exec_group = exec_group)
-
-def configuration_field(fragment, name):
-    if (fragment, name) == ("apple", "xcode_config_label"):
-        return Label("@bazel_tools//tools/osx:current_xcode_config")
-    return struct(_configuration_field = fragment + "." + name)
-
-def _toolchain_type(name, mandatory = True):
-    return struct(toolchain_type = str(name), mandatory = mandatory)
-
-def _feature_flag_transition(attribute):
-    return struct(_feature_flag_attribute = attribute)
-
-config_common = struct(
-    config_feature_flag_transition = _feature_flag_transition,
-    toolchain_type = _toolchain_type,
-    FeatureFlagInfo = provider(fields = ["value", "is_valid_value"]),
-)
 # Test suites can share a BUILD package with production targets. Preserve
 # the declaration, but reject analysis-test execution when actually selected.
 def _analysis_test(name, implementation, attrs = {}, attr_values = {}, fragments = []):
@@ -138,7 +105,6 @@ def _analysis_test(name, implementation, attrs = {}, attr_values = {}, fragments
     forge_record("analysis_test", values, {k: spec[0] for k, spec in attrs.items()}, None)
 
 testing = struct(ExecutionInfo = provider(fields = ["requirements", "exec_group"]), analysis_test = _analysis_test)
-config = struct(exec = _exec, target = _target, none = _none, **{k: _setting(k) for k in ["int", "bool", "string", "string_list"]})
 
 def _requirements(toolchains, constraints = []):
     required = {}
@@ -242,7 +208,7 @@ def rule(implementation, attrs = {}, **kwargs):
 
 def select(options, no_match_error = ""):
     options = {str(key): value for key, value in options.items()}
-    keys = forge_select(options.keys())
+    keys = forge_select(options.keys(), all([type(v) in ("string", "Label") for v in options.values()]))
     if keys:
         if any([options[k] != options[keys[0]] for k in keys[1:]]):
             fail("ambiguous select: " + str(keys))
@@ -352,19 +318,6 @@ def make_args():
     result_args = struct(items = items, add = add, add_all = add_all, add_joined = add_joined)
     return result_args
 
-def toolchain_info(impl, attrs, paths):
-    files = struct(**{k: file(v, "") for k, v in paths.items()})
-    result = impl(struct(attr = struct(**attrs), file = files, executable = files))
-    return result[0] if type(result) == "list" else result
-
-def _provider_field(v):
-    if type(v) == "dict":
-        return struct(**v)
-    return v
-
-def _provider(values):
-    return struct(**{k: _provider_field(v) for k, v in values.items()})
-
 def _edge_info(edge, providers, owners):
     info = dict(providers.get(edge["key"], {}))
     if "constraint" in edge:
@@ -372,7 +325,7 @@ def _edge_info(edge, providers, owners):
     if DefaultInfo not in info:
         target_files = [file(p, owners.get(p, "")) for p in edge["files"]]
         runtime = target_files + [file(p, owners.get(p, "")) for p in edge.get("runfiles", [])]
-        info[DefaultInfo] = DefaultInfo(files = depset(target_files), default_runfiles = _runfiles(runtime))
+        info[DefaultInfo] = DefaultInfo(files = depset(target_files), executable = target_files[0] if edge.get("source") and len(target_files) == 1 else None, default_runfiles = _runfiles(runtime))
     return info
 
 def _edge_target(label, info):
@@ -504,7 +457,17 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
             text += " ".join([_short_path(p) if short_paths else p for p in paths]) + rest
         return text
     def toolchain_providers(group):
-        return {k: _provider(v["provider"]) if v != None else None for k, v in group.get("types", {}).items()}
+        selected = {}
+        for key, binding in group.get("types", {}).items():
+            if binding == None:
+                selected[key] = None
+                continue
+            target = binding["provider_target"]
+            info = providers.get(target, {}).get(platform_common.ToolchainInfo)
+            if info == None:
+                fail("missing ToolchainInfo from " + target)
+            selected[key] = info
+        return selected | {forge_label_value(k): v for k, v in selected.items()}
     bindings = bindings or {}
     groups = bindings.get("exec_groups", {})
     def execution(options):
@@ -540,6 +503,9 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
     actions = struct(run = run, run_shell = run_shell, write = write, args = make_args, declare_file = declare_file, expand_template = expand_template)
     result = impl(struct(
         label = target,
+        configuration = struct(coverage_enabled = False, is_tool_configuration = _is_tool_configuration, runfiles_enabled = lambda: True),
+        features = values.get("features", []),
+        disabled_features = [],
         target_platform_has_constraint = lambda value: str(value.label) in bindings.get("target_constraints", []),
         build_setting_value = values.get("build_setting_default"),
         var = variables,
@@ -610,92 +576,6 @@ def forge_with_or(mapping):
 
 def forge_strip_from_pkg(path = ""):
     return path
-
-# rules_cc creates an empty compilation context when CcInfo is loaded.
-def _create_header_info(header_module = None, pic_header_module = None,
-                        modular_public_headers = [], modular_private_headers = [],
-                        textual_headers = [], separate_module_headers = [],
-                        separate_module = None, separate_pic_module = None):
-    return struct(
-        header_module = header_module,
-        pic_header_module = pic_header_module,
-        modular_public_headers = list(modular_public_headers),
-        modular_private_headers = list(modular_private_headers),
-        textual_headers = list(textual_headers),
-        separate_module_headers = list(separate_module_headers),
-        separate_module = separate_module,
-        separate_pic_module = separate_pic_module,
-    )
-
-def _cc_snapshot(value):
-    # Module evaluation freezes these copies with the rest of the module.
-    return dict(value) if type(value) == "dict" else list(value)
-
-def _cc_internal():
-    return struct(create_header_info = _create_header_info, freeze = _cc_snapshot)
-
-cc_common = struct(internal_DO_NOT_USE = _cc_internal)
-
-InstrumentedFilesInfo = provider(fields = ["instrumented_files", "metadata_files"])
-
-def _instrumented_files_info(ctx, source_attributes = [], dependency_attributes = [], extensions = None, metadata_files = []):
-    direct = []
-    transitive = []
-    metadata = []
-    for name in source_attributes:
-        for src in getattr(ctx.files, name, []):
-            if extensions == None or src.extension in extensions:
-                direct.append(src)
-    for name in dependency_attributes:
-        deps = getattr(ctx.attr, name, None)
-        if deps == None:
-            continue
-        for dep in (deps if type(deps) == "list" else [deps]):
-            if InstrumentedFilesInfo in dep:
-                transitive.append(dep[InstrumentedFilesInfo].instrumented_files)
-                metadata.append(dep[InstrumentedFilesInfo].metadata_files)
-    return InstrumentedFilesInfo(
-        instrumented_files = depset(direct, transitive = transitive),
-        metadata_files = depset(metadata_files, transitive = metadata),
-    )
-
-coverage_common = struct(instrumented_files_info = _instrumented_files_info)
-
-# rules_cc imports Objective-C helpers even when loading non-Apple targets.
-# Defer SDK lookup until a rule actually requests an Apple toolchain path.
-def _apple_sdk_dir():
-    fail("Apple SDK paths are unsupported")
-
-def _apple_toolchain():
-    return struct(sdk_dir = _apple_sdk_dir)
-
-def _apple_platforms():
-    names = {
-        "ios": ("iPhoneOS", "iPhoneSimulator"),
-        "watchos": ("WatchOS", "WatchSimulator"),
-        "tvos": ("AppleTVOS", "AppleTVSimulator"),
-        "visionos": ("XROS", "XRSimulator"),
-    }
-    result = {"macos": struct(name_in_plist = "MacOSX", platform_type = "macos", is_device = True)}
-    for os, pair in names.items():
-        result[os + "_device"] = struct(name_in_plist = pair[0], platform_type = os, is_device = True)
-        result[os + "_simulator"] = struct(name_in_plist = pair[1], platform_type = os, is_device = False)
-    return struct(**result)
-
-apple_common = struct(
-    apple_toolchain = _apple_toolchain,
-    platform = _apple_platforms(),
-    platform_type = struct(**{os: os for os in ["ios", "macos", "watchos", "tvos", "visionos"]}),
-)
-
-# rules_java checks for Google's legacy API while exporting java_common.
-def _google_legacy_api_enabled():
-    return False
-
-def _java_internal():
-    return struct(google_legacy_api_enabled = _google_legacy_api_enabled)
-
-java_common = struct(internal_DO_NOT_USE = _java_internal)
 
 # rules_android re-exports this namespace when loading the AAR import rule.
 def _create_dex_merger_actions(*args, **kwargs):

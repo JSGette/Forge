@@ -35,6 +35,9 @@ Label = forge_extension_label
 def visibility(value):
     pass
 
+def select(options, no_match_error = ""):
+    fail("select requires a BUILD configuration")
+
 def rule(implementation, **kwargs):
     def instantiate(**attrs):
         fail("BUILD rules cannot be instantiated during module resolution")

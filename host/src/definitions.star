@@ -1,5 +1,7 @@
 # Definitions shared by BUILD files and module extensions.
 def DefaultInfo(**fields):
+    if "files_to_run" not in fields:
+        fields["files_to_run"] = struct(executable = fields.get("executable"), runfiles_manifest = None, repo_mapping_manifest = None)
     return struct(_forge_provider = DefaultInfo, **fields)
 
 def provider(doc = None, fields = None, init = None, **kwargs):
@@ -81,10 +83,140 @@ def depset(direct = [], order = "default", transitive = []):
     return struct(order = order, to_list = to_list)
 
 # rules_python uses a full regular expression match for importable names.
-py_internal = struct(regex_match = forge_regex_match)
+def _is_singleton_depset(files):
+    return len(files.to_list()) == 1
+
+py_internal = struct(regex_match = forge_regex_match, is_singleton_depset = _is_singleton_depset)
 
 def _template_variables(variables):
     return {"variables": variables}
 
 _TemplateVariableInfo, _raw_template_variables = provider(fields = ["variables"], init = _template_variables)
-platform_common = struct(ConstraintValueInfo = provider(fields = ["label"]), ToolchainInfo = struct, TemplateVariableInfo = _TemplateVariableInfo)
+platform_common = struct(ConstraintValueInfo = provider(fields = ["label"]), ToolchainInfo = provider(), TemplateVariableInfo = _TemplateVariableInfo)
+
+def _setting(kind):
+    def declare(flag = False, **kwargs):
+        return struct(kind = kind, flag = flag)
+    return declare
+
+def exec_group(toolchains = [], exec_compatible_with = []):
+    return struct(toolchains = toolchains, exec_compatible_with = exec_compatible_with)
+
+def _target():
+    return None
+
+def _none():
+    return struct(_none_transition = True)
+
+def _exec(exec_group = None):
+    return struct(exec_group = exec_group)
+
+def configuration_field(fragment, name):
+    if fragment == "cpp":
+        if name == "zipper":
+            return Label("@bazel_tools//tools/zip:zipper")
+        if name in ["custom_malloc", "libc_top", "cs_fdo_profile", "fdo_optimize", "fdo_prefetch_hints", "fdo_profile", "memprof_profile", "propeller_optimize", "proto_profile_path", "xbinary_fdo"]:
+            return None
+    if (fragment, name) == ("apple", "xcode_config_label"):
+        return Label("@bazel_tools//tools/osx:current_xcode_config")
+    return struct(_configuration_field = fragment + "." + name)
+
+def _toolchain_type(name, mandatory = True):
+    return struct(toolchain_type = str(name), mandatory = mandatory)
+
+def _feature_flag_transition(attribute):
+    return struct(_feature_flag_attribute = attribute)
+
+config_common = struct(
+    config_feature_flag_transition = _feature_flag_transition,
+    toolchain_type = _toolchain_type,
+    FeatureFlagInfo = provider(fields = ["value", "is_valid_value"]),
+)
+config = struct(exec = _exec, target = _target, none = _none, **{k: _setting(k) for k in ["int", "bool", "string", "string_list"]})
+
+# rules_cc creates an empty compilation context when CcInfo is loaded.
+def _create_header_info(header_module = None, pic_header_module = None,
+                        modular_public_headers = [], modular_private_headers = [],
+                        textual_headers = [], separate_module_headers = [],
+                        separate_module = None, separate_pic_module = None):
+    return struct(
+        header_module = header_module,
+        pic_header_module = pic_header_module,
+        modular_public_headers = list(modular_public_headers),
+        modular_private_headers = list(modular_private_headers),
+        textual_headers = list(textual_headers),
+        separate_module_headers = list(separate_module_headers),
+        separate_module = separate_module,
+        separate_pic_module = separate_pic_module,
+    )
+
+def _cc_snapshot(value):
+    # Module evaluation freezes these copies with the rest of the module.
+    return dict(value) if type(value) == "dict" else list(value)
+
+def _cc_internal():
+    return struct(create_header_info = _create_header_info, freeze = _cc_snapshot)
+
+cc_common = struct(internal_DO_NOT_USE = _cc_internal)
+
+InstrumentedFilesInfo = provider(fields = ["instrumented_files", "metadata_files"])
+
+def _instrumented_files_info(ctx, source_attributes = [], dependency_attributes = [], extensions = None, metadata_files = []):
+    direct = []
+    transitive = []
+    metadata = []
+    for name in source_attributes:
+        for src in getattr(ctx.files, name, []):
+            if extensions == None or src.extension in extensions:
+                direct.append(src)
+    for name in dependency_attributes:
+        deps = getattr(ctx.attr, name, None)
+        if deps == None:
+            continue
+        for dep in (deps if type(deps) == "list" else [deps]):
+            if InstrumentedFilesInfo in dep:
+                transitive.append(dep[InstrumentedFilesInfo].instrumented_files)
+                metadata.append(dep[InstrumentedFilesInfo].metadata_files)
+    return InstrumentedFilesInfo(
+        instrumented_files = depset(direct, transitive = transitive),
+        metadata_files = depset(metadata_files, transitive = metadata),
+    )
+
+coverage_common = struct(instrumented_files_info = _instrumented_files_info)
+
+# rules_cc imports Objective-C helpers even when loading non-Apple targets.
+# Defer SDK lookup until a rule actually requests an Apple toolchain path.
+def _apple_sdk_dir():
+    fail("Apple SDK paths are unsupported")
+
+def _apple_toolchain():
+    return struct(sdk_dir = _apple_sdk_dir)
+
+def _apple_platforms():
+    names = {
+        "ios": ("iPhoneOS", "iPhoneSimulator"),
+        "watchos": ("WatchOS", "WatchSimulator"),
+        "tvos": ("AppleTVOS", "AppleTVSimulator"),
+        "visionos": ("XROS", "XRSimulator"),
+    }
+    result = {"macos": struct(name_in_plist = "MacOSX", platform_type = "macos", is_device = True)}
+    for os, pair in names.items():
+        result[os + "_device"] = struct(name_in_plist = pair[0], platform_type = os, is_device = True)
+        result[os + "_simulator"] = struct(name_in_plist = pair[1], platform_type = os, is_device = False)
+    return struct(**result)
+
+apple_common = struct(
+    XcodeVersionConfig = provider(),
+    apple_toolchain = _apple_toolchain,
+    platform = _apple_platforms(),
+    platform_type = struct(**{os: os for os in ["ios", "macos", "watchos", "tvos", "visionos"]}),
+)
+
+# rules_java checks for Google's legacy API while exporting java_common.
+def _google_legacy_api_enabled():
+    return False
+
+def _java_internal():
+    return struct(google_legacy_api_enabled = _google_legacy_api_enabled)
+
+java_common = struct(internal_DO_NOT_USE = _java_internal)

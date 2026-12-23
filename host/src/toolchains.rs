@@ -289,7 +289,13 @@ fn select_group(
     }
     bail!("no compatible toolchains for {types:?} on {target} (required by {from})")
 }
-fn bind_providers(l: &mut Loader, selected: &mut J, files: &mut BTreeSet<String>) -> Result<()> {
+// Implementation rules run during ordinary analysis, after their tools and
+// runtime dependencies. Keep provider objects on the same heap as consumers.
+fn bind_providers(
+    l: &mut Loader,
+    selected: &mut J,
+    dependencies: &mut BTreeSet<String>,
+) -> Result<()> {
     for info in selected["types"]
         .as_object_mut()
         .context("missing toolchain selection")?
@@ -298,48 +304,53 @@ fn bind_providers(l: &mut Loader, selected: &mut J, files: &mut BTreeSet<String>
         if info.is_null() {
             continue;
         }
-        let implementation = get(l, s(&info["implementation"]))?;
-        let mut paths = json!({});
-        for (attr, labels) in implementation.refs() {
-            for label in labels {
-                let resolved = l.load_label(pkg(&implementation.key), &label)?;
-                let file = filename(&resolved);
-                ensure!(
-                    l.path(&file).is_file(),
-                    "toolchain requires source file {label}"
-                );
-                files.insert(file.clone());
-                paths[&attr] = json!(file);
-            }
+        let implementation = s(&info["implementation"]);
+        let key = l
+            .visit(implementation)
+            .with_context(|| format!("toolchain {implementation}"))?;
+        let mut resolved = key.as_str();
+        let mut aliases = HashSet::new();
+        while let Some(node) = l.nodes.get(resolved).filter(|n| n.kind == "alias") {
+            ensure!(
+                aliases.insert(resolved),
+                "toolchain alias cycle through {resolved}"
+            );
+            resolved = node
+                .edge("actual")
+                .first()
+                .context("missing toolchain alias target")?;
         }
-        info["provider"] = l.provider(&implementation, &paths)?;
+        ensure!(
+            l.nodes
+                .get(resolved)
+                .is_some_and(|node| node.implementation.is_some()),
+            "toolchain implementation must be a Starlark rule: {resolved}"
+        );
+        info["provider_target"] = json!(resolved);
+        dependencies.insert(key);
     }
     Ok(())
 }
 
 pub fn bind(l: &mut Loader) -> Result<J> {
     let mut result = json!({});
-    let requests: Vec<_> = l
-        .nodes
-        .values()
-        .filter(|n| {
-            n.implementation.is_some()
-                && (!list(&n.attrs["toolchains"]).is_empty()
-                    || n.attrs["_forge_exec_groups"].is_object())
-        })
-        .map(|n| {
-            (
-                n.key.clone(),
-                strings(&n.attrs["toolchains"]),
-                strings(&n.attrs["_forge_optional_toolchains"]),
-                n.attrs["_forge_exec_groups"].clone(),
-            )
-        })
-        .collect();
-    for (from, types, optional, groups) in requests {
+    // Visiting an implementation can append targets with their own requests.
+    let mut index = 0;
+    while let Some((_, n)) = l.nodes.get_index(index) {
+        index += 1;
+        if n.implementation.is_none()
+            || (list(&n.attrs["toolchains"]).is_empty()
+                && !n.attrs["_forge_exec_groups"].is_object())
+        {
+            continue;
+        }
+        let from = n.key.clone();
+        let types = strings(&n.attrs["toolchains"]);
+        let optional = strings(&n.attrs["_forge_optional_toolchains"]);
+        let groups = n.attrs["_forge_exec_groups"].clone();
         let mut selected = select_group(l, &from, &types, &optional, &[])?;
-        let mut files = BTreeSet::new();
-        bind_providers(l, &mut selected, &mut files)?;
+        let mut dependencies = BTreeSet::new();
+        bind_providers(l, &mut selected, &mut dependencies)?;
         for (name, spec) in groups.as_object().into_iter().flatten() {
             let mut group = select_group(
                 l,
@@ -349,10 +360,17 @@ pub fn bind(l: &mut Loader) -> Result<J> {
                 &strings(&spec["constraints"]),
             )
             .with_context(|| format!("execution group {name} of {from}"))?;
-            bind_providers(l, &mut group, &mut files)?;
+            bind_providers(l, &mut group, &mut dependencies)?;
             selected["exec_groups"][name] = group;
         }
-        selected["files"] = json!(files);
+        if !dependencies.is_empty() {
+            let edges = &mut l.nodes.get_mut(&from).unwrap().edges;
+            ensure!(
+                !edges.contains_key("$toolchains"),
+                "reserved toolchain edge on {from}"
+            );
+            edges.insert("$toolchains".into(), dependencies.into_iter().collect());
+        }
         result[&from] = selected;
     }
     // A rule can query platform constraints without requesting toolchains.

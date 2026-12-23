@@ -93,4 +93,29 @@ empty(name="plain",out="simple",constraints=[":one",":two"])
     (src / "unused/BUILD").write_text('fail("unexpected toolchain resolution")')
     (src / "defs.bzl").write_text((src / "defs.bzl").read_text().replace('config_common.toolchain_type("//:optional", mandatory=False),', '').replace('if special["//:optional"] != None:', 'if "//:optional" in special:'))
     assert (run("good") / "result").read_text() == "AB"
+
+    # Toolchain implementations can consume generated files, retain a depset
+    # provider, and require a second toolchain of their own.
+    with (src / "defs.bzl").open("a") as out:
+        out.write("""
+def _chain(ctx):
+    return [platform_common.ToolchainInfo(files=depset(ctx.files.source), text=ctx.toolchains["//:type"].text)]
+chain=rule(implementation=_chain, attrs={"source":attr.label()}, toolchains=["//:type"])
+def _consume(ctx):
+    tc=ctx.toolchains["//:chain_type"]
+    item=tc.files.to_list()[0]
+    ctx.actions.run_shell(inputs=[item],outputs=[ctx.outputs.out],command="cat " + item.path + " > " + ctx.outputs.out.path + " && printf " + tc.text + " >> " + ctx.outputs.out.path)
+consume=rule(implementation=_consume, attrs={"out":attr.output()}, toolchains=["//:chain_type"])
+""")
+    with build.open("a") as out:
+        out.write("""
+load(":defs.bzl","chain","consume")
+toolchain_type(name="chain_type")
+genrule(name="gen",outs=["generated"],cmd="printf tool > $@")
+chain(name="nested",source=":gen")
+alias(name="chain_alias",actual=":nested")
+toolchain(name="chain_reg",toolchain_type=":chain_type",toolchain=":chain_alias")
+consume(name="use_generated",out="combined")
+""")
+    assert (run("use_generated") / "combined").read_text() == "toolA"
 print("Execution group tests passed")

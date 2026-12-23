@@ -32,7 +32,7 @@ impl std::fmt::Display for UnmatchedSelect {
 #[starlark_value(type = "select")]
 impl<'v> StarlarkValue<'v> for UnmatchedSelect {}
 
-const NATIVE: &str = "sh_binary sh_library sh_test forge_toolchain alias filegroup genrule genquery config_setting package_group platform toolchain_type constraint_setting constraint_value toolchain test_suite environment";
+const NATIVE: &str = "sh_binary sh_library sh_test forge_toolchain cc_toolchain_suite alias filegroup genrule genquery config_setting package_group platform toolchain_type constraint_setting constraint_value toolchain test_suite environment";
 const EDGES: &str = "tests src srcs deps hdrs textual_hdrs implementation_deps runtime_deps resources exports tools actual data plugins exported_plugins jars proto embed embedsrcs tool cdeps input shared_library dynamic_deps";
 const RUST_ATTR: &str = "crate proc_macro_deps rustc_env_files rustc_env aliases build_script_env build_script_env_files links version use_libtest_harness";
 const ATTR: &str = "tags size output_group _forge_platform values flag_values define_values compile_data crate_features crate_name edition rustc_flags out outs cmd cmd_bash main_class processor_class linkshared linkopts copts conlyopts defines content is_executable crate_root strip_import_prefix import_prefix strip_prefix executable resource_strip_prefix includes local_defines dev_build importpath importmap gotags gc_linkopts gc_goopts x_defs cgo basename args main cppopts cxxopts clinkopts importpath_aliases shared_lib_name core toolchain toolchain_type target_settings exec_compatible_with target_compatible_with constraint_values parents constraint_setting exec_properties toolchains executables";
@@ -349,7 +349,11 @@ fn bindings(builder: &mut GlobalsBuilder) {
             strings(&keys.to_json_value()?),
         )))
     }
-    fn forge_select(keys: Value, eval: &mut Evaluator) -> anyhow::Result<Vec<String>> {
+    fn forge_select(
+        keys: Value,
+        scalar: bool,
+        eval: &mut Evaluator,
+    ) -> anyhow::Result<Vec<String>> {
         let cx = context(eval);
         let rules = cx.rules.borrow();
         let mut matches: Vec<(String, BTreeSet<String>)> = vec![];
@@ -357,11 +361,12 @@ fn bindings(builder: &mut GlobalsBuilder) {
         let keys = strings(&keys.to_json_value()?);
         // A select with only cross-package branches and no fallback can be
         // deferred as an unmatched attribute until its rule is requested.
-        let defer = keys.iter().all(|k| {
-            k.starts_with('@')
-                && !host.contains(&conditions::host_key(k))
-                && !cx.retry_conditions.contains(k)
-        });
+        let defer = scalar
+            && keys.iter().all(|k| {
+                k.starts_with('@')
+                    && !host.contains(&conditions::host_key(k))
+                    && !cx.retry_conditions.contains(k)
+            });
         let mut provisional = None;
         for key in &keys {
             let absolute = label(&cx.pkg, key);
@@ -1381,32 +1386,6 @@ impl Loader {
             r.edges.insert("package_metadata".into(), deps);
         }
         Ok(())
-    }
-    pub fn provider(&self, r: &Rule, paths: &J) -> Result<J> {
-        let (path, func) = r
-            .implementation
-            .as_ref()
-            .context("toolchain implementation must be a Starlark rule")?;
-        let m = self
-            .modules
-            .iter()
-            .find(|(k, _)| filename(k) == *path)
-            .context("toolchain rule module")?
-            .1;
-        let imp = m.get_any_visibility(func)?.0;
-        let run = self.base.get("toolchain_info")?;
-        Module::with_temp_heap(|module| {
-            let h = module.heap();
-            let mut ev = Evaluator::new(&module);
-            let args = [
-                h.access_owned_frozen_value(&imp),
-                h.alloc(&r.attrs),
-                h.alloc(paths),
-            ];
-            ev.eval_function(h.access_owned_frozen_value(&run), &args, &[])
-                .map_err(|e| anyhow!("{e}"))?
-                .to_json_value()
-        })
     }
     pub fn commands<'v>(
         &self,

@@ -375,4 +375,11 @@ multi = module_extension(implementation=_ext)
     assert not result.returncode, result.stderr
     assert (Path(result.stdout.strip()) / "data").read_text() == "ABC"
     assert result.stderr.count("evaluating sibling extension") == 1, result.stderr
+    replacement = src / "override"
+    replacement.mkdir()
+    (replacement / "BUILD").write_text('alias(name="value", actual="@inner//:value")')
+    (src / "BUILD").write_text('genrule(name="out",srcs=["@last//:value"],outs=["data"],cmd="cat $(SRCS) > $@")')
+    result = subprocess.run([*command, "--override_repository=last=" + str(replacement)], capture_output=True, text=True)
+    assert not result.returncode, result.stderr
+    assert (Path(result.stdout.strip()) / "data").read_text() == "B"
 print("Deferred sibling repository tests passed")
