@@ -68,15 +68,19 @@ def repository_rule(implementation, attrs = {}, **kwargs):
         def which(program):
             return json.decode(forge_repo("which", dict(path = program)))
         def path(value):
-            # For read/template, preserve the original label or repository path.
-            return value
+            name = str(value)
+            exists = name in files or json.decode(forge_repo("exists", dict(path = name)))
+            return forge_repo_path(name, exists)
+        def watch(value):
+            if str(value) not in files:
+                forge_repo("watch", dict(path = str(value)))
         os = struct(**json.decode(forge_repo("os", {})))
         def metadata(**kwargs):
             return struct(**kwargs)
         def symlink(target, link_name):
             # Repository publication uses regular files. Snapshot text inputs.
             create(link_name, read(target), executable = False)
-        ctx = struct(extract = extract_zip, delete = delete, patch = apply_patch, symlink = symlink, repo_metadata = metadata, which = which, getenv = getenv, os = os, report_progress = report_progress, path = path, attr = struct(**values), name = name, original_name = name, file = create, read = read, template = template, download = download, download_and_extract = extract, execute = execute)
+        ctx = struct(watch = watch, extract = extract_zip, delete = delete, patch = apply_patch, symlink = symlink, repo_metadata = metadata, which = which, getenv = getenv, os = os, report_progress = report_progress, path = path, attr = struct(**values), name = name, original_name = name, file = create, read = read, template = template, download = download, download_and_extract = extract, execute = execute)
         implementation(ctx)
         forge_emit_repository("generated", dict(name = name, files = files))
     return instantiate

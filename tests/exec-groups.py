@@ -79,4 +79,12 @@ empty(name="plain",out="simple",constraints=[":one",":two"])
     run("wrong", "not declared in execution group link")
     build.write_text(declarations.replace('name="second",constraint_values=[":two"]', 'name="second",constraint_values=[]'))
     run("good", "execution group link")
+    # Once all required and optional types are bound, subsequent registrations
+    # cannot affect the chosen execution platform or toolchains.
+    build.write_text(declarations)
+    (src / "MODULE.bazel").write_text((src / "MODULE.bazel").read_text() + 'register_toolchains("//unused:all")\n')
+    (src / "unused").mkdir()
+    (src / "unused/BUILD").write_text('fail("unexpected toolchain resolution")')
+    (src / "defs.bzl").write_text((src / "defs.bzl").read_text().replace('config_common.toolchain_type("//:optional", mandatory=False),', '').replace('if special["//:optional"] != None:', 'if "//:optional" in special:'))
+    assert (run("good") / "result").read_text() == "AB"
 print("Execution group tests passed")

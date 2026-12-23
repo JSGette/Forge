@@ -3,6 +3,41 @@ use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::os::unix::fs::PermissionsExt;
 
+use starlark::values::{Heap, StarlarkPagablePanic, StarlarkValue, Value, starlark_value};
+
+// Retain the original label for reads, including the caller's repository mapping.
+#[derive(
+    Debug,
+    starlark::any::ProvidesStaticType,
+    allocative::Allocative,
+    StarlarkPagablePanic,
+    serde::Serialize,
+)]
+#[serde(transparent)]
+pub(super) struct RepoPath {
+    pub path: String,
+    #[serde(skip)]
+    pub exists: bool,
+}
+impl std::fmt::Display for RepoPath {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.path)
+    }
+}
+#[starlark_value(type = "path")]
+impl<'v> StarlarkValue<'v> for RepoPath {
+    fn get_attr(&self, name: &str, heap: Heap<'v>) -> Option<Value<'v>> {
+        match name {
+            "exists" => Some(heap.alloc(self.exists)),
+            "basename" => Some(heap.alloc(loader::name(&self.path).rsplit('/').next()?)),
+            _ => None,
+        }
+    }
+    fn dir_attr(&self) -> Vec<String> {
+        vec!["exists".into(), "basename".into()]
+    }
+}
+
 pub fn write(dir: &Path, files: &J) -> Result<()> {
     for (name, file) in files.as_object().context("repository files")? {
         let path = dir.join(relative(name)?);
@@ -134,28 +169,58 @@ pub fn op(
             }
             Ok(J::Null)
         }
-        "read" => {
+        "read" | "watch" | "exists" => {
             if let Some(input) = spec["files"].get(path) {
                 return Ok(json!(read_content(bytes(input)?)));
             }
-            let resolved = cfg.resolved.remap("", path)?;
-            let (root, label) = match external_path(loader::pkg(&resolved)) {
-                Some((repo, rest)) if path.starts_with('@') => (
-                    cfg.resolved
-                        .roots
-                        .get(repo)
-                        .with_context(|| format!("unknown input repository {repo}"))?,
-                    format!("//{rest}:{}", loader::name(&resolved)),
-                ),
-                _ => (&cfg.src, resolved),
+            // The repository sandbox exposes release metadata for local tool
+            // discovery. Other absolute paths must not grant host file access.
+            let (root, file) = if matches!(path, "/etc/os-release" | "/usr/lib/os-release") {
+                (None, PathBuf::from(path))
+            } else {
+                if operation == "exists" && !path.starts_with('@') && !path.starts_with("//") {
+                    relative(path)?;
+                    return Ok(json!(false));
+                }
+                let resolved = cfg.resolved.remap("", path)?;
+                let (root, label) = match external_path(loader::pkg(&resolved)) {
+                    Some((repo, rest)) if path.starts_with('@') => (
+                        cfg.resolved
+                            .roots
+                            .get(repo)
+                            .with_context(|| format!("unknown input repository {repo}"))?,
+                        format!("//{rest}:{}", loader::name(&resolved)),
+                    ),
+                    _ => (&cfg.src, resolved),
+                };
+                (Some(root), root.join(file_label(&label)?))
             };
-            let file = root
-                .join(file_label(&label)?)
+            if operation != "read" && !file.try_exists()? {
+                inputs.insert(file, "missing".into());
+                return Ok(json!(false));
+            }
+            let file = file
                 .canonicalize()
                 .with_context(|| format!("reading repository input {path}"))?;
-            ensure!(file.starts_with(root), "repository input escaped workspace");
+            ensure!(
+                match root {
+                    Some(root) => file.starts_with(root),
+                    None => matches!(
+                        file.to_str(),
+                        Some("/etc/os-release" | "/usr/lib/os-release")
+                    ),
+                },
+                "repository input escaped workspace"
+            );
+            if operation == "exists" {
+                inputs.entry(file).or_insert_with(|| "present".into());
+                return Ok(json!(true));
+            }
             let data = fs::read(&file)?;
             inputs.insert(file, sha(&data));
+            if operation == "watch" {
+                return Ok(J::Null);
+            }
             Ok(json!(read_content(data)))
         }
         "metadata_download" => {

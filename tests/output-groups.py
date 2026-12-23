@@ -159,3 +159,32 @@ collect(name="collect", src=":relay")
     graph, = json.loads(invoke("aquery", "//:gen", "--output_groups=report"))
     assert [a["mnemonic"] for a in graph["commands"]] == ["Write", "RunShell"]
 print("Output group tests passed")
+
+# A rule may return its original source and produce optional debug files.
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    (src / "input").write_text("original")
+    (src / "rules.bzl").write_text('''
+def _split(ctx):
+    f = ctx.actions.declare_file("debug")
+    ctx.actions.write(f, "symbols")
+    return [DefaultInfo(files=depset(ctx.files.srcs)), OutputGroupInfo(debug=depset([f]))]
+split = rule(implementation=_split, attrs={"srcs":attr.label_list()})
+''')
+    (src / "BUILD").write_text('''
+load(":rules.bzl","split")
+genrule(name="gen", outs=["made"], cmd="echo generated > $@")
+split(name="splitter", srcs=["input", ":gen"])
+genrule(name="concat", srcs=[":splitter"], outs=["both"], cmd="cat $(SRCS) > $@")
+filegroup(name="symbols", srcs=[":splitter"], output_group="debug")
+''')
+    def build(target, *args):
+        path = Path(subprocess.check_output([forge, "build", "//:" + target,
+            "--src", src, "--cache", src / "cache", "--offline", "--adapters=none", *args], text=True).strip())
+        return {f.name:f.read_text() for f in path.rglob("*") if f.is_file()}
+    assert build("splitter") == {"input":"original","made":"generated\n"}
+    assert build("splitter", "--output_groups=+debug") == {"input":"original","made":"generated\n","debug":"symbols"}
+    assert build("splitter", "--output_groups=debug") == {"debug":"symbols"}
+    assert build("concat") == {"both":"originalgenerated\n"}
+    assert build("symbols") == {"debug":"symbols"}
+print("Forwarded defaults with output groups passed")

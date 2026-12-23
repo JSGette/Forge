@@ -92,12 +92,24 @@ pub(crate) fn expand(l: &mut Loader, pattern: &str, kind: &str) -> Result<Vec<Ru
 
 type Constraints = BTreeMap<String, String>;
 
-fn constraint_label(label: &str) -> &str {
-    match label {
-        "@platforms//cpu:arm64" => "@platforms//cpu:aarch64",
-        "@platforms//os:macos" => "@platforms//os:osx",
-        _ => label,
+// Normalize the materialized @platforms module and its built-in fallback
+// to the same spelling before comparing them to the host platform.
+fn constraint_key(l: &Loader, from: &str, spec: &str) -> Result<String> {
+    let mut label = key(l, from, spec)?;
+    if let Some((repo, package)) = bzlmod::external_path(pkg(&label))
+        && l.resolution
+            .maps
+            .get("")
+            .and_then(|m| m.get("platforms"))
+            .is_some_and(|p| p == repo)
+    {
+        label = format!("@platforms//{package}:{}", loader::name(&label));
     }
+    Ok(match label.as_str() {
+        "@platforms//cpu:arm64" => "@platforms//cpu:aarch64".into(),
+        "@platforms//os:macos" => "@platforms//os:osx".into(),
+        _ => label,
+    })
 }
 
 fn platform(l: &mut Loader, id: &str, seen: &mut HashSet<String>) -> Result<Constraints> {
@@ -119,7 +131,7 @@ fn platform(l: &mut Loader, id: &str, seen: &mut HashSet<String>) -> Result<Cons
     };
     let mut own = HashSet::new();
     for spec in strings(&rule.attrs["constraint_values"]) {
-        let k = key(l, id, &spec)?;
+        let k = constraint_key(l, id, &spec)?;
         let setting = if k.starts_with("@platforms//") {
             k.split(':').next().unwrap().into()
         } else {
@@ -136,14 +148,14 @@ fn platform(l: &mut Loader, id: &str, seen: &mut HashSet<String>) -> Result<Cons
             own.insert(setting.clone()),
             "conflicting constraints on {id}"
         );
-        values.insert(setting, constraint_label(&k).to_owned());
+        values.insert(setting, k);
     }
     Ok(values)
 }
 fn matches(l: &Loader, r: &Rule, field: &str, values: &Constraints) -> Result<bool> {
     for v in strings(&r.attrs[field]) {
-        let k = key(l, &r.key, &v)?;
-        if !values.values().any(|x| x == constraint_label(&k)) {
+        let k = constraint_key(l, &r.key, &v)?;
+        if !values.values().any(|x| x == &k) {
             return Ok(false);
         }
     }
@@ -178,56 +190,70 @@ fn select_group(
         executions.extend(expand(l, &pattern, "platform")?.into_iter().map(|r| r.key))
     }
     executions.push(HOST.into());
-    let mut candidates = vec![];
-    for pattern in l.resolution.registrations.clone() {
-        if types.is_empty() {
-            break;
-        }
-        if l.resolution.prepared
-            && !pattern.starts_with("//bazel/toolchains/llvm_bpf:")
-            && !l.resolution.extra.contains(&pattern)
-        {
-            continue;
-        }
-        for r in expand(l, &pattern, "toolchain")? {
-            if !matches(l, &r, "target_compatible_with", &constraints)? {
-                continue;
-            }
-            let mut compatible = true;
-            for setting in strings(&r.attrs["target_settings"]) {
-                let setting = key(l, &r.key, &setting)?;
-                let config = get(l, &setting)?;
-                ensure!(
-                    config.kind == "config_setting",
-                    "unsupported target setting {setting}"
-                );
-                compatible &= l.resolution.settings.predicates(&config.attrs).is_some();
-                compatible &= matches(l, &config, "constraint_values", &constraints)?;
-            }
-            if !compatible {
-                continue;
-            }
-            let ty = key(l, &r.key, s(&r.attrs["toolchain_type"]))?;
-            candidates.push((ty, r));
-        }
-    }
+    let requested = types
+        .iter()
+        .map(|ty| Ok((ty, key(l, from, ty)?)))
+        .collect::<Result<Vec<_>>>()?;
+    let registrations = l.resolution.registrations.clone();
+    // Try registrations in order. A later registration cannot change an
+    // already complete selection, and may refer to a deferred repository.
+    let mut expanded = Vec::new();
     let required = required
         .iter()
-        .map(|spec| key(l, from, spec))
+        .map(|spec| constraint_key(l, from, spec))
         .collect::<Result<Vec<_>>>()?;
     for execution in executions {
         let exec = platform(l, &execution, &mut HashSet::new())?;
-        if !required
-            .iter()
-            .all(|k| exec.values().any(|v| v == constraint_label(k)))
-        {
+        if !required.iter().all(|k| exec.values().any(|v| v == k)) {
             continue;
         }
         let mut chosen = json!({});
-        for ty in types {
-            let requested = key(l, from, ty)?;
-            for (candidate, rule) in &candidates {
-                if *candidate == requested && matches(l, rule, "exec_compatible_with", &exec)? {
+        for (index, pattern) in registrations.iter().enumerate() {
+            if requested
+                .iter()
+                .all(|(ty, _)| chosen.get(ty.as_str()).is_some())
+            {
+                break;
+            }
+            if index == expanded.len() {
+                let mut candidates = vec![];
+                if !l.resolution.prepared
+                    || pattern.starts_with("//bazel/toolchains/llvm_bpf:")
+                    || l.resolution.extra.contains(pattern)
+                {
+                    for rule in expand(l, pattern, "toolchain")? {
+                        let ty = key(l, &rule.key, s(&rule.attrs["toolchain_type"]))?;
+                        if !requested.iter().any(|(_, k)| *k == ty)
+                            || !matches(l, &rule, "target_compatible_with", &constraints)?
+                        {
+                            continue;
+                        }
+                        let mut compatible = true;
+                        for setting in strings(&rule.attrs["target_settings"]) {
+                            let setting = key(l, &rule.key, &setting)?;
+                            let config = get(l, &setting)?;
+                            ensure!(
+                                config.kind == "config_setting",
+                                "unsupported target setting {setting}"
+                            );
+                            compatible &= l.resolution.settings.predicates(&config.attrs).is_some();
+                            compatible &= matches(l, &config, "constraint_values", &constraints)?;
+                        }
+                        if compatible {
+                            candidates.push((ty, rule));
+                        }
+                    }
+                }
+                expanded.push(candidates);
+            }
+            for (candidate, rule) in &expanded[index] {
+                for (ty, id) in &requested {
+                    if candidate != id
+                        || chosen.get(ty.as_str()).is_some()
+                        || !matches(l, rule, "exec_compatible_with", &exec)?
+                    {
+                        continue;
+                    }
                     let implementation = key(
                         l,
                         &rule.key,
@@ -235,8 +261,8 @@ fn select_group(
                             .as_str()
                             .context("missing toolchain")?,
                     )?;
-                    chosen[ty] = json!({"registration":rule.key,"implementation":implementation});
-                    break;
+                    chosen[ty.as_str()] =
+                        json!({"registration":rule.key,"implementation":implementation});
                 }
             }
         }

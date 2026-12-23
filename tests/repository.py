@@ -69,7 +69,18 @@ def _make(ctx):
     if ctx.os.environ.get("FORGE_TEST_VAR", "fallback") != value:
         fail("inconsistent repository environment")
     ctx.report_progress(value)
-    ctx.template("value", ctx.path(Label("@@//:template")), {"@VALUE@": value})
+    template = ctx.path(Label("@@//:template"))
+    if not template.exists or template.basename != "template" or ctx.path("value").exists:
+        fail("bad repository input")
+    ctx.watch(template)
+    ctx.template("value", template, {"@VALUE@": value})
+    if not ctx.path("value").exists or ctx.read(ctx.path("value")) != "value=" + value:
+        fail("bad staged file")
+    release = ctx.path("/etc/os-release")
+    if release.exists:
+        ctx.watch(release)
+        if not ctx.read(release):
+            fail("empty OS metadata")
     ctx.file("BUILD", 'exports_files(["value"])')
 repo = repository_rule(implementation=_make)
 ''')

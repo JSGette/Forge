@@ -37,6 +37,16 @@ fn bazel_json(builder: &mut GlobalsBuilder) {
 
 #[starlark_module]
 fn bindings(builder: &mut GlobalsBuilder) {
+    fn forge_repo_path<'v>(
+        path: &str,
+        exists: bool,
+        heap: starlark::values::Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
+        Ok(heap.alloc_simple(repository::RepoPath {
+            path: path.into(),
+            exists,
+        }))
+    }
     fn forge_tag_label<'v>(
         label: &str,
         heap: starlark::values::Heap<'v>,

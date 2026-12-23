@@ -181,7 +181,43 @@ impl Mapping<'_> {
                 );
             }
         }
-        for path in declared.iter().chain(&defaults) {
+        // A rule may publish an input as its default file and generate other
+        // outputs in separate groups. Keep forwarded files at their original
+        // producers. Only a direct build needs copies in its output directory.
+        let mut published_defaults = IndexSet::new();
+        let mut forwarded = Vec::new();
+        let available: HashSet<_> = action["inputs"]
+            .as_object()
+            .context("missing inputs")?
+            .values()
+            .flat_map(dependency_paths)
+            .map(str::to_owned)
+            .collect();
+        for path in &defaults {
+            if producers.contains_key(path) {
+                published_defaults.insert(path.clone());
+                continue;
+            }
+            ensure!(available.contains(path), "missing declared output {path}");
+            forwarded.push(path);
+            if is_root {
+                let rel = path.strip_prefix(BIN).unwrap_or(path);
+                ensure!(
+                    rel.split('/').all(|p| !matches!(p, "" | "." | "..")),
+                    "invalid forwarded input {path}"
+                );
+                let dest = format!("{BIN}{rel}");
+                ensure!(
+                    !declared.contains(&dest) && published_defaults.insert(dest.clone()),
+                    "duplicate forwarded output {rel}"
+                );
+                action["copies"][dest] = json!(path);
+            }
+        }
+        if !forwarded.is_empty() {
+            action["forwarded"] = json!(forwarded);
+        }
+        for path in &declared {
             ensure!(
                 producers.contains_key(path),
                 "missing declared output {path}"
@@ -214,7 +250,7 @@ impl Mapping<'_> {
 
         // Named outputs are addressable even when omitted from DefaultInfo.
         // Leave intermediate declare_file artifacts inside the private execroot.
-        let mut published = defaults.clone();
+        let mut published = published_defaults.clone();
         published.extend(strings(&result["predeclared"]));
         if result["runfiles"].is_array() || n.is_test() {
             let runtime = strings(&result["runfiles"]);
@@ -248,11 +284,13 @@ impl Mapping<'_> {
             self.output_groups
                 .insert(n.key.clone(), result["groups"].clone());
             action["output_groups"] = result["groups"].take();
-            action["default_outputs"] = json!(defaults);
+            action["default_outputs"] = json!(published_defaults);
             action["named_outputs"] = result["predeclared"].take();
         }
         for path in &published {
-            owners[path] = pkg(&n.key).into();
+            if producers.contains_key(path) {
+                owners[path] = pkg(&n.key).into();
+            }
         }
         if let Some(first) = published.first() {
             self.outputs.insert(n.key.clone(), first.clone());
@@ -262,7 +300,10 @@ impl Mapping<'_> {
             .insert(n.key.clone(), defaults.into_iter().collect());
         // Preserve the path list even for a single grouped output. A consumer
         // may request only the provider metadata, leaving no files to stage.
-        if published.len() != 1 || action["output_groups"].is_object() {
+        if published.len() != 1
+            || action["output_groups"].is_object()
+            || action["copies"].is_object()
+        {
             let paths: Vec<_> = published.into_iter().collect();
             action["outputs"] = json!(paths);
             self.multi.insert(n.key.clone(), paths);
@@ -332,7 +373,10 @@ fn select_root(action: &mut J, root: &str, cfg: &Config) -> Result<()> {
     if let Some(path) = outputs.first() {
         action["out"] = path.clone().into();
     }
-    if outputs.len() == 1 {
+    if let Some(copies) = action["copies"].as_object_mut() {
+        copies.retain(|dest, _| outputs.contains(dest));
+    }
+    if outputs.len() == 1 && !action["copies"].is_object() {
         action.as_object_mut().unwrap().remove("outputs");
     } else {
         action["outputs"] = json!(outputs);
@@ -359,6 +403,12 @@ fn stage_forwarded_inputs(actions: &mut serde_json::Map<String, J>, key: &str) -
         );
     }
     missing.extend(list(&action["collect"]).iter().map(s));
+    missing.extend(
+        action["copies"]
+            .as_object()
+            .into_iter()
+            .flat_map(|m| m.values().map(s)),
+    );
     if missing.is_empty() {
         return Ok(());
     }
@@ -488,6 +538,12 @@ fn select_dependencies(
         }
         let mut files: HashSet<_> = strings(&action["runfiles"]).into_iter().collect();
         files.extend(strings(&action["collect"]));
+        files.extend(
+            action["copies"]
+                .as_object()
+                .into_iter()
+                .flat_map(|m| m.values().map(|v| s(v).to_owned())),
+        );
         if let Some(commands) = action["commands"].as_array() {
             // A label attribute can supply just provider metadata. Only the
             // retained commands declare which artifacts they actually read.

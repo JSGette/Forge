@@ -139,6 +139,12 @@ pub fn execute() -> Result<()> {
     }
     let destination = PathBuf::from(env::var("OUT")?);
     for path in output_paths(a) {
+        if let Some(source) = a["copies"][&path].as_str() {
+            let dest = destination.join(output_relative(&path)?);
+            ensure_parent(&dest)?;
+            fs::copy(source, dest)?;
+            continue;
+        }
         let file = Path::new(&path);
         ensure!(
             file.is_file() && !file.is_symlink(),
