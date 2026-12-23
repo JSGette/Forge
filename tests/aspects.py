@@ -106,11 +106,15 @@ with tempfile.TemporaryDirectory() as work:
     (src / "rules.bzl").write_text("""
 Notes = provider(fields=["files"])
 def _notes(target, ctx):
+    if ctx.build_file_path != "BUILD" or ctx.rule.files.srcs:
+        fail("bad aspect rule context")
     marker = ctx.actions.declare_file("name.txt")
     ctx.actions.write(marker, ctx.label.name + "\\n")
     return [Notes(files=depset([marker], transitive=[d[Notes].files for d in ctx.rule.attr.srcs]))]
 notes = aspect(implementation=_notes, attr_aspects=["srcs"])
 def _summary(ctx):
+    if ctx.build_file_path != "BUILD":
+        fail("bad build file", ctx.build_file_path)
     files = ctx.attr.target[Notes].files.to_list()
     ctx.actions.run_shell(inputs=files, outputs=[ctx.outputs.out],
         arguments=[ctx.outputs.out] + files, command='dest=$1; shift; cat "$@" > "$dest"')

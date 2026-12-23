@@ -1780,6 +1780,12 @@ impl Loader {
                 Value::new_bool(!self.resolution.maps.is_empty()),
                 h.alloc(r.kind.as_str()),
                 aspect_actions,
+                h.alloc(
+                    self.packages
+                        .get(pkg(&r.key))
+                        .map(String::as_str)
+                        .unwrap_or_default(),
+                ),
             ];
             ev.eval_function(h.access_owned_frozen_value(&run), &args, &[])
                 .map_err(|e| anyhow!("{e}"))?

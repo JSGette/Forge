@@ -465,6 +465,9 @@ def apply_aspect(spec, nodes, providers, owners, previous, bindings, recorded, d
                 if _matches_providers(extra, spec.previous):
                     base.update(extra)
         attrs = dict(node["attrs"])
+        rule_files = {name: [] for name, kind in node["schema"].items() if kind in ["label", "label_list", "label_keyed_string_dict", "string_keyed_label_dict"]}
+        if node["kind"] == "filegroup":
+            rule_files["srcs"] = []
         for name, edges in node["edges"].items():
             targets = []
             for edge in edges:
@@ -472,6 +475,7 @@ def apply_aspect(spec, nodes, providers, owners, previous, bindings, recorded, d
                 if name in node["propagate"]:
                     info.update(results.get(edge["key"], {}))
                 targets.append(_edge_target(edge["label"], info))
+            rule_files[name] = [f for target in targets for f in target[DefaultInfo].files.to_list()]
             kind = node["schema"].get(name)
             if kind == "label_keyed_string_dict":
                 attrs[name] = dict(zip(targets, attrs[name].values()))
@@ -487,10 +491,10 @@ def apply_aspect(spec, nodes, providers, owners, previous, bindings, recorded, d
             info.update(results.get(key, {}))
             toolchains[ty] = _edge_target(key, info)
         attrs["name"] = label.rsplit(":", 1)[1]
-        rule = struct(kind = node["kind"], attr = struct(**attrs), toolchains = forge_groups(dict(toolchains, toolchain_types = lambda: toolchains.keys()), None))
+        rule = struct(kind = node["kind"], files = struct(**rule_files), attr = struct(**attrs), toolchains = forge_groups(dict(toolchains, toolchain_types = lambda: toolchains.keys()), None))
         result = record_commands(
             spec.impl, {}, {}, {}, directory + "/" + str(len(recorded)), node["package"], owners,
-            bindings, {}, label, providers, dict(variables), {}, bzlmod_enabled, node["kind"], recorded,
+            bindings, {}, label, providers, dict(variables), {}, bzlmod_enabled, node["kind"], recorded, node["build_file"] or "",
             aspect_target = _edge_target(label, base), aspect_rule = rule,
         )
         provided = {}
@@ -507,7 +511,7 @@ def _provider_list(result):
         return [result]
     return result or []
 
-def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindings, edges, label, providers, variables, aspects, bzlmod_enabled, rule_class, recorded, aspect_target = None, aspect_rule = None):
+def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindings, edges, label, providers, variables, aspects, bzlmod_enabled, rule_class, recorded, build_file_path, aspect_target = None, aspect_rule = None):
     files = {}
     single = {}
     executables = {}
@@ -780,6 +784,7 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
     actions = struct(declare_shareable_artifact = declare_shareable_artifact, declare_directory = declare_directory, declare_symlink = declare_symlink, template_dict = template_dict, run = run, run_shell = run_shell, write = write, args = make_args, declare_file = declare_file, expand_template = expand_template, symlink = symlink)
     ctx = struct(
         label = target,
+        build_file_path = build_file_path,
         workspace_name = "_main",
         _bzlmod_enabled = bzlmod_enabled,
         _forge_rule_class = rule_class,
