@@ -112,10 +112,11 @@ consume=rule(implementation=_consume, attrs={"out":attr.output()}, toolchains=["
         out.write("""
 load(":defs.bzl","chain","consume")
 toolchain_type(name="chain_type")
+alias(name="type_alias",actual=":chain_type")
 genrule(name="gen",outs=["generated"],cmd="printf tool > $@")
 chain(name="nested",source=":gen")
 alias(name="chain_alias",actual=":nested")
-toolchain(name="chain_reg",toolchain_type=":chain_type",toolchain=":chain_alias")
+toolchain(name="chain_reg",toolchain_type=":type_alias",toolchain=":chain_alias")
 consume(name="use_generated",out="combined")
 """)
     assert (run("use_generated") / "combined").read_text() == "toolA"

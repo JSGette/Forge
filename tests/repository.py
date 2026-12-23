@@ -282,6 +282,17 @@ pkg(name="headers")
         package(target)
         path = Path(subprocess.check_output(cmd, text=True).strip())
         assert (path / "value").read_bytes() == b"demo"
+    definition = src / "repo.bzl"
+    original = definition.read_text()
+    definition.write_text(original.replace('type="deb"', 'type=".deb"').replace(
+        'ctx.extract("deb/data.tar.zst")', 'ctx.extract("deb/data.tar.zst", output="lib", stripPrefix="usr/src")').replace('lib/link', 'lib/header'))
+    (src / "BUILD").write_text((src / "BUILD").read_text().replace('lib/link', 'lib/header'))
+    path = Path(subprocess.check_output(cmd, text=True).strip())
+    assert (path / "value").read_bytes() == b"demo"
+    definition.write_text(original.replace('ctx.extract("deb/data.tar.zst")', 'ctx.extract("deb/data.tar.zst", strip_prefix="lib")'))
+    bad = subprocess.run(cmd, text=True, capture_output=True)
+    assert bad.returncode and "link escaped stripped archive directory" in bad.stderr, bad
+    (src / "BUILD").write_text((src / "BUILD").read_text().replace('lib/header', 'lib/link'))
     package("../../escape")
     bad = subprocess.run(cmd, text=True, capture_output=True)
     assert bad.returncode and "link escaped archive root" in bad.stderr, bad

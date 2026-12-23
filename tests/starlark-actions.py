@@ -15,6 +15,8 @@ Info = provider(fields = ["list"])
 def _pair(ctx):
     if ctx.var["TARGET_CPU"] not in ["k8", "aarch64", "darwin_x86_64", "darwin_arm64"]:
         fail("bad target CPU")
+    if ctx.expand_make_variables("args", "$@ $< $(@)$(<) $(@D)/$@ $$@ $$<", {"@":"out", "<":"in", "@D":"dir"}) != "out in outin dir/out $@ $<":
+        fail("bad short make variables")
     if ctx.expand_make_variables("cmd", "$$(LITERAL) $(COMPILATION_MODE) $(CUSTOM)", {"CUSTOM":"ok"}) != "$(LITERAL) " + ctx.var["COMPILATION_MODE"] + " ok":
         fail("bad make variable expansion")
     f = ctx.outputs.header

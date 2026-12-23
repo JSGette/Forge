@@ -498,7 +498,14 @@ collect = rule(implementation=_impl, attrs={
     "out":attr.output(),
 })
 ''')
+    (dep / "identity.bzl").write_text('''
+def check_module():
+    if native.module_name() != "fixture" or native.module_version() != "1":
+        fail("wrong module identity", native.module_name(), native.module_version())
+''')
     (dep / "BUILD").write_text('''load("@@//:defs.bzl","collect")
+load(":identity.bzl","check_module")
+check_module()
 collect(name="out",src="//:value",out="result")
 ''')
     cmd = [forge, "build", "@fixture//:out", "--src", src, "--cache", src / "cache",

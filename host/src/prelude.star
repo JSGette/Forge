@@ -556,15 +556,26 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
     def expand_make_variables(attribute_name, command, additional_substitutions):
         env = dict(variables)
         env.update(additional_substitutions)
+        def expand_short(part):
+            if "$" not in part:
+                return part
+            chunks = part.split("$")
+            result = chunks[0]
+            for chunk in chunks[1:]:
+                if chunk and chunk[0] in ["@", "<"] and chunk[0] in env:
+                    result += env[chunk[0]] + chunk[1:]
+                else:
+                    result += "$" + chunk
+            return result
         text = ""
         for part in command.split("$$"):
             pieces = part.split("$(")
-            expanded = pieces[0]
+            expanded = expand_short(pieces[0])
             for piece in pieces[1:]:
                 name, close, rest = piece.partition(")")
                 if not close or name not in env:
                     fail("unknown make variable in " + attribute_name + ": $(" + name + ")")
-                expanded += env[name] + rest
+                expanded += env[name] + expand_short(rest)
             text += "$" + expanded
         return text[1:]
     def expand_location(input, targets = [], short_paths = False):

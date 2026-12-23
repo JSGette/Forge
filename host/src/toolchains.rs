@@ -8,6 +8,20 @@ const BPF: &str = "//bazel/toolchains/llvm_bpf:llvm_bpf_toolchain_type";
 fn key(l: &Loader, from: &str, spec: &str) -> Result<String> {
     l.resolution.remap(pkg(from), &label(pkg(from), spec))
 }
+// Registration and request labels can point at the same toolchain type
+// through different aliases. Keep the requested spelling for ctx.toolchains.
+fn toolchain_type(l: &mut Loader, from: &str, ty: &str) -> Result<String> {
+    let name = key(l, from, ty)?;
+    if name.starts_with('@') || l.resolution.prepared {
+        return Ok(name);
+    }
+    if l.condition_rule(&HashMap::new(), &name)?
+        .is_some_and(|r| r.kind == "alias")
+    {
+        return l.unalias(&name);
+    }
+    Ok(name)
+}
 fn get(l: &mut Loader, label: &str) -> Result<Rule> {
     l.package(label)?;
     l.rules
@@ -225,7 +239,7 @@ fn select_group(
     executions.push(HOST.into());
     let requested = types
         .iter()
-        .map(|ty| Ok((ty, key(l, owner, ty)?)))
+        .map(|ty| Ok((ty, toolchain_type(l, owner, ty)?)))
         .collect::<Result<Vec<_>>>()?;
     let registrations = l.resolution.registrations.clone();
     // Try registrations in order. A later registration cannot change an
@@ -255,7 +269,7 @@ fn select_group(
                     || l.resolution.extra.contains(pattern)
                 {
                     for rule in expand(l, pattern, "toolchain")? {
-                        let ty = key(l, &rule.key, s(&rule.attrs["toolchain_type"]))?;
+                        let ty = toolchain_type(l, &rule.key, s(&rule.attrs["toolchain_type"]))?;
                         if !requested.iter().any(|(_, k)| *k == ty)
                             || !matches(l, &rule, "target_compatible_with", &constraints)?
                         {

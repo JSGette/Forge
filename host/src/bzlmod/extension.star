@@ -78,9 +78,11 @@ def repository_rule(implementation, attrs = {}, **kwargs):
         files = {}
         ops = _file_ops(files)
         create, read, execute, path, watch = ops.create, ops.read, ops.execute, ops.path, ops.watch
-        def extract_archive(archive, rename_files = {}, output = ""):
+        def extract_archive(archive, rename_files = {}, output = "", stripPrefix = "", strip_prefix = ""):
+            if stripPrefix and strip_prefix:
+                fail("conflicting strip prefixes")
             name = ops.local(archive)
-            files.update(json.decode(forge_repo("extract_archive", dict(path = name, archive = files.get(name), rename_files = rename_files, output = ops.local(output)))))
+            files.update(json.decode(forge_repo("extract_archive", dict(path = name, archive = files.get(name), rename_files = rename_files, output = ops.local(output), strip_prefix = strip_prefix or stripPrefix))))
         def delete(path):
             name = ops.local(path)
             removed = files.pop(name, None) != None

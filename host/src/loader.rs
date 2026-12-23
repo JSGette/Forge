@@ -32,7 +32,7 @@ impl std::fmt::Display for UnmatchedSelect {
 #[starlark_value(type = "select")]
 impl<'v> StarlarkValue<'v> for UnmatchedSelect {}
 
-const NATIVE: &str = "sh_binary sh_library sh_test forge_toolchain cc_toolchain_suite alias filegroup genrule genquery config_setting package_group platform toolchain_type constraint_setting constraint_value toolchain test_suite environment";
+const NATIVE: &str = "sh_binary sh_library sh_test forge_toolchain cc_toolchain_suite cc_libc_top_alias alias filegroup genrule genquery config_setting package_group platform toolchain_type constraint_setting constraint_value toolchain test_suite environment";
 const EDGES: &str = "tests src srcs deps hdrs textual_hdrs implementation_deps runtime_deps resources exports tools actual data plugins exported_plugins jars proto embed embedsrcs tool cdeps input shared_library dynamic_deps";
 const RUST_ATTR: &str = "crate proc_macro_deps rustc_env_files rustc_env aliases build_script_env build_script_env_files links version use_libtest_harness";
 const ATTR: &str = "tags features testonly deprecation size output_group _forge_platform values flag_values define_values compile_data crate_features crate_name edition rustc_flags out outs cmd cmd_bash main_class processor_class linkshared linkopts copts conlyopts defines content is_executable crate_root strip_import_prefix import_prefix strip_prefix executable resource_strip_prefix includes local_defines dev_build importpath importmap gotags gc_linkopts gc_goopts x_defs cgo basename args main cppopts cxxopts clinkopts importpath_aliases shared_lib_name core toolchain toolchain_type target_settings exec_compatible_with target_compatible_with constraint_values parents constraint_setting default_constraint_value exec_properties toolchains executables";
@@ -207,6 +207,7 @@ impl Settings {
 }
 #[derive(ProvidesStaticType, Default)]
 struct ContextData {
+    module: Option<(String, String)>,
     next_closure: RefCell<usize>,
     metadata: RefCell<Vec<String>>,
     settings: Settings,
@@ -489,6 +490,18 @@ fn bindings(builder: &mut GlobalsBuilder) {
             message.into(),
             strings(&keys.to_json_value()?),
         )))
+    }
+    fn forge_module_name<'v>(eval: &mut Evaluator<'v, '_, '_>) -> anyhow::Result<Value<'v>> {
+        Ok(context(eval)?
+            .module
+            .as_ref()
+            .map_or_else(Value::new_none, |m| eval.heap().alloc(m.0.as_str())))
+    }
+    fn forge_module_version<'v>(eval: &mut Evaluator<'v, '_, '_>) -> anyhow::Result<Value<'v>> {
+        Ok(context(eval)?
+            .module
+            .as_ref()
+            .map_or_else(Value::new_none, |m| eval.heap().alloc(m.1.as_str())))
     }
     fn forge_loading_bzl(eval: &mut Evaluator) -> anyhow::Result<bool> {
         Ok(context(eval)?.path.ends_with(".bzl"))
@@ -1071,7 +1084,7 @@ impl Loader {
             String::new()
         };
         prelude += &format!(
-            "native = struct(bazel_version={}, package_relative_label=package_relative_label, {})\n",
+            "native = struct(bazel_version={}, module_name=forge_module_name, module_version=forge_module_version, package_relative_label=package_relative_label, {})\n",
             serde_json::to_string(version.trim())?,
             NATIVE
                 .split_whitespace()
@@ -1192,7 +1205,19 @@ impl Loader {
             }
             imports.insert(spec.into(), self.modules[&k].clone());
         }
+        let owner = bzlmod::external_path(p).map_or("_main", |(repo, _)| repo);
         let mut cx = ContextData {
+            module: self
+                .resolution
+                .data
+                .get("modules")
+                .and_then(|modules| modules.get(owner))
+                .map(|module| {
+                    (
+                        s(&module["name"]).to_owned(),
+                        s(&module["version"]).to_owned(),
+                    )
+                }),
             aliases: bzlmod::external_path(p)
                 .and_then(|(owner, _)| self.resolution.maps.get(owner))
                 .cloned()

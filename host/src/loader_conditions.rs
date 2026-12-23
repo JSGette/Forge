@@ -50,7 +50,7 @@ impl Loader {
         validate(&q)?;
         Ok(Some(q))
     }
-    pub(super) fn condition_rule(
+    pub(crate) fn condition_rule(
         &mut self,
         local: &HashMap<String, Rule>,
         key: &str,

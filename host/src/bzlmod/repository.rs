@@ -477,7 +477,7 @@ pub fn op(
             }
             Err(last)
         }
-        "extract" if spec["type"] == "deb" => {
+        "extract" if matches!(s(&spec["type"]), "deb" | ".deb") => {
             ensure!(
                 s(&spec["strip_prefix"]).is_empty(),
                 "deb strip_prefix is unsupported"
@@ -510,9 +510,13 @@ pub fn op(
                 "rename_files is unsupported for tar.zst"
             );
             let archive = bytes(cfg, &spec["archive"])?;
-            extract_zstd(cfg, &archive, s(&spec["output"]))
+            extract_zstd(cfg, &archive, s(&spec["output"]), s(&spec["strip_prefix"]))
         }
         "extract_archive" => {
+            ensure!(
+                s(&spec["strip_prefix"]).is_empty(),
+                "strip_prefix is unsupported for ZIP archives"
+            );
             ensure!(
                 path.ends_with(".zip") || path.ends_with(".whl"),
                 "ctx.extract requires a ZIP archive"
@@ -730,7 +734,12 @@ fn link_target(name: &Path, link: &Path) -> Result<PathBuf> {
     Ok(dst)
 }
 
-fn extract_zstd(cfg: &Config, archive: &[u8], output: &str) -> Result<J> {
+fn extract_zstd(cfg: &Config, archive: &[u8], output: &str, strip: &str) -> Result<J> {
+    let subtree = if strip.is_empty() {
+        PathBuf::new()
+    } else {
+        relative(strip)?
+    };
     let prefix = if output.is_empty() {
         PathBuf::new()
     } else {
@@ -738,7 +747,7 @@ fn extract_zstd(cfg: &Config, archive: &[u8], output: &str) -> Result<J> {
     };
     let store = cfg.cache.join("bzlmod/repos");
     fs::create_dir_all(&store)?;
-    let id = sha(format!("tar.zst:{}", sha(archive)));
+    let id = sha(format!("tar.zst:{strip}:{}", sha(archive)));
     let root = store.join(&id);
     let temp = tempfile::tempdir_in(&store)?;
     let stream = ruzstd::decoding::StreamingDecoder::new_with_max_window_size(archive, 128 << 20)
@@ -754,21 +763,36 @@ fn extract_zstd(cfg: &Config, archive: &[u8], output: &str) -> Result<J> {
         }
         let local = name.strip_prefix(".").unwrap_or(&name);
         let local = relative(local.to_str().context("invalid tar name")?)?;
-        let path = prefix.join(&local);
+        let Ok(local) = local.strip_prefix(&subtree) else {
+            continue;
+        };
+        ensure!(
+            !local.as_os_str().is_empty(),
+            "expected directory for strip_prefix {strip}"
+        );
+        let path = prefix.join(local);
         let key = path.to_str().context("output path")?;
         ensure!(files.get(key).is_none(), "duplicate archive output {key}");
         if kind.is_symlink() {
             let link = entry.link_name()?.context("missing link target")?;
-            files[key] = json!({"link":prefix.join(link_target(&local,&link)?)});
+            let target = link_target(&subtree.join(local), &link)?;
+            let target = target
+                .strip_prefix(&subtree)
+                .context("link escaped stripped archive directory")?;
+            files[key] = json!({"link":prefix.join(target)});
         } else {
             ensure!(kind.is_file(), "unsupported tar entry {key}");
             let mode = entry.header().mode()?;
-            let dest = temp.path().join(&local);
+            let dest = temp.path().join(local);
             fs::create_dir_all(dest.parent().unwrap())?;
             std::io::copy(&mut entry, &mut fs::File::create_new(dest)?)?;
             files[key] = json!({"archive":id,"entry":local,"executable":mode & 0o111 != 0});
         }
     }
+    ensure!(
+        strip.is_empty() || files.as_object().is_some_and(|m| !m.is_empty()),
+        "archive strip_prefix not found: {strip}"
+    );
     if let Err(e) = fs::rename(temp.path(), &root)
         && !root.is_dir()
     {
