@@ -12,6 +12,15 @@ use std::hash::Hash;
 #[serde(transparent)]
 pub(crate) struct TagLabel(pub String);
 
+impl TagLabel {
+    pub(crate) fn from_target(key: &str) -> Self {
+        if let Some((repo, package)) = super::external_path(crate::loader::pkg(key)) {
+            return Self(format!("@@{repo}//{package}:{}", crate::loader::name(key)));
+        }
+        Self(key.into())
+    }
+}
+
 impl std::fmt::Display for TagLabel {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         f.write_str(&self.0)

@@ -593,7 +593,7 @@ fn bindings(builder: &mut GlobalsBuilder) {
         label: &str,
         heap: starlark::values::Heap<'v>,
     ) -> anyhow::Result<Value<'v>> {
-        Ok(heap.alloc_simple(bzlmod::label::TagLabel(label.into())))
+        Ok(heap.alloc_simple(bzlmod::label::TagLabel::from_target(label)))
     }
     fn forge_label(
         value: &str,

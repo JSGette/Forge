@@ -72,8 +72,7 @@ fn path_methods(builder: &mut starlark::environment::MethodsBuilder) {
         eval: &mut starlark::eval::Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Vec<Value<'v>>> {
         let dir = this.to_str();
-        let children = extension::staged_entries(eval, &dir)?
-            .context("readdir requires a staged directory")?;
+        let children = extension::directory_entries(eval, &dir)?;
         ensure!(!children.contains_key(""), "not a directory");
         Ok(children
             .into_iter()
@@ -299,7 +298,7 @@ pub fn op(
             }
             Ok(J::Null)
         }
-        "read" | "watch" | "exists" | "archive_input" => {
+        "read" | "watch" | "exists" | "archive_input" | "readdir" => {
             if let Some(input) = spec["files"].get(path) {
                 return Ok(json!(read_content(bytes(cfg, input)?)));
             }
@@ -350,7 +349,7 @@ pub fn op(
                 };
                 (Some(root), root.join(file_label(&label)?))
             };
-            if operation != "read" && !file.try_exists()? {
+            if !matches!(operation, "read" | "readdir") && !file.try_exists()? {
                 inputs.insert(file, "missing".into());
                 return Ok(json!(false));
             }
@@ -367,6 +366,24 @@ pub fn op(
                 },
                 "repository input escaped workspace"
             );
+            if operation == "readdir" {
+                let root = root.context("directory outside repository")?;
+                let mut entries = BTreeMap::new();
+                for item in
+                    fs::read_dir(&file).with_context(|| format!("listing directory {path}"))?
+                {
+                    let item = item?;
+                    let name = item
+                        .file_name()
+                        .into_string()
+                        .map_err(|_| anyhow::anyhow!("non-UTF8 directory entry"))?;
+                    let real = item.path().canonicalize()?;
+                    ensure!(real.starts_with(root), "directory entry escaped workspace");
+                    entries.insert(name, real.is_dir());
+                }
+                inputs.insert(file, sha(serde_json::to_vec(&entries)?));
+                return Ok(json!(entries));
+            }
             if operation == "exists" {
                 let location = if root.is_some() {
                     json!(file)
@@ -627,7 +644,11 @@ pub fn op(
             }
             let cwd = work.join(s(&spec["cwd"])).canonicalize()?;
             ensure!(cwd.is_dir(), "expected repository working directory");
-            if !cwd.starts_with(work) {
+            // The sandbox already creates parent directories for declared
+            // files. Using one as cwd must not mount its other contents.
+            let input_parent =
+                cwd.starts_with(&cfg.src) && reads.iter().any(|p| p.starts_with(&cwd));
+            if !cwd.starts_with(work) && !input_parent {
                 let root =
                     external_root(cfg, &cwd).context("invalid repository working directory")?;
                 reads.insert(root.clone());

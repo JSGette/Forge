@@ -30,13 +30,15 @@ impl Mapping<'_> {
                 if !platform::MACOS && provider == "@bazel_tools//tools/osx:current_xcode_config" {
                     entry["xcode_unavailable"] = true.into();
                 }
-                if self
+                match self
                     .loader
                     .nodes
                     .get(provider)
-                    .is_some_and(|r| r.kind == "constraint_value")
+                    .map(|rule| rule.kind.as_str())
                 {
-                    entry["constraint"] = json!(provider);
+                    Some("constraint_value") => entry["constraint"] = json!(provider),
+                    Some("platform") => entry["platform"] = json!(provider),
+                    _ => {}
                 }
                 if let Some(runtime) = self.runfiles.get(provider) {
                     entry["runfiles"] = json!(runtime);
@@ -113,6 +115,7 @@ impl Mapping<'_> {
         mut result: J,
         owners: &mut J,
         action: &mut J,
+        actions: &J,
         is_root: bool,
     ) -> Result<()> {
         let defaults: IndexSet<_> = strings(&result["defaults"]).into_iter().collect();
@@ -178,6 +181,52 @@ impl Mapping<'_> {
             "multiple configurations required for action-producing rule {}",
             n.attrs["_forge_original_label"]
         );
+        // A provider can publish a File that was not in DefaultInfo.
+        // Validate that the file belongs to this rule's actual dependency
+        // closure. stage_forwarded_inputs promotes it only on demand.
+        let mut available: HashSet<_> = action["inputs"]
+            .as_object()
+            .context("missing inputs")?
+            .values()
+            .flat_map(dependency_paths)
+            .map(str::to_owned)
+            .collect();
+        let mut requested: HashSet<_> = defaults
+            .iter()
+            .filter(|p| !declared.contains(*p) && !available.contains(*p))
+            .map(String::as_str)
+            .collect();
+        if !requested.is_empty() {
+            let mut queue: Vec<_> = action["deps"]
+                .as_object()
+                .context("missing dependencies")?
+                .keys()
+                .map(String::as_str)
+                .collect();
+            let mut seen = HashSet::new();
+            while let Some(id) = queue.pop() {
+                if !seen.insert(id) {
+                    continue;
+                }
+                let dep = &actions[id];
+                for item in list(&dep["sources"]).iter().chain(
+                    list(&dep["commands"])
+                        .iter()
+                        .flat_map(|step| list(&step["outputs"])),
+                ) {
+                    if requested.remove(s(item)) {
+                        available.insert(s(item).to_owned());
+                    }
+                }
+                if requested.is_empty() {
+                    break;
+                }
+                if let Some(deps) = dep["deps"].as_object() {
+                    queue.extend(deps.keys().map(String::as_str));
+                }
+            }
+        }
+        drop(requested);
         // Pure mapping rules (for example pkg_files) expose their inputs in
         // DefaultInfo. Keep the original file identities for all consumers.
         if commands.is_empty()
@@ -186,16 +235,10 @@ impl Mapping<'_> {
             && result["groups"].as_object().is_some_and(|g| g.is_empty())
             && result["executable"].is_null()
         {
-            let inputs: HashSet<_> = action["inputs"]
-                .as_object()
-                .context("missing inputs")?
-                .values()
-                .flat_map(dependency_paths)
-                .collect();
             let mut paths = IndexSet::new();
             for path in &defaults {
                 ensure!(
-                    inputs.contains(path.as_str()),
+                    available.contains(path.as_str()),
                     "undeclared forwarded input {path}"
                 );
                 let rel = path.strip_prefix(BIN).unwrap_or(path);
@@ -264,13 +307,6 @@ impl Mapping<'_> {
         // producers. Only a direct build needs copies in its output directory.
         let mut published_defaults = IndexSet::new();
         let mut forwarded = Vec::new();
-        let available: HashSet<_> = action["inputs"]
-            .as_object()
-            .context("missing inputs")?
-            .values()
-            .flat_map(dependency_paths)
-            .map(str::to_owned)
-            .collect();
         for path in &defaults {
             if producers.contains_key(path) {
                 published_defaults.insert(path.clone());

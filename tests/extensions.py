@@ -277,6 +277,9 @@ def _ext(ctx):
     if ctx.root_module_has_non_dev_dependency or not ctx.is_dev_dependency(tag):
         fail("missing dev dependency")
     tool = ctx.path(Label("@sdk//:ROOT")).dirname.get_child("tool")
+    bins = tool.dirname.get_child("bin")
+    if not bins.is_dir or [(x.basename,x.is_dir) for x in bins.readdir()] != [("version",False)]:
+        fail("bad directory listing")
     ctx.watch(tool)
     version = ctx.execute(["env", "-i", "SDK=" + str(tool.dirname), "/bin/sh", "-ec", 'cat "$SDK/bin/version"'])
     if version.return_code or version.stdout != "1.0":
@@ -284,8 +287,14 @@ def _ext(ctx):
     sibling = ctx.path(Label("@@//:MODULE.bazel")).dirname.get_child("message")
     if not sibling.exists or not tool.exists:
         fail("missing input")
-    ctx.file("input", ctx.read(sibling))
-    result = ctx.execute(["env", "-i", str(tool)])
+    read = ctx.execute(["cat", Label("//:message")], working_directory=str(sibling.dirname))
+    check = ctx.execute(["/bin/sh", "-ec", "test -f message && test ! -e undeclared"], working_directory=str(sibling.dirname))
+    if check.return_code:
+        fail("bad workspace mount", check.stderr)
+    if read.return_code or read.stdout != ctx.read(sibling):
+        fail("missing label input", read.stderr)
+    ctx.file("input", read.stdout)
+    result = ctx.execute(["env", "-i", Label("@sdk//:tool")])
     if result.return_code != 0:
         fail(result.stderr)
     repo(name=tag.name,value=ctx.read("output"))
@@ -293,6 +302,7 @@ tools = module_extension(implementation=_ext, tag_classes={"make": tag_class(att
 ''')
     command = [forge, "build", "//:out", "--src", src, "--cache", tmp / "cache",
                "--offline", "--adapters=none"]
+    (src / "undeclared").touch()
     for message in ["first", "second"]:
         (src / "message").write_text(message)
         result = subprocess.run(command, capture_output=True, text=True)

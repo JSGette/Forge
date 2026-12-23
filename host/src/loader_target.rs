@@ -39,7 +39,9 @@ impl<'v> StarlarkValue<'v> for Target<'v> {
     fn get_attr(&self, name: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match name {
             "files" => Some(self.files),
-            "label" => Some(heap.alloc_simple(crate::bzlmod::label::TagLabel(self.label.clone()))),
+            "label" => {
+                Some(heap.alloc_simple(crate::bzlmod::label::TagLabel::from_target(&self.label)))
+            }
             _ => None,
         }
     }

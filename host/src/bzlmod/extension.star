@@ -15,7 +15,13 @@ def _file_ops(files):
         if local(value) not in files:
             forge_repo("watch", dict(path = str(value)))
     def execute(arguments, environment = {}, quiet = True, working_directory = "", timeout = 600):
-        result = json.decode(forge_repo("execute", dict(files = files, arguments = arguments, environment = environment, cwd = working_directory, timeout = timeout)))
+        argv = []
+        for arg in arguments:
+            if type(arg) == "Label":
+                arg = path(arg)
+                watch(arg)
+            argv.append(arg)
+        result = json.decode(forge_repo("execute", dict(files = files, arguments = argv, environment = environment, cwd = working_directory, timeout = timeout)))
         files.clear()
         files.update(result["files"])
         return struct(return_code = result["return_code"], stdout = result["stdout"], stderr = result["stderr"])

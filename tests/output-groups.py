@@ -8,6 +8,16 @@ forge = Path(__file__).resolve().parents[1] / "forge"
 with tempfile.TemporaryDirectory() as work:
     src = Path(work)
     (src / "rules.bzl").write_text('''
+Artifact = provider(fields=["file"])
+def _produce(ctx):
+    file = ctx.actions.declare_file("private.txt")
+    ctx.actions.write(file, "private")
+    return [Artifact(file=file), DefaultInfo(files=depset())]
+produce = rule(implementation=_produce)
+def _export_file(ctx):
+    return [DefaultInfo(files=depset([ctx.attr.src[Artifact].file]))]
+export_file = rule(implementation=_export_file, attrs={"src":attr.label()})
+
 Flags = provider(fields=["words"])
 def _flags(ctx):
     shared = depset(["shared"], order="topological")
@@ -89,7 +99,10 @@ test ! -e bazel-out/forge/bin/primary
 cat "$@"
 """)
     (src / "BUILD").write_text('''
-load(":rules.bzl", "flags", "generate", "read", "consume", "copy", "bundle", "relay", "collect")
+load(":rules.bzl", "flags", "generate", "read", "consume", "copy", "bundle", "relay", "collect", "produce", "export_file")
+produce(name="private")
+export_file(name="public",src=":private")
+genrule(name="copied_file", srcs=[":public"], outs=["copy.txt"], cmd="cp $< $@")
 flags(name="flags")
 generate(name="gen", opts=":flags", report="detail")
 alias(name="redirect",actual=":gen")
@@ -124,6 +137,8 @@ collect(name="collect", src=":relay")
         return {str(p.relative_to(path)): p.read_text() for p in path.rglob("*") if p.is_file()}
 
     detail = "first,left,right,shared"
+    assert files("//:public") == {"private.txt": "private"}
+    assert files("//:copied_file") == {"copy.txt": "private"}
     assert files("//:flags") == {}
     assert files("//:gen") == {"primary": "main"}
     assert files("//:redirect") == {"primary": "main"}

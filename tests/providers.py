@@ -24,9 +24,11 @@ def _arm(settings, attr):
     return {"//command_line_option:platforms": ["//:arm"]}
 shift = transition(implementation=_arm,inputs=["//command_line_option:platforms"],outputs=["//command_line_option:platforms"])
 def _combine(ctx):
+    if ctx.attr.platform[platform_common.PlatformInfo].label != ctx.attr.platform.label:
+        fail("platform provider has wrong label")
     value = ctx.attr.src[Text].value + ctx.toolchains["//:type"].text
     ctx.actions.write(ctx.outputs.out, value)
-combine = rule(implementation=_combine,attrs={"src":attr.label(),"out":attr.output()},cfg=shift,toolchains=["//:type"])
+combine = rule(implementation=_combine,attrs={"platform":attr.label(default=":arm", providers=[platform_common.PlatformInfo]),"src":attr.label(),"out":attr.output()},cfg=shift,toolchains=["//:type"])
 ''')
     (src / "BUILD").write_text('''
 load(":producer.bzl","make")
@@ -113,16 +115,29 @@ bazel_dep(name="fixture",version="1")
 local_path_override(module_name="fixture",path="dep")
 ''')
     (dep / "MODULE.bazel").write_text('module(name="fixture",version="1")')
-    (dep / "BUILD").write_text('exports_files(["value.py","other.txt"])')
+    (dep / "owner.bzl").write_text("""
+Owner = provider(fields=["label"])
+def _owner(ctx):
+    return [Owner(label=ctx.label)]
+owner = rule(implementation=_owner)
+""")
+    (dep / "BUILD").write_text('''load(":owner.bzl", "owner")
+owner(name="library")
+exports_files(["value.py","other.txt"])''')
     (dep / "value.py").write_text("dep")
     (dep / "other.txt").write_text("ignored")
     (dep / "defs.bzl").write_text(r'''
+load(":owner.bzl", "Owner")
 def _impl(ctx):
+    library = ctx.attr._library
+    if library.label != library[Owner].label or library.label.package or not library.label.repo_name:
+        fail("external provider and dependency labels disagree", library.label, library[Owner].label)
     files = coverage_common.instrumented_files_info(ctx, source_attributes=["srcs"], extensions=["py"])
     if not py_internal.regex_match("módulo", "(?U)\\w+") or py_internal.regex_match("bad.name", "(?U)\\w+"):
         fail("bad module match")
     ctx.actions.write(ctx.outputs.out, ctx.attr.text + files.instrumented_files.to_list()[0].basename)
 base = rule(implementation=_impl, attrs={
+    "_library": attr.label(default=Label("//:library")),
     "srcs": attr.label_list(mandatory=True),
     "text": attr.string(mandatory=True),
     "out": attr.output(mandatory=True),

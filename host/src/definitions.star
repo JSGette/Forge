@@ -140,7 +140,7 @@ def _template_variables(variables):
     return {"variables": variables}
 
 _TemplateVariableInfo, _raw_template_variables = provider(fields = ["variables"], init = _template_variables)
-platform_common = struct(ConstraintValueInfo = provider(fields = ["label"]), ToolchainInfo = provider(), TemplateVariableInfo = _TemplateVariableInfo)
+platform_common = struct(PlatformInfo = provider(fields = ["label"]), ConstraintValueInfo = provider(fields = ["label"]), ToolchainInfo = provider(), TemplateVariableInfo = _TemplateVariableInfo)
 
 def _setting(kind):
     def declare(flag = False, **kwargs):

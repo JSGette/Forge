@@ -226,7 +226,7 @@ pub fn groups(l: &Loader, go: bool) -> Result<Vec<Group<'_>>> {
             match kind {
                 "sh_binary" if !l.resolution.prepared => true,
                 "sh_test" => true,
-                "constraint_value" | "alias" | "source" | "filegroup" | "external"
+                "platform" | "constraint_value" | "alias" | "source" | "filegroup" | "external"
                 | "sh_binary" | "sh_library" => false,
                 "custom" | "genrule" | "copy_file" | "write_file" => true,
                 _ if l.resolution.adapters.bazel => project::material(kind)?,
@@ -407,7 +407,7 @@ fn analyze_loaded(
                         |field, spec| map.aspect_nodes(n, field, spec, &bindings),
                     )
                     .with_context(|| n.key.clone())?;
-                map.record(n, recorded, &mut owners, &mut a, n.key == root)
+                map.record(n, recorded, &mut owners, &mut a, &actions, n.key == root)
                     .with_context(|| n.key.clone())?;
                 // visit() maps output labels to their producer. Keep the file
                 // selected by the resolved label, including through aliases.

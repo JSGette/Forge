@@ -368,6 +368,8 @@ def _edge_info(edge, providers, owners):
         )
     if OutputGroupInfo in info:
         info[OutputGroupInfo] = forge_groups(info[OutputGroupInfo]._forge_groups, OutputGroupInfo)
+    if "platform" in edge:
+        info[platform_common.PlatformInfo] = platform_common.PlatformInfo(label = forge_label_value(edge["platform"]))
     if "constraint" in edge:
         info[platform_common.ConstraintValueInfo] = platform_common.ConstraintValueInfo(label = forge_label_value(edge["constraint"]))
     if DefaultInfo not in info:

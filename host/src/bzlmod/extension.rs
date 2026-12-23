@@ -21,6 +21,21 @@ struct Emissions {
     inputs: RefCell<BTreeMap<PathBuf, String>>,
 }
 
+pub(super) fn directory_entries(eval: &Evaluator, path: &str) -> Result<BTreeMap<String, bool>> {
+    if let Some(entries) = staged_entries(eval, path)? {
+        return Ok(entries);
+    }
+    let ctx = eval.extra.unwrap().downcast_ref::<Emissions>().unwrap();
+    let entries = repository::op(
+        &ctx.cfg,
+        &ctx.work,
+        &mut ctx.inputs.borrow_mut(),
+        "readdir",
+        &json!({"path":path}),
+    )?;
+    Ok(serde_json::from_value(entries)?)
+}
+
 // A path may have been created before a download/extraction. Consult the
 // current staging dictionary whenever a child or directory is requested.
 pub(super) fn staged_entries(
@@ -143,8 +158,7 @@ fn bindings(builder: &mut GlobalsBuilder) {
         exists: bool,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Value<'v>> {
-        let (staged, is_dir) = if exists || !Path::new(path).is_absolute() || path.starts_with("//")
-        {
+        let (staged, is_dir) = if !Path::new(path).is_absolute() || path.starts_with("//") {
             (
                 false,
                 staged_entries(eval, path)?.is_some_and(|e| !e.contains_key("")),
