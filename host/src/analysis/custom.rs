@@ -50,13 +50,14 @@ impl Mapping<'_> {
 
     // Build the view for each annotated dependency separately from ordinary
     // action inputs. Only the requested attributes propagate the aspect.
-    pub(super) fn aspect_nodes(&self, n: &Rule, attr: &str, spec: &J) -> Result<J> {
+    pub(super) fn aspect_nodes(&self, n: &Rule, attr: &str, spec: &J, bindings: &J) -> Result<J> {
         ensure!(
             list(&spec["unsupported"]).is_empty(),
             "unsupported aspect options {}",
             spec["unsupported"]
         );
         let fields = strings(&spec["propagate"]);
+        let requested = strings(&spec["toolchains"]);
         let mut roots: Vec<_> = n
             .edge(attr)
             .iter()
@@ -69,14 +70,25 @@ impl Mapping<'_> {
             if matches!(rule.kind.as_str(), "source" | "external") {
                 continue;
             }
+            let mut tools = std::collections::BTreeMap::new();
+            for (ty, info) in bindings[key]["types"].as_object().into_iter().flatten() {
+                if requested.iter().any(|t| t == "*" || t == ty)
+                    && let Some(dep) = info["provider_target"].as_str()
+                {
+                    tools.insert(ty, dep);
+                }
+            }
             let attrs: Vec<_> = rule
                 .edges
                 .keys()
-                .filter(|k| fields.iter().any(|f| f == "*" || f == *k))
+                .filter(|k| {
+                    k.as_str() != "$toolchains" && fields.iter().any(|f| f == "*" || f == *k)
+                })
                 .collect();
             if !done {
                 if seen.insert(key) {
                     roots.push((key, true));
+                    roots.extend(tools.values().map(|k| (*k, false)));
                     for field in attrs {
                         roots.extend(
                             rule.edge(field)
@@ -88,7 +100,7 @@ impl Mapping<'_> {
             } else {
                 result.push(
                     json!({"label":key,"kind":rule.kind,"attrs":rule.attrs,"schema":rule.schema,
-                    "files":self.files(key),"edges":self.target_inputs(rule)?,"propagate":attrs}),
+                    "files":self.files(key),"edges":self.target_inputs(rule)?,"propagate":attrs,"tools":tools}),
                 );
             }
         }

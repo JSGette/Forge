@@ -404,7 +404,7 @@ fn analyze_loaded(
                         &map.target_inputs(n)?,
                         &owners,
                         &bindings[&n.key],
-                        |field, spec| map.aspect_nodes(n, field, spec),
+                        |field, spec| map.aspect_nodes(n, field, spec, &bindings),
                     )
                     .with_context(|| n.key.clone())?;
                 map.record(n, recorded, &mut owners, &mut a, n.key == root)

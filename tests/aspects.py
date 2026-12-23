@@ -14,7 +14,7 @@ def _node(ctx):
 node = rule(implementation=_node, attrs={"text":attr.string(), "deps":attr.label_list(), "other":attr.label()})
 
 def _visit(target, ctx):
-    direct = [target[Tag].text] if Tag in target else []
+    direct = [target[Tag].text]
     transitive = []
     for name in dir(ctx.rule.attr):
         attr = getattr(ctx.rule.attr, name)
@@ -22,7 +22,7 @@ def _visit(target, ctx):
             if type(dep) == "Target" and Collected in dep:
                 transitive.append(dep[Collected].tags)
     return [Collected(tags=depset(direct, transitive=transitive))]
-collect = aspect(implementation=_visit, attr_aspects=["deps"], provides=[Collected])
+collect = aspect(implementation=_visit, required_providers=[[Tag]], attr_aspects=["deps"], provides=[Collected])
 
 def _report(ctx):
     if Collected in ctx.attr.unrelated:
@@ -38,7 +38,8 @@ report = rule(implementation=_report, attrs={
 load(":metadata.bzl", "node", "report")
 node(name="leaf", text="leaf")
 node(name="skipped", text="ignored")
-node(name="middle", text="middle", deps=[":leaf"])
+filegroup(name="plain", srcs=[])
+node(name="middle", text="middle", deps=[":leaf", ":plain"])
 node(name="top", text="top", deps=[":middle",":leaf"], other=":skipped")
 report(name="licenses",target=":top",unrelated=":top",out="collected")
 ''')

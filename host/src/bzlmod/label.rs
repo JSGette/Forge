@@ -20,6 +20,9 @@ impl std::fmt::Display for TagLabel {
 
 #[starlark_value(type = "Label")]
 impl<'v> StarlarkValue<'v> for TagLabel {
+    fn get_methods() -> Option<&'static starlark::environment::Methods> {
+        Some(LABEL_METHODS.methods())
+    }
     fn write_hash(&self, hasher: &mut StarlarkHasher) -> starlark::Result<()> {
         self.0.hash(hasher);
         Ok(())
@@ -59,5 +62,24 @@ impl<'v> StarlarkValue<'v> for TagLabel {
         ]
         .map(str::to_owned)
         .into()
+    }
+}
+
+starlark::methods_static!(LABEL_METHODS = label_methods);
+
+#[starlark::starlark_module]
+fn label_methods(builder: &mut starlark::environment::MethodsBuilder) {
+    fn same_package_label<'v>(
+        this: Value<'v>,
+        name: &str,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
+        let label = this.to_str();
+        let package = label.split_once(':').map_or(label.as_str(), |v| v.0);
+        anyhow::ensure!(
+            !name.contains(':') && name.split('/').all(|c| !matches!(c, "" | "." | "..")),
+            "invalid target name {name}"
+        );
+        Ok(heap.alloc_simple(TagLabel(format!("{package}:{name}"))))
     }
 }

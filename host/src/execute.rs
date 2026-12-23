@@ -78,6 +78,28 @@ impl Action {
                 link(Path::new(s(v)), &dir.join(basename(s(v))))?;
             }
         }
+        // Native C++ rules construct include paths from canonical repository
+        // names. Give those paths a view of the same staged input files.
+        if list(&a["commands"])
+            .iter()
+            .any(|cmd| cmd["mnemonic"] == "CppCompile")
+        {
+            for root in [Path::new(""), Path::new(analysis::BIN)] {
+                let staged = root.join("_forge_external");
+                if staged.is_dir() {
+                    let external = root.join("external");
+                    for repo in fs::read_dir(staged)? {
+                        let repo = repo?;
+                        if repo.file_type()?.is_dir() {
+                            link(
+                                &external.join(repo.file_name()),
+                                &env::current_dir()?.join(repo.path()),
+                            )?;
+                        }
+                    }
+                }
+            }
+        }
         for p in strings(&a["tools"]) {
             link(&Path::new("external").join(&p), &self.t.join(&p))?;
             if p == "runfiles.bash" {

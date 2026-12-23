@@ -47,3 +47,39 @@ impl<'v> StarlarkValue<'v> for Target<'v> {
         vec!["files".into(), "label".into()]
     }
 }
+
+#[derive(Debug, ProvidesStaticType, Trace, Allocative, NoSerialize, StarlarkPagablePanic)]
+pub(super) struct Groups<'v> {
+    pub fields: Value<'v>,
+    pub provider: Value<'v>,
+}
+
+impl std::fmt::Display for Groups<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "OutputGroupInfo({})", self.fields)
+    }
+}
+
+#[starlark_value(type = "OutputGroupInfo")]
+impl<'v> StarlarkValue<'v> for Groups<'v> {
+    fn at(&self, index: Value<'v>, heap: Heap<'v>) -> starlark::Result<Value<'v>> {
+        self.fields.at(index, heap)
+    }
+    fn is_in(&self, key: Value<'v>) -> starlark::Result<bool> {
+        self.fields.is_in(key)
+    }
+    fn get_attr(&self, name: &str, heap: Heap<'v>) -> Option<Value<'v>> {
+        match name {
+            "_forge_groups" => Some(self.fields),
+            "_forge_provider" => Some(self.provider),
+            _ => self.fields.at(heap.alloc(name), heap).ok(),
+        }
+    }
+    fn dir_attr(&self) -> Vec<String> {
+        starlark::values::dict::DictRef::from_value(self.fields)
+            .unwrap()
+            .iter()
+            .map(|(key, _)| key.to_str())
+            .collect()
+    }
+}

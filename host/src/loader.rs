@@ -35,7 +35,7 @@ impl<'v> StarlarkValue<'v> for UnmatchedSelect {}
 const NATIVE: &str = "sh_binary sh_library sh_test forge_toolchain cc_toolchain_suite alias filegroup genrule genquery config_setting package_group platform toolchain_type constraint_setting constraint_value toolchain test_suite environment";
 const EDGES: &str = "tests src srcs deps hdrs textual_hdrs implementation_deps runtime_deps resources exports tools actual data plugins exported_plugins jars proto embed embedsrcs tool cdeps input shared_library dynamic_deps";
 const RUST_ATTR: &str = "crate proc_macro_deps rustc_env_files rustc_env aliases build_script_env build_script_env_files links version use_libtest_harness";
-const ATTR: &str = "tags features testonly size output_group _forge_platform values flag_values define_values compile_data crate_features crate_name edition rustc_flags out outs cmd cmd_bash main_class processor_class linkshared linkopts copts conlyopts defines content is_executable crate_root strip_import_prefix import_prefix strip_prefix executable resource_strip_prefix includes local_defines dev_build importpath importmap gotags gc_linkopts gc_goopts x_defs cgo basename args main cppopts cxxopts clinkopts importpath_aliases shared_lib_name core toolchain toolchain_type target_settings exec_compatible_with target_compatible_with constraint_values parents constraint_setting exec_properties toolchains executables";
+const ATTR: &str = "tags features testonly deprecation size output_group _forge_platform values flag_values define_values compile_data crate_features crate_name edition rustc_flags out outs cmd cmd_bash main_class processor_class linkshared linkopts copts conlyopts defines content is_executable crate_root strip_import_prefix import_prefix strip_prefix executable resource_strip_prefix includes local_defines dev_build importpath importmap gotags gc_linkopts gc_goopts x_defs cgo basename args main cppopts cxxopts clinkopts importpath_aliases shared_lib_name core toolchain toolchain_type target_settings exec_compatible_with target_compatible_with constraint_values parents constraint_setting exec_properties toolchains executables";
 pub fn label(pkg: &str, n: &str) -> String {
     if n.starts_with('@') || n.starts_with("//") && n.contains(':') {
         n.to_owned()
@@ -334,6 +334,24 @@ pub(crate) fn shared_bindings(builder: &mut GlobalsBuilder) {
         }
         Ok(text)
     }
+    fn forge_short_filename(name: &str) -> anyhow::Result<String> {
+        if name.len() <= 255 {
+            return Ok(name.to_owned());
+        }
+        let suffix = name
+            .rsplit_once('.')
+            .map(|(_, ext)| format!(".{ext}"))
+            .unwrap_or_default();
+        let short = format!("{}{suffix}", sha(name));
+        ensure!(short.len() <= 255, "file extension too long");
+        Ok(short)
+    }
+    fn forge_hashable(value: Value) -> anyhow::Result<bool> {
+        Ok(value.get_hashed().is_ok())
+    }
+    fn forge_tokenize(value: &str) -> anyhow::Result<Vec<String>> {
+        shlex::split(value).context("invalid token quoting")
+    }
     fn forge_exec_os() -> anyhow::Result<&'static str> {
         Ok(if platform::MACOS {
             "osx"
@@ -380,6 +398,13 @@ fn bindings(builder: &mut GlobalsBuilder) {
         eval.module().set("forgeActiveContext", ctx);
         Ok(NoneType)
     }
+    fn forge_groups<'v>(
+        fields: Value<'v>,
+        provider: Value<'v>,
+        heap: starlark::values::Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
+        Ok(heap.alloc_complex_no_freeze(target::Groups { fields, provider }))
+    }
     fn forge_target<'v>(
         label: &str,
         providers: Value<'v>,
@@ -408,6 +433,16 @@ fn bindings(builder: &mut GlobalsBuilder) {
             .chain(args.named_only)
             .map(|p| p.name)
             .collect())
+    }
+    fn forge_aspect_definition<'v>(
+        value: Value<'v>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<Vec<String>> {
+        let mut index = context(eval).next_closure.borrow_mut();
+        let symbol = format!("__forge_aspect_{}", *index);
+        *index += 1;
+        eval.module().set(&symbol, value);
+        Ok(vec![context(eval).path.clone(), symbol])
     }
     fn forge_definition<'v>(
         implementation: Value<'v>,
@@ -1515,6 +1550,7 @@ impl Loader {
                             h.alloc(nodes),
                             providers,
                             h.alloc(owners),
+                            h.alloc(results.clone()),
                         ];
                         let result = ev
                             .eval_function(h.access_owned_frozen_value(&apply), &args, &[])

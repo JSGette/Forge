@@ -181,4 +181,133 @@ def _cc_features(toolchain_config_info, tools_directory):
             tool_path = tool_path,
             requirements = lambda action_name: tool(action_name).execution_requirements,
         )
-    return struct(configure_features = configure_features)
+    return struct(configure_features = configure_features, patterns = getattr(toolchain_config_info, "_artifact_name_patterns_DO_NOT_USE", []))
+
+def _cpp_fragment(mode):
+    return struct(
+        force_pic = lambda: False,
+        minimum_os_version = lambda: None,
+        compilation_mode = lambda: mode,
+        apple_generate_dsym = False,
+        _dont_enable_host_nonhost = False,
+        fdo_instrument = lambda: None,
+        cs_fdo_instrument = lambda: None,
+        _fdo_prefetch_hints_label = None,
+        grte_top = lambda: None,
+        dynamic_mode = lambda: "DEFAULT",
+        should_strip_binaries = lambda: mode == "fastbuild",
+        process_headers_in_dependencies = lambda: False,
+        should_generate_dotd_files = lambda: True,
+        save_temps = lambda: False,
+        save_feature_state = lambda: False,
+        fission_active_for_current_compilation_mode = lambda: False,
+        experimental_cpp_modules = lambda: False,
+        experimental_link_static_libraries_once = lambda: False,
+        interface_shared_objects = lambda: True,
+        legacy_whole_archive = lambda: False,
+        incompatible_remove_legacy_whole_archive = lambda: True,
+        start_end_lib = lambda: True,
+        share_native_deps = lambda: True,
+        build_test_dwp = lambda: False,
+        use_llvm_coverage_map_format = lambda: False,
+        generate_llvm_lcov = lambda: False,
+        custom_malloc = None,
+        fdo_path = lambda: None,
+        cs_fdo_path = lambda: None,
+        proto_profile = lambda: None,
+        propeller_optimize_absolute_cc_profile = lambda: None,
+        propeller_optimize_absolute_ld_profile = lambda: None,
+        strip_opts = lambda: [],
+        linkopts = [],
+        copts = [],
+        cxxopts = [],
+        conlyopts = [],
+    )
+
+def _combine_variables(*groups):
+    result = {}
+    for group in groups:
+        result.update(group)
+    return result
+
+def _cc_pattern(cc_toolchain, category):
+    for pattern in cc_toolchain._toolchain_features.patterns:
+        if pattern.category_name.upper() == category:
+            return pattern.prefix, pattern.extension
+    defaults = {
+        "STATIC_LIBRARY": ("lib", ".a"),
+        "ALWAYSLINK_STATIC_LIBRARY": ("lib", ".lo"),
+        "DYNAMIC_LIBRARY": ("lib", ".so"),
+        "EXECUTABLE": ("", ""),
+        "INTERFACE_LIBRARY": ("lib", ".ifso"),
+        "PIC_FILE": ("", ".pic"),
+        "INCLUDED_FILE_LIST": ("", ".d"),
+        "SERIALIZED_DIAGNOSTICS_FILE": ("", ".dia"),
+        "OBJECT_FILE": ("", ".o"),
+        "PIC_OBJECT_FILE": ("", ".pic.o"),
+        "CPP_MODULE": ("", ".pcm"),
+        "PROCESSED_HEADER": ("", ".processed"),
+        "GENERATED_HEADER": ("", ".h"),
+        "PREPROCESSED_C_SOURCE": ("", ".i"),
+        "PREPROCESSED_CPP_SOURCE": ("", ".ii"),
+        "COVERAGE_DATA_FILE": ("", ".gcno"),
+    }
+    return defaults[category]
+
+def _cc_artifact_name(cc_toolchain, category, output_name):
+    prefix, extension = _cc_pattern(cc_toolchain, category)
+    parent, sep, base = output_name.rpartition("/")
+    return parent + sep + prefix + base + extension
+
+def _cc_output_file(ctx, label, output_name, configuration):
+    if label.package != ctx.label.package:
+        fail("cross-package C++ output")
+    return ctx.actions.declare_file("_objs/" + label.name + "/" + output_name)
+
+def _cc_compile(action_construction_context, action_name, cc_compilation_context,
+                cc_toolchain, feature_configuration, compile_build_variables,
+                source, output_file, additional_compilation_inputs = None,
+                additional_outputs = [], dotd_file = None, diagnostics_file = None,
+                dwo_file = None, gcno_file = None, lto_indexing_file = None,
+                module_files = None, modmap_file = None, modmap_input_file = None,
+                copts_filter = None, **kwargs):
+    if module_files or modmap_file or modmap_input_file or copts_filter:
+        fail("C++ module or filtered compiler actions are unsupported")
+    if not action_name:
+        if source.extension == "c":
+            action_name = "c-compile"
+        elif source.extension in ["cc", "cpp", "cxx", "C", "c++"]:
+            action_name = "c++-compile"
+        elif source.extension == "S":
+            action_name = "preprocess-assemble"
+        elif source.extension == "s":
+            action_name = "assemble"
+    if action_name not in ["c-compile", "c++-compile", "assemble", "preprocess-assemble"]:
+        fail("unsupported compiler action " + str(action_name))
+    outputs = [f for f in [output_file, dotd_file, diagnostics_file, dwo_file, gcno_file, lto_indexing_file] if f != None]
+    outputs.extend(additional_outputs)
+    args = feature_configuration.command_line(action_name, compile_build_variables)
+    extra = additional_compilation_inputs or []
+    if type(extra) == "depset":
+        extra = extra.to_list()
+    action_construction_context.actions.run(
+        executable = feature_configuration.tool_path(action_name),
+        inputs = depset([source] + list(extra), transitive = [cc_compilation_context.headers, cc_toolchain._compiler_files]),
+        arguments = args,
+        env = feature_configuration.environment(action_name, compile_build_variables),
+        outputs = outputs,
+        mnemonic = "CppCompile",
+    )
+
+def _cc_link_actions(actions, build_config = None, use_shareable_artifact_factory = False):
+    if use_shareable_artifact_factory:
+        fail("shared C++ link outputs are unsupported")
+    return actions
+
+def _cc_link_args(feature_configuration, action_name, build_variables, parameter_file_type = None, param_file_name = None):
+    # The toolchain owns the position of a response-file marker. For inline
+    # execution the command line contains the actual library and object flags.
+    variables = dict(build_variables)
+    variables.pop("linker_param_file", None)
+    words = feature_configuration.command_line(action_name, variables)
+    return struct(items = words)

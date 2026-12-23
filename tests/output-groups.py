@@ -58,6 +58,8 @@ read = rule(implementation=_read, attrs={"src":attr.label(), "out":attr.output()
 Bundle = provider(fields=["files", "tool", "unused"])
 def _bundle(ctx):
     groups = ctx.attr.gen[OutputGroupInfo]
+    if "report" not in groups or "unknown" in groups or groups["report"] != groups.report:
+        fail("bad output group lookup")
     return [Bundle(files=depset(ctx.files.srcs, transitive=[groups.report]),
                    tool=ctx.file.tool, unused=groups.broken)]
 bundle = rule(implementation=_bundle, attrs={

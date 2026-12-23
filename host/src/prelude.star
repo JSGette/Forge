@@ -77,10 +77,10 @@ def builtin(kind):
         forge_record(kind, kwargs, {}, None)
     return register
 
-def aspect(implementation, attr_aspects = [], **kwargs):
-    origin, func, _ = forge_definition(implementation)
+def aspect(implementation, attr_aspects = [], required_providers = [], required_aspect_providers = [], toolchains_aspects = [], **kwargs):
+    origin, func = forge_aspect_definition(struct(impl = implementation, required = required_providers, previous = required_aspect_providers))
     unsupported = [k for k in kwargs if kwargs[k] and k not in ["doc", "provides", "apply_to_generating_rules"]]
-    return dict(origin = origin, func = func, propagate = attr_aspects, unsupported = unsupported)
+    return dict(origin = origin, func = func, propagate = attr_aspects, toolchains = [str(x) for x in toolchains_aspects], unsupported = unsupported)
 
 def attribute(kind):
     def make(default = None, **kwargs):
@@ -262,6 +262,7 @@ def file(p, owner):
     base = p.split("/")[-1]
     return struct(
         _forge_file = True,
+        root = struct(path = "bazel-out/forge/bin" if p.startswith("bazel-out/forge/bin/") else ""),
         path = p,
         short_path = short,
         dirname = p.rpartition("/")[0],
@@ -345,6 +346,8 @@ def _edge_info(edge, providers, owners):
             minimum_os_for_platform_type = lambda platform_type: None,
             sdk_version_for_platform = lambda platform: None,
         )
+    if OutputGroupInfo in info:
+        info[OutputGroupInfo] = forge_groups(info[OutputGroupInfo]._forge_groups, OutputGroupInfo)
     if "constraint" in edge:
         info[platform_common.ConstraintValueInfo] = platform_common.ConstraintValueInfo(label = forge_label_value(edge["constraint"]))
     if DefaultInfo not in info:
@@ -361,9 +364,24 @@ def _is_tool_configuration():
 
 # Compute provider-only aspects in dependency order. Their providers are
 # visible through the annotated edge, never in the base target's provider set.
-def apply_aspect(impl, nodes, providers, owners):
+def _matches_providers(info, requirements):
+    if not requirements:
+        return True
+    alternatives = requirements if type(requirements[0]) == "list" else [requirements]
+    return any([all([p in info for p in group]) for group in alternatives])
+
+def apply_aspect(spec, nodes, providers, owners, previous):
     results = {}
     for node in nodes:
+        label = node["label"]
+        base = _edge_info(dict(key = label, files = node["files"]), providers, owners)
+        if not _matches_providers(base, spec.required):
+            continue
+        if spec.previous:
+            for prior in previous:
+                extra = prior.get(label, {})
+                if _matches_providers(extra, spec.previous):
+                    base.update(extra)
         attrs = dict(node["attrs"])
         for name, edges in node["edges"].items():
             targets = []
@@ -381,17 +399,20 @@ def apply_aspect(impl, nodes, providers, owners):
                 attrs[name] = targets[0] if targets else None
             else:
                 attrs[name] = targets
-        label = node["label"]
+        toolchains = {}
+        for ty, key in node["tools"].items():
+            info = _edge_info(dict(key = key, files = []), providers, owners)
+            info.update(results.get(key, {}))
+            toolchains[ty] = _edge_target(key, info)
         attrs["name"] = label.rsplit(":", 1)[1]
         ctx = struct(
-            label = label,
+            label = forge_label_value(label),
             bin_dir = struct(path = "bazel-out/forge/bin"),
             configuration = struct(is_tool_configuration = _is_tool_configuration),
-            rule = struct(kind = node["kind"], attr = struct(**attrs)),
+            rule = struct(kind = node["kind"], attr = struct(**attrs), toolchains = forge_groups(dict(toolchains, toolchain_types = lambda: toolchains.keys()), None)),
         )
-        base = _edge_info(dict(key = label, files = node["files"]), providers, owners)
         provided = {}
-        for value in (impl(_edge_target(label, base), ctx) or []):
+        for value in (spec.impl(_edge_target(label, base), ctx) or []):
             key = value._forge_provider
             if key in provided or key in base:
                 fail("duplicate aspect provider on " + label)
@@ -407,7 +428,7 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
     repo, package = _owner_package(pkg)
     visible_label = values.get("_forge_original_label", label)
     target = forge_label_value("@@" + repo + "//" + package + ":" + visible_label.rsplit(":", 1)[1] if repo else visible_label)
-    attrs = {"name": target.name, "features": values.get("features", []), "tags": values.get("tags", []), "testonly": values.get("testonly", False)}
+    attrs = {"name": target.name, "deprecation": values.get("deprecation", ""), "features": values.get("features", []), "tags": values.get("tags", []), "testonly": values.get("testonly", False)}
     outputs = {}
     declared = {}
     bin_dir = "bazel-out/forge/bin"
@@ -630,17 +651,9 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
         expand_make_variables = expand_make_variables,
         version_file = file("bazel-out/volatile-status.txt", ""),
         info_file = file("bazel-out/stable-status.txt", ""),
-        configuration = struct(default_shell_env = {}, coverage_enabled = False, is_tool_configuration = _is_tool_configuration, runfiles_enabled = lambda: True, is_sibling_repository_layout = lambda: False, stamp_binaries = lambda: False),
-        fragments = struct(cpp = struct(
-            force_pic = lambda: False,
-            minimum_os_version = lambda: None,
-            compilation_mode = lambda: variables["COMPILATION_MODE"],
-            apple_generate_dsym = False,
-            _dont_enable_host_nonhost = False,
-            fdo_instrument = lambda: None,
-            cs_fdo_instrument = lambda: None,
-            _fdo_prefetch_hints_label = None,
-        )),
+        configuration = struct(default_shell_env = {}, has_separate_genfiles_directory = lambda: False, coverage_enabled = False, is_tool_configuration = _is_tool_configuration, runfiles_enabled = lambda: True, is_sibling_repository_layout = lambda: False, stamp_binaries = lambda: False),
+        fragments = struct(cpp = _cpp_fragment(variables["COMPILATION_MODE"])),
+        tokenize = forge_tokenize,
         coverage_instrumented = lambda target = None: False,
         features = [f for f in attrs["features"] if not f.startswith("-")],
         disabled_features = [f[1:] for f in attrs["features"] if f.startswith("-")],
@@ -664,7 +677,7 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
     result = impl(ctx)
     forge_set_subrule_context(None)
     provided = {}
-    if type(result) == "struct":
+    if type(result) == "struct" or hasattr(result, "_forge_provider"):
         result = [result]
     for value in (result or []):
         if not hasattr(value, "_forge_provider"):

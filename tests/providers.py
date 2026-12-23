@@ -438,3 +438,21 @@ emit = rule(implementation=_emit, subrules=[copy], attrs={"out":attr.output()})
     out = Path(subprocess.check_output([forge, "build", "//:copy", *opts], text=True).strip())
     assert (out / "out").read_text() == "ok"
 print("Subrule tests passed")
+
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    pkg = src / "pkg"
+    pkg.mkdir()
+    (src / "BUILD").write_text("")
+    (src / "macro.bzl").write_text("""
+def _wrap(name, visibility, input, deps):
+    if input.package != "pkg" or input.same_package_label("other") != deps[0]:
+        fail("bad macro label resolution")
+    native.genrule(name=name, outs=["out"], cmd="echo " + input.name + " > $@")
+wrap = macro(implementation=_wrap, attrs={"input":attr.label(), "deps":attr.label_list()})
+""")
+    (pkg / "BUILD").write_text('load("//:macro.bzl","wrap")\nwrap(name="target", input=":foo", deps=["other"])\n')
+    opts = ["--src", src, "--cache", src / "cache", "--offline", "--adapters=none"]
+    out = Path(subprocess.check_output([forge, "build", "//pkg:target", *opts], text=True).strip())
+    assert (out / "out").read_text() == "foo\n"
+print("Typed macro label tests passed")

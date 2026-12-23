@@ -30,6 +30,7 @@ def _file_ops(files):
 # Repository implementations are evaluated in Starlark. File publication and
 # archive verification stay in Rust and happen after evaluation succeeds.
 Label = forge_extension_label
+package_relative_label = forge_extension_label
 
 # A shared .bzl may export both repository rules and BUILD rules.
 def visibility(value):

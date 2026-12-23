@@ -58,6 +58,18 @@ def macro(implementation, attrs = {}, inherit_attrs = None, **kwargs):
             if k in attrs and attrs[k] == None:
                 fail("removed macro attribute " + k)
         values.update(kw)
+        for key, spec in specs.items():
+            value = values.get(key)
+            if value == None:
+                continue
+            if spec[0] == "label":
+                values[key] = package_relative_label(value)
+            elif spec[0] == "label_list":
+                values[key] = [package_relative_label(v) for v in value]
+            elif spec[0] == "label_keyed_string_dict":
+                values[key] = {package_relative_label(k): v for k, v in value.items()}
+            elif spec[0] == "string_keyed_label_dict":
+                values[key] = {k: package_relative_label(v) for k, v in value.items()}
         implementation(name = name, visibility = visibility, **values)
     return call
 
@@ -71,6 +83,7 @@ def depset(direct = [], order = "default", transitive = []):
         children.append(dep.to_list())
     values = []
     seen = {}
+    unhashable = []
     if order == "topological":
         groups = [reversed(group) for group in reversed(children)] + [reversed(direct)]
     elif order == "preorder":
@@ -80,7 +93,11 @@ def depset(direct = [], order = "default", transitive = []):
     for group in groups:
         for value in group:
             key = value.path if hasattr(value, "path") else value
-            if key not in seen:
+            if type(key) == "struct" and not forge_hashable(key):
+                if key not in unhashable:
+                    unhashable.append(key)
+                    values.append(value)
+            elif key not in seen:
                 seen[key] = True
                 values.append(value)
     if order == "topological":
@@ -210,6 +227,20 @@ def _cc_internal():
         create_header_info_with_deps = _merge_header_info,
         freeze = _cc_snapshot,
         cc_toolchain_features = _cc_features,
+        actions2ctx_cheat = lambda actions: forge_subrule_context(),
+        combine_cc_toolchain_variables = _combine_variables,
+        intern_seq = lambda seq: list(seq),
+        intern_string_sequence_variable_value = lambda seq: seq,
+        is_tree_artifact = lambda file: file.is_directory,
+        maybe_hash_preserve_extension = forge_short_filename,
+        per_file_copts = lambda cpp_configuration, source_file, label: [],
+        get_artifact_name_for_category = _cc_artifact_name,
+        get_artifact_name_extension_for_category = lambda cc_toolchain, category: _cc_pattern(cc_toolchain, category)[1],
+        declare_compile_output_file = _cc_output_file,
+        create_cc_compile_action = _cc_compile,
+        wrap_link_actions = _cc_link_actions,
+        get_link_args = _cc_link_args,
+        declare_other_output_file = lambda ctx, output_name, object_file: ctx.actions.declare_file(output_name, sibling = object_file),
         cc_toolchain_variables = lambda vars: dict(vars),
     )
 
@@ -224,7 +255,7 @@ cc_common = struct(
 
 InstrumentedFilesInfo = provider(fields = ["instrumented_files", "metadata_files"])
 
-def _instrumented_files_info(ctx, source_attributes = [], dependency_attributes = [], extensions = None, metadata_files = []):
+def _instrumented_files_info(ctx, source_attributes = [], dependency_attributes = [], extensions = None, metadata_files = [], coverage_support_files = None, coverage_environment = {}, reported_to_actual_sources = None):
     direct = []
     transitive = []
     metadata = []
@@ -242,7 +273,7 @@ def _instrumented_files_info(ctx, source_attributes = [], dependency_attributes 
                 metadata.append(dep[InstrumentedFilesInfo].metadata_files)
     return InstrumentedFilesInfo(
         instrumented_files = depset(direct, transitive = transitive),
-        metadata_files = depset(metadata_files, transitive = metadata),
+        metadata_files = depset(metadata_files.to_list() if type(metadata_files) == "depset" else metadata_files, transitive = metadata),
     )
 
 coverage_common = struct(instrumented_files_info = _instrumented_files_info)

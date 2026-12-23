@@ -2,6 +2,9 @@
 use super::*;
 
 pub(super) fn host_key(label: &str) -> String {
+    if label.starts_with("@@//") {
+        return label[2..].to_owned();
+    }
     if let Some(rest) = label
         .strip_prefix("@@platforms+//")
         .or_else(|| label.strip_prefix("@@platforms//"))

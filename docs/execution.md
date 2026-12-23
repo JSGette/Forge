@@ -81,7 +81,7 @@ Forge still schedules dependencies at rule granularity. Tree artifacts, arbitrar
 
 Rule factories may return implementations that capture module values. Rules can declare subrules with implicit label attributes. Forge binds these dependencies when analyzing the parent and adds the subrule's actions to the parent task. Implicit attribute names must be distinct across subrules on the same rule. A target's `label` exposes the repository, package and name. Named output groups can include both new artifacts and files from dependency providers.
 
-The [C++ feature evaluator](../host/src/cc.star) processes implications, requirements and feature-dependent tool choices. It expands flag groups, per-action environment entries and nested variable sequences. This supports toolchain analysis, including the Linux host compiler used by the Python rules. Native compile and link actions still need separate implementation. See [the provider tests](../tests/providers.py) for the supported cases.
+The [C++ feature evaluator](../host/src/cc.star) processes implications, requirements and feature-dependent tool choices. It expands flag groups, per-action environment entries and nested variable sequences. This supports toolchain analysis, including the Linux host compiler used by the Python rules. On Linux, Forge runs compile, archive and link actions from the selected toolchain. The [native C integration test](../tests/cc-native.py) builds a static library and an executable with upstream rules_cc, then changes a header and checks the new result. Link arguments are expanded inline, so large links may hit the system argument limit. See [the provider tests](../tests/providers.py) for the supported cases.
 
 ## Workspace options
 
