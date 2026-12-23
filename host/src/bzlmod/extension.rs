@@ -431,6 +431,8 @@ impl Runtime<'_> {
     }
 }
 fn materialize(
+    r: &Resolution,
+    owner: &str,
     reg: &registry::Registry,
     record: &J,
     inputs: &mut BTreeMap<PathBuf, String>,
@@ -442,7 +444,7 @@ fn materialize(
             .src
             .join(spec["path"].as_str().context("missing local path")?)
             .canonicalize()?),
-        "http_archive" => reg.archive(spec, "", inputs),
+        "http_archive" => reg.archive_from(spec, "", inputs, Some((r, owner))),
         "http_file" => {
             use std::os::unix::fs::PermissionsExt;
             let name = spec["downloaded_file_path"]
@@ -765,7 +767,13 @@ impl Recipe {
                 } else {
                     record
                 };
-                let root = materialize(reg, spec, inputs)?;
+                let root = materialize(
+                    r,
+                    external_path(loader::pkg(file)).map(|p| p.0).unwrap_or(""),
+                    reg,
+                    spec,
+                    inputs,
+                )?;
                 r.roots.insert(requested.into(), root);
                 r.maps.insert(requested.into(), mapping.as_ref().clone());
             }
@@ -784,7 +792,7 @@ impl Recipe {
                     ensure!(rows.len() == 1, "repository rule must emit one repository");
                     rows.remove(0)
                 };
-                let root = materialize(reg, &record, inputs)?;
+                let root = materialize(r, owner, reg, &record, inputs)?;
                 r.roots.insert(requested.into(), root);
                 r.maps.insert(requested.into(), r.maps[owner].clone());
             }
@@ -838,7 +846,7 @@ impl Recipe {
                                 .or_insert_with(|| mapping.as_ref().clone());
                         }
                     } else {
-                        let root = materialize(reg, &record, inputs)?;
+                        let root = materialize(r, origin, reg, &record, inputs)?;
                         ensure!(
                             r.roots.insert(dest.clone(), root).is_none(),
                             "duplicate generated repository {dest}"

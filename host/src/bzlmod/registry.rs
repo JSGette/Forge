@@ -253,6 +253,15 @@ impl Registry<'_> {
         base: &str,
         inputs: &mut BTreeMap<PathBuf, String>,
     ) -> Result<PathBuf> {
+        self.archive_from(spec, base, inputs, None)
+    }
+    pub fn archive_from(
+        &self,
+        spec: &J,
+        base: &str,
+        inputs: &mut BTreeMap<PathBuf, String>,
+        owner: Option<(&Resolution, &str)>,
+    ) -> Result<PathBuf> {
         let (archive, url) = self.download(spec, inputs)?;
         let mut overlays = Vec::new();
         if !spec["overlay"].is_null() {
@@ -313,16 +322,33 @@ impl Registry<'_> {
         }
         let mut extras = vec![];
         for (name, label) in local {
-            let input = self
-                .cfg
-                .src
-                .join(file_label(label)?)
+            let (root, path) = if let Some((r, owner)) = owner {
+                let from = if owner.is_empty() {
+                    String::new()
+                } else {
+                    format!("_forge_external/{owner}")
+                };
+                let resolved = r.remap(&from, label)?;
+                if let Some((repo, package)) = external_path(loader::pkg(&resolved)) {
+                    let root = r
+                        .roots
+                        .get(repo)
+                        .with_context(|| format!("unknown archive input repository {repo}"))?;
+                    (
+                        root,
+                        file_label(&format!("//{package}:{}", loader::name(&resolved)))?,
+                    )
+                } else {
+                    (&self.cfg.src, file_label(&resolved)?)
+                }
+            } else {
+                (&self.cfg.src, file_label(label)?)
+            };
+            let input = root
+                .join(path)
                 .canonicalize()
                 .with_context(|| label.to_string())?;
-            ensure!(
-                input.starts_with(&self.cfg.src),
-                "archive input escaped workspace"
-            );
+            ensure!(input.starts_with(root), "archive input escaped repository");
             let hash = sha(fs::read(&input)?);
             inputs.insert(input.clone(), hash.clone());
             ids.push(hash);

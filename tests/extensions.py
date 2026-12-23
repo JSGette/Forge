@@ -171,6 +171,16 @@ multi = module_extension(implementation=_impl)
         assert (out / "result").read_text() == "archive-" + value
     failed = subprocess.run(cmd + ["@other//:bundle"], text=True, capture_output=True)
     assert failed.returncode and "offline" in failed.stderr, failed
+    # Resolve a forward reference from the archive to a separate file repository.
+    (src / "MODULE.bazel").write_text(f'''module(name="example")
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+http_archive(name="current", url="{archive.as_uri()}", sha256="{digest}",
+             build_file="//:recipe", files={{"metadata/value": "@license//file:LICENSE.md"}})
+http_file(name="license", url="{index.as_uri()}", sha256="{pin}", downloaded_file_path="LICENSE.md")
+''')
+    out = Path(subprocess.check_output(cmd + ["//:out"], text=True).strip())
+    assert (out / "result").read_text() == "archive-version 1"
 print("Extension archive selection tests passed")
 
 # A template label default belongs to the defining module. Multiple repositories

@@ -39,7 +39,7 @@ Root overrides support `local_path_override`, `single_version_override`, `multip
 
 ### Extension surface
 
-The [extension evaluator](../host/src/bzlmod/extension.rs) loads Starlark helpers and groups tags by extension. It implements `module_extension`, `tag_class`, `module_ctx.modules`, `use_repo` aliases, simple repository injection and overrides, `use_repo_rule`, `local_repository`, `http_archive`, `http_file` and generated repositories using `repository_rule`. See the [extension fixture](../tests/extensions.py) for a complete example.
+The [extension evaluator](../host/src/bzlmod/extension.rs) loads Starlark helpers and groups tags by extension. It implements `module_extension`, `tag_class`, `module_ctx.modules`, `use_repo` aliases, simple repository injection and overrides, `use_repo_rule`, `local_repository`, `http_archive`, `http_file` and generated repositories using `repository_rule`. The `build_file` and `files` attributes of `http_archive` can reference other visible repositories. Forge resolves those labels on demand and includes their file digests in the archive cache key. See the [extension fixture](../tests/extensions.py) for a complete example.
 
 For a single explicit build target, Forge defers repository rules and module extensions until analysis requests their repositories. For a multi-platform extension, this limits file and archive downloads to requested repositories. Custom Starlark repository implementations run on demand too. Forge can re-evaluate the extension when another declared repository is requested. Module sources, target patterns, tests and `mod resolve` can still require eager downloads.
 
