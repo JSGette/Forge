@@ -224,6 +224,10 @@ def rule(implementation, attrs = {}, **kwargs):
             values["_forge_aspects"] = aspects
         if setting != None:
             value = values.get("build_setting_default")
+            # Bazel's boolean attribute conversion accepts integer 0 and 1.
+            if setting.kind == "bool" and type(value) == "int" and value in [0, 1]:
+                value = value == 1
+                values["build_setting_default"] = value
             valid = type(value) == setting.kind
             if setting.kind == "string_list":
                 valid = type(value) == "list" and all([type(x) == "string" for x in value])

@@ -313,3 +313,26 @@ def emit(name):
     pending = subprocess.run(cmd + ["//:pending"], text=True, capture_output=True)
     assert pending.returncode and "unsupported configuration transition" in pending.stderr, pending
 print("Legacy macro and transition loading tests passed")
+
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    (src / "flag.bzl").write_text('''
+def _impl(ctx):
+    if type(ctx.build_setting_value) != "bool" or ctx.build_setting_value != (ctx.attr.name == "on"):
+        fail("expected normalized boolean flag")
+    return []
+flag = rule(implementation=_impl, build_setting=config.bool(flag=True))
+''')
+    build = src / "BUILD"
+    build.write_text('''load(":flag.bzl","flag")
+flag(name="off", build_setting_default=0)
+flag(name="on", build_setting_default=1)
+filegroup(name="flags", srcs=[":off",":on"])
+''')
+    cmd = [forge, "build", "//:flags", "--src", src, "--cache", src / "cache",
+           "--offline", "--adapters=none"]
+    subprocess.run(cmd, check=True)
+    build.write_text(build.read_text().replace("default=1", "default=2"))
+    bad = subprocess.run(cmd, capture_output=True, text=True)
+    assert bad.returncode and "expected bool build_setting_default" in bad.stderr, bad
+print("Boolean build setting tests passed")
