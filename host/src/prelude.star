@@ -59,10 +59,18 @@ def config_feature_flag(name, allowed_values, default_value = None, **kwargs):
 def label_flag(name, build_setting_default, **kwargs):
     forge_record("alias", dict(name = name, actual = build_setting_default, _forge_label_setting = True), {}, None)
 
-def apply_transition(impl, settings, label_keys, output_keys, attrs):
+def _empty_attr(kind):
+    return {"string": "", "bool": False, "int": 0, "string_list": [], "int_list": [], "string_dict": {}, "string_list_dict": {}}.get(kind)
+
+def _transition_attrs(attrs, schema):
+    result = {key:_empty_attr(kind) for key,kind in schema.items()}
+    result.update(attrs)
+    return struct(**result)
+
+def apply_transition(impl, settings, label_keys, output_keys, attrs, schema):
     for key in label_keys:
         settings[key] = forge_label_value(settings[key])
-    changed = impl(settings, struct(**attrs))
+    changed = impl(settings, _transition_attrs(attrs, schema))
     if type(changed) != "dict" or sorted(changed.keys()) != sorted(output_keys):
         fail("transition must return one configuration with the declared outputs")
     return changed
@@ -216,7 +224,7 @@ def rule(implementation, attrs = {}, **kwargs):
             elif hasattr(kwargs["cfg"], "_feature_flag_attribute"):
                 values["_forge_unsupported"] = "feature flag transition via " + kwargs["cfg"]._feature_flag_attribute
             else:
-                values["_forge_platform"] = kwargs["cfg"](struct(**values))
+                values["_forge_platform"] = kwargs["cfg"](_transition_attrs(values, schema))
         forge_record(kind, values, instance_schema, (origin, func))
     return register
 
@@ -513,9 +521,10 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
         elif kind == "output_list":
             outputs[k] = [declare_file(name) for name in values.get(k, [])]
         else:
-            empty = {"string": "", "bool": False, "int": 0, "string_list": [], "int_list": [], "string_dict": {}, "string_list_dict": {}}
-            attrs[k] = values.get(k, empty.get(kind))
-    for source in attrs.pop("_forge_variable_sources", []):
+            attrs[k] = values.get(k, _empty_attr(kind))
+    attrs["toolchains"] = attrs.pop("_forge_variable_sources", [])
+    files["toolchains"] = files.pop("_forge_variable_sources", [])
+    for source in attrs["toolchains"]:
         if platform_common.TemplateVariableInfo not in source:
             fail("expected TemplateVariableInfo from " + str(source.label))
         variables.update(source[platform_common.TemplateVariableInfo].variables)
@@ -692,6 +701,7 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
         workspace_name = "_main",
         _bzlmod_enabled = bzlmod_enabled,
         _forge_rule_class = rule_class,
+        package_relative_label = package_relative_label,
         expand_make_variables = expand_make_variables,
         version_file = file("bazel-out/volatile-status.txt", ""),
         info_file = file("bazel-out/stable-status.txt", ""),

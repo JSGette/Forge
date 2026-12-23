@@ -330,7 +330,7 @@ relay = rule(implementation=_relay, attrs={"source":attr.label()})
 def _read(ctx):
     f = ctx.attr.source[Manifest].file
     prefix = ctx.expand_make_variables("args", "$(DIR)", {})
-    if ctx.var["DIR"] != prefix:
+    if ctx.var["DIR"] != prefix or len(ctx.attr.toolchains) != 1:
         fail("missing toolchain variable")
     ctx.actions.run_shell(inputs=[f], outputs=[ctx.outputs.out],
                           arguments=[f.path, ctx.outputs.out.path, prefix],

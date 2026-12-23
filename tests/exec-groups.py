@@ -140,6 +140,10 @@ def _tool(ctx):
     return [platform_common.ToolchainInfo(text="ready")]
 tool = rule(implementation=_tool)
 def _emit(ctx):
+    if Label(TYPE) != TYPE_LABEL or Label(":compiler") != TYPE_LABEL:
+        fail("analysis label must use the declaring repository")
+    if ctx.package_relative_label(":alias_check") != ctx.label:
+        fail("expected instantiating package")
     if ctx.toolchains[TYPE].text != ctx.exec_groups["link"].toolchains[TYPE_LABEL].text:
         fail("mismatched type labels")
     ctx.actions.run_shell(outputs=[ctx.outputs.out], command="printf ready > $1",

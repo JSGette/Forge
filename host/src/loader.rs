@@ -226,8 +226,10 @@ struct ContextData {
     watches: RefCell<BTreeSet<String>>,
     glob_inputs: RefCell<watches::Watches>,
 }
-fn context<'a>(eval: &'a Evaluator) -> &'a ContextData {
-    eval.extra.unwrap().downcast_ref().unwrap()
+fn context<'a>(eval: &'a Evaluator) -> Result<&'a ContextData> {
+    eval.extra
+        .and_then(|extra| extra.downcast_ref())
+        .context("this operation requires package loading")
 }
 
 // Directory watches cover ordinary package markers. A symlink's target can
@@ -259,6 +261,7 @@ pub(crate) fn is_package_dir(
 #[derive(ProvidesStaticType)]
 struct RuleMappings<'a>(
     &'a std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
+    &'a str,
 );
 
 #[starlark_module]
@@ -439,11 +442,11 @@ fn bindings(builder: &mut GlobalsBuilder) {
         value: Value<'v>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Vec<String>> {
-        let mut index = context(eval).next_closure.borrow_mut();
+        let mut index = context(eval)?.next_closure.borrow_mut();
         let symbol = format!("__forge_aspect_{}", *index);
         *index += 1;
         eval.module().set(&symbol, value);
-        Ok(vec![context(eval).path.clone(), symbol])
+        Ok(vec![context(eval)?.path.clone(), symbol])
     }
     fn forge_definition<'v>(
         implementation: Value<'v>,
@@ -456,11 +459,11 @@ fn bindings(builder: &mut GlobalsBuilder) {
         // Freeze each captured environment in the calling definition module.
         if n == "lambda" {
             let module = eval.module();
-            let mut index = context(eval).next_closure.borrow_mut();
+            let mut index = context(eval)?.next_closure.borrow_mut();
             let symbol = format!("__forge_lambda_{}", *index);
             *index += 1;
             module.set(&symbol, implementation);
-            return Ok(vec![context(eval).path.clone(), symbol, n.to_owned()]);
+            return Ok(vec![context(eval)?.path.clone(), symbol, n.to_owned()]);
         }
         let base = n.trim_matches('_');
         // A macro can forward an implementation from a different .bzl
@@ -470,7 +473,7 @@ fn bindings(builder: &mut GlobalsBuilder) {
             .rsplit_once('.')
             .map(|(file, _)| file)
             .filter(|file| file.ends_with(".bzl"))
-            .unwrap_or(&context(eval).path);
+            .unwrap_or(&context(eval)?.path);
         Ok(vec![
             origin.to_owned(),
             n.into(),
@@ -492,7 +495,7 @@ fn bindings(builder: &mut GlobalsBuilder) {
         scalar: bool,
         eval: &mut Evaluator,
     ) -> anyhow::Result<Vec<String>> {
-        let cx = context(eval);
+        let cx = context(eval)?;
         let rules = cx.rules.borrow();
         let mut matches: Vec<(String, BTreeSet<String>)> = vec![];
         let host = platform::conditions();
@@ -584,7 +587,7 @@ fn bindings(builder: &mut GlobalsBuilder) {
         Ok(selected)
     }
     fn forge_platform(eval: &mut Evaluator) -> anyhow::Result<String> {
-        Ok(context(eval).platform.clone())
+        Ok(context(eval)?.platform.clone())
     }
     fn forge_label_value<'v>(
         label: &str,
@@ -597,7 +600,11 @@ fn bindings(builder: &mut GlobalsBuilder) {
         #[starlark(default = false)] definition: bool,
         eval: &mut Evaluator,
     ) -> anyhow::Result<String> {
-        let cx = context(eval);
+        let analysis = eval.extra.and_then(|e| e.downcast_ref::<RuleMappings>());
+        let package = match analysis {
+            Some(m) => m.1,
+            None => &context(eval)?.pkg,
+        };
         let caller = definition
             .then(|| eval.call_stack_nth_location(1))
             .flatten();
@@ -606,11 +613,17 @@ fn bindings(builder: &mut GlobalsBuilder) {
             .map(|loc| loc.filename())
             .filter(|f| f.ends_with(".bzl"))
             .map(|f| f.rsplit_once('/').map_or("", |t| t.0))
-            .unwrap_or(&cx.pkg);
+            .unwrap_or(package);
+        let aliases = match analysis {
+            Some(m) => {
+                m.0.get(bzlmod::external_path(pkg).map_or("", |(repo, _)| repo))
+            }
+            None => Some(&context(eval)?.aliases),
+        };
         if let Some((alias, path)) = value.strip_prefix('@').and_then(|v| v.split_once("//"))
             && !alias.is_empty()
             && !alias.starts_with('@')
-            && let Some(canonical) = cx.aliases.get(alias)
+            && let Some(canonical) = aliases.and_then(|m| m.get(alias))
         {
             return Ok(format!("@@{canonical}//{path}"));
         }
@@ -623,7 +636,7 @@ fn bindings(builder: &mut GlobalsBuilder) {
         Ok(label(pkg, value))
     }
     fn forge_package(metadata: Value, eval: &mut Evaluator) -> anyhow::Result<NoneType> {
-        *context(eval).metadata.borrow_mut() = serde_json::from_value(metadata.to_json_value()?)?;
+        *context(eval)?.metadata.borrow_mut() = serde_json::from_value(metadata.to_json_value()?)?;
         Ok(NoneType)
     }
     fn forge_record(
@@ -633,7 +646,7 @@ fn bindings(builder: &mut GlobalsBuilder) {
         implementation: Value,
         eval: &mut Evaluator,
     ) -> anyhow::Result<NoneType> {
-        let cx = context(eval);
+        let cx = context(eval)?;
         if cx.declarations_only && !matches!(kind, "filegroup" | "cc_library") {
             return Ok(NoneType);
         }
@@ -722,7 +735,7 @@ fn bindings(builder: &mut GlobalsBuilder) {
         #[starlark(default = false)] directories: bool,
         eval: &mut Evaluator,
     ) -> anyhow::Result<Vec<String>> {
-        let cx = context(eval);
+        let cx = context(eval)?;
         let folder = cx.src.clone();
         let options = glob::MatchOptions {
             require_literal_separator: true,
@@ -1576,7 +1589,7 @@ impl Loader {
         let run = self.base.get("record_commands")?;
         {
             let h = module.heap();
-            let mappings = RuleMappings(&self.resolution.maps);
+            let mappings = RuleMappings(&self.resolution.maps, pkg(&r.key));
             let mut ev = Evaluator::new(module);
             ev.extra = Some(&mappings);
             let mut aspects = HashMap::new();

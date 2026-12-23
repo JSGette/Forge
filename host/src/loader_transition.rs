@@ -157,6 +157,7 @@ impl Loader {
                     h.alloc(labels),
                     h.alloc(&spec["outputs"]),
                     h.alloc(&r.attrs),
+                    h.alloc(json!(r.schema)),
                 ],
                 &[],
             )

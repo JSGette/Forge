@@ -32,6 +32,8 @@ def _change(settings, attr):
 keys = ["//:profile", "//:tags", "//command_line_option:platforms"]
 shift = transition(implementation=_change,inputs=keys,outputs=keys)
 def _reset(settings, attr):
+    if attr.platform != None or attr.extra_flags or attr.mode != "" or attr.enabled:
+        fail("bad implicit transition defaults")
     if settings["//command_line_option:extra_toolchains"] != []:
         fail("bad toolchain defaults")
     return settings | {"//:tags": []}
@@ -49,7 +51,7 @@ def _outer(ctx):
         fail("transitioned label must be a singleton list")
     return [DefaultInfo(files=depset(ctx.files.dep))]
 pass_through = rule(implementation=_outer, cfg=shift, attrs={"extra":attr.string_list(), "dep":attr.label()})
-outer = rule(implementation=_outer, cfg=shift, attrs={"extra":attr.string_list(), "dep":attr.label(cfg=reset)})
+outer = rule(implementation=_outer, cfg=shift, attrs={"extra":attr.string_list(), "dep":attr.label(cfg=reset), "platform":attr.label(), "extra_flags":attr.string_list(), "mode":attr.string(), "enabled":attr.bool()})
 ''')
     (src / "unrelated").mkdir()
     (src / "unrelated/BUILD").write_text('fail("unrelated package evaluated")')
