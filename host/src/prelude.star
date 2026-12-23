@@ -449,11 +449,16 @@ def apply_aspect(spec, nodes, providers, owners, previous):
         results[label] = provided
     return results
 
+def _provider_list(result):
+    if type(result) == "struct" or hasattr(result, "_forge_provider"):
+        return [result]
+    return result or []
+
 def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindings, edges, label, providers, variables, aspects, bzlmod_enabled, rule_class):
     files = {}
     single = {}
     executables = {}
-    tool_runtimes = {}
+    tool_providers = {}
     repo, package = _owner_package(pkg)
     visible_label = values.get("_forge_original_label", label)
     target = forge_label_value("@@" + repo + "//" + package + ":" + visible_label.rsplit(":", 1)[1] if repo else visible_label)
@@ -521,7 +526,7 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
                 provider = attrs[k][DefaultInfo].files_to_run if attrs[k] else None
                 executables[k] = (provider.executable if provider else None) or single[k]
                 if provider and provider.executable:
-                    tool_runtimes[provider.executable.path] = provider._runtime
+                    tool_providers[provider.executable.path] = provider
                 if k in values.get("_forge_attr_transitions", {}):
                     # An attribute transition exposes a list even for a single configuration.
                     attrs[k] = targets
@@ -650,7 +655,13 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
         for tool in tools:
             exe = tool_path(tool)
             paths[exe] = True
-            runtime = getattr(tool, "_runtime", None) or tool_runtimes.get(exe)
+            provider = tool if hasattr(tool, "_runtime") else tool_providers.get(exe)
+            # FilesToRun includes companion outputs alongside the executable.
+            # Only explicit runfiles belong inside its runfiles tree.
+            if provider and getattr(provider, "_tool_files", None):
+                for f in _as_list(provider._tool_files):
+                    paths[f.path] = True
+            runtime = getattr(provider, "_runtime", None)
             if runtime:
                 files = [f.path for f in runtime.files.to_list()]
                 if files and files != [exe]:
@@ -740,9 +751,7 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
     result = impl(ctx)
     forge_set_subrule_context(None)
     provided = {}
-    if type(result) == "struct" or hasattr(result, "_forge_provider"):
-        result = [result]
-    for value in (result or []):
+    for value in _provider_list(result):
         if not hasattr(value, "_forge_provider"):
             continue
         key = value._forge_provider
@@ -812,7 +821,8 @@ def setting_value(impl, value, attrs, inputs, schema, key):
     fields["name"] = target.name
     for name, flag in inputs.items():
         fields[name] = {config_common.FeatureFlagInfo: config_common.FeatureFlagInfo(value = flag)}
-    for info in impl(struct(build_setting_value = value, attr = struct(**fields), label = target)):
+    result = impl(struct(build_setting_value = value, attr = struct(**fields), label = target))
+    for info in _provider_list(result):
         if getattr(info, "_forge_provider", None) == config_common.FeatureFlagInfo:
             return info.value
     return value

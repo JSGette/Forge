@@ -104,7 +104,10 @@ def _tool(ctx):
     ctx.actions.symlink(output=alias, target_path=ctx.attr.dest)
     ctx.actions.write(f, """#!/bin/sh
 set -eu
-if [ "$#" -gt 0 ]; then exec > "$1"; fi
+if [ "$#" -gt 0 ]; then
+    test -f "$(dirname "$0")/tool.marker"
+    exec > "$1"
+fi
 cat "$RUNFILES_DIR/_main/tool/alias"
 """, is_executable=True)
     return [DefaultInfo(files=depset([other, f]), executable=f, runfiles=ctx.runfiles(files=[ctx.file.src,alias]))]

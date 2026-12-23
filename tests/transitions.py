@@ -17,7 +17,7 @@ load(":factory.bzl","factory")
 Info = provider(fields=["tags"])
 def _major(ctx):
     ver = ctx.attr.version[config_common.FeatureFlagInfo].value
-    return [config_common.FeatureFlagInfo(value=ver.split(".")[0])]
+    return config_common.FeatureFlagInfo(value=ver.split(".")[0])
 major = rule(implementation=_major, build_setting=config.string(flag=False), attrs={"version":attr.label()})
 def _version(ctx):
     return [config_common.FeatureFlagInfo(value=ctx.build_setting_value)]

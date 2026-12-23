@@ -13,7 +13,7 @@ def forge_set_methods(value):
 
 def DefaultInfo(**fields):
     if "files_to_run" not in fields:
-        fields["files_to_run"] = struct(executable = fields.get("executable"), _runtime = fields.get("default_runfiles") or fields.get("runfiles"), runfiles_manifest = None, repo_mapping_manifest = None)
+        fields["files_to_run"] = struct(executable = fields.get("executable"), _tool_files = fields.get("files"), _runtime = fields.get("default_runfiles") or fields.get("runfiles"), runfiles_manifest = None, repo_mapping_manifest = None)
     return struct(_forge_provider = DefaultInfo, **fields)
 
 def provider(doc = None, fields = None, init = None, **kwargs):
