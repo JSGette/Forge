@@ -166,9 +166,21 @@ filegroup(name="empty", srcs=glob(["**/*.txt"], exclude=["**/*.txt"]))
         (folder / "BUILD").touch()
     (src / "tree/BUILD").write_text("""
 names = native.subpackages(include=["**"], exclude=["exclude_me"])
+genrule(name="dirs", outs=["dirs.txt"], cmd="echo " + ",".join(glob(["m*"], exclude_directories=0)) + " > $@")
 genrule(name="list", outs=["list.txt"], cmd="echo " + ",".join(names) + " > $@")
 """)
     assert (Path(cli("//tree:list")) / "list.txt").read_text() == "alpha,middle/leaf\n"
+    assert (Path(cli("//tree:dirs")) / "dirs.txt").read_text().strip() == "middle"
     (src / "tree/middle/BUILD.bazel").touch()
+    assert (Path(cli("//tree:dirs")) / "dirs.txt").read_text().strip() == ""
     assert (Path(cli("//tree:list")) / "list.txt").read_text() == "alpha,middle\n"
+    (src / "tree/BUILD").write_text("""
+constraint_setting(name="libc", default_constraint_value=":unspecified")
+constraint_value(name="unspecified", constraint_setting=":libc")
+constraint_value(name="custom", constraint_setting=":libc")
+config_setting(name="standard", constraint_values=[":unspecified"])
+alias(name="variant", actual=select({":unspecified":":standard", "//conditions:default":":custom"}))
+genrule(name="choose", outs=["choice"], cmd="echo " + select({":variant":"default",":custom":"other"}) + " > $@")
+""")
+    assert (Path(cli("//tree:choose")) / "choice").read_text().strip() == "default"
 print("Core tests passed")

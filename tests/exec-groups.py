@@ -50,13 +50,14 @@ alias(name="default_flavor",actual=":standard")
 constraint_setting(name="setting")
 constraint_value(name="one",constraint_setting=":setting")
 constraint_value(name="two",constraint_setting=":setting")
+alias(name="alias_one",actual=":one")
 platform(name="first",constraint_values=[":one"])
 platform(name="second",constraint_values=[":two"])
 toolchain_type(name="type")
 toolchain_type(name="optional")
 tool(name="a",text="A")
 tool(name="b",text="B")
-toolchain(name="reg_a",toolchain_type=":type",toolchain=":a",target_settings=[":default_flavor"],exec_compatible_with=[":one"])
+toolchain(name="reg_a",toolchain_type=":type",toolchain=":a",target_settings=[":default_flavor"],exec_compatible_with=[":alias_one"])
 toolchain(name="reg_b",toolchain_type=":type",toolchain=":b",exec_compatible_with=[":two"])
 emit(name="good",out="result")
 emit(name="bad",out="bad.txt",group="absent")
@@ -119,3 +120,39 @@ consume(name="use_generated",out="combined")
 """)
     assert (run("use_generated") / "combined").read_text() == "toolA"
 print("Execution group tests passed")
+
+# The declaring module uses its self-name. Only the public alias is visible
+# from the BUILD file instantiating the rule.
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    dep = src / "dep"
+    dep.mkdir()
+    (src / "MODULE.bazel").write_text('''module(name="example")
+bazel_dep(name="tool_rules",version="1.0",repo_name="public")
+local_path_override(module_name="tool_rules",path="dep")
+register_toolchains("@public//:registration")
+''')
+    (dep / "MODULE.bazel").write_text('module(name="tool_rules",version="1.0",repo_name="internal")')
+    (dep / "defs.bzl").write_text('''
+TYPE = "@internal//:compiler"
+def _tool(ctx):
+    return [platform_common.ToolchainInfo(text="ready")]
+tool = rule(implementation=_tool)
+def _emit(ctx):
+    ctx.actions.write(ctx.outputs.out, ctx.toolchains[TYPE].text)
+emit = rule(implementation=_emit, attrs={"out":attr.output()}, toolchains=[TYPE])
+''')
+    (dep / "BUILD").write_text('''
+load(":defs.bzl","tool")
+toolchain_type(name="compiler")
+tool(name="impl")
+toolchain(name="registration",toolchain_type=":compiler",toolchain=":impl")
+''')
+    (src / "BUILD").write_text('''
+load("@public//:defs.bzl","emit")
+emit(name="alias_check",out="result")
+''')
+    out = Path(subprocess.check_output([forge, "build", "//:alias_check", "--src", src,
+                                       "--cache", src / "cache", "--offline", "--adapters=none"], text=True).strip())
+    assert (out / "result").read_text() == "ready"
+print("Toolchain declaration repository mapping passed")

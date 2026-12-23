@@ -153,6 +153,8 @@ use_repo(ext, "current", "other")
     (src / "repos.bzl").write_text(f'''
 load("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 def _impl(ctx):
+    if json.decode("bad", default = None) != None or json.decode("true", default = False) != True:
+        fail("bad json.decode fallback")
     version = ctx.download(url=["{index.as_uri()}"], output="versions", sha256="{pin}")
     if not version.success or version.sha256 != "{pin}" or ctx.read("versions") != "version 1":
         fail("bad metadata")

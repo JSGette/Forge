@@ -94,6 +94,50 @@ impl Loader {
             .is_some())
     }
 
+    fn constraint_matches(
+        &mut self,
+        local: &HashMap<String, Rule>,
+        key: &str,
+        host: &[String],
+    ) -> Result<bool> {
+        if host.iter().any(|k| k == key) {
+            return Ok(true);
+        }
+        if !key.starts_with("//") {
+            return Ok(false);
+        }
+        let Some(value) = self.condition_rule(local, key)? else {
+            return Ok(false);
+        };
+        let Some(setting) = value.attrs["constraint_setting"].as_str() else {
+            return Ok(false);
+        };
+        let Some(id) = self.condition_key(pkg(key), setting)? else {
+            return Ok(false);
+        };
+        let Some(decl) = self.condition_rule(local, &id)? else {
+            return Ok(false);
+        };
+        let Some(default) = decl.attrs["default_constraint_value"].as_str() else {
+            return Ok(false);
+        };
+        if self.condition_key(pkg(&id), default)?.as_deref() != Some(key) {
+            return Ok(false);
+        }
+        for other in host.iter().filter(|k| k.starts_with("//")) {
+            if let Some(v) = local
+                .get(other)
+                .or_else(|| self.rules.get(other))
+                .or_else(|| self.nodes.get(other))
+                && let Some(s) = v.attrs["constraint_setting"].as_str()
+                && self.condition_key(pkg(other), s)?.as_ref() == Some(&id)
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     pub(super) fn condition_tests(
         &mut self,
         cx: &ContextData,
@@ -126,6 +170,11 @@ impl Loader {
             };
             rule = next;
         }
+        if rule.kind == "constraint_value" {
+            return Ok(self
+                .constraint_matches(local, &rule.key, host)?
+                .then(|| BTreeSet::from([rule.key])));
+        }
         if rule.kind != "config_setting" {
             return Ok(None);
         }
@@ -133,8 +182,10 @@ impl Loader {
             .iter()
             .map(|k| toolchains::constraint_key(self, &rule.key, k))
             .collect::<Result<Vec<_>>>()?;
-        if !constraints.iter().all(|c| host.contains(c)) {
-            return Ok(None);
+        for key in &constraints {
+            if !self.constraint_matches(local, key, host)? {
+                return Ok(None);
+            }
         }
         let mut attrs = rule.attrs.clone();
         let mut flags = std::collections::BTreeMap::new();

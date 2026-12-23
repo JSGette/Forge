@@ -43,6 +43,8 @@ show = rule(implementation=_show, cfg=shift, attrs={
     "out":attr.output(),"extra":attr.string_list(),
 })
 def _outer(ctx):
+    if ctx.label.name == "cleared" and (type(ctx.attr.dep) != "list" or len(ctx.attr.dep) != 1):
+        fail("transitioned label must be a singleton list")
     return [DefaultInfo(files=depset(ctx.files.dep))]
 pass_through = rule(implementation=_outer, cfg=shift, attrs={"extra":attr.string_list(), "dep":attr.label()})
 outer = rule(implementation=_outer, cfg=shift, attrs={"extra":attr.string_list(), "dep":attr.label(cfg=reset)})

@@ -152,9 +152,18 @@ fn platform(l: &mut Loader, id: &str, seen: &mut HashSet<String>) -> Result<Cons
     }
     Ok(values)
 }
-fn matches(l: &Loader, r: &Rule, field: &str, values: &Constraints) -> Result<bool> {
+fn matches(l: &mut Loader, r: &Rule, field: &str, values: &Constraints) -> Result<bool> {
     for v in strings(&r.attrs[field]) {
-        let k = constraint_key(l, &r.key, &v)?;
+        let mut k = constraint_key(l, &r.key, &v)?;
+        let mut seen = HashSet::new();
+        while k.starts_with("//") && !values.values().any(|x| x == &k) {
+            ensure!(seen.insert(k.clone()), "constraint alias cycle through {k}");
+            let value = get(l, &k)?;
+            if value.kind != "alias" {
+                break;
+            }
+            k = constraint_key(l, &k, s(&value.attrs["actual"]))?;
+        }
         if !values.values().any(|x| x == &k) {
             return Ok(false);
         }
@@ -190,9 +199,18 @@ fn select_group(
         executions.extend(expand(l, &pattern, "platform")?.into_iter().map(|r| r.key))
     }
     executions.push(HOST.into());
+    // Type and constraint labels use the repository mapping in scope
+    // when rule() was called, even if a different package instantiates it.
+    let declaration = l
+        .nodes
+        .get(from)
+        .and_then(|r| r.attrs["_forge_toolchain_owner"].as_str())
+        .map(|s| l.resolution.remap("", s))
+        .transpose()?;
+    let owner = declaration.as_deref().unwrap_or(from);
     let requested = types
         .iter()
-        .map(|ty| Ok((ty, key(l, from, ty)?)))
+        .map(|ty| Ok((ty, key(l, owner, ty)?)))
         .collect::<Result<Vec<_>>>()?;
     let registrations = l.resolution.registrations.clone();
     // Try registrations in order. A later registration cannot change an
@@ -200,7 +218,7 @@ fn select_group(
     let mut expanded = Vec::new();
     let required = required
         .iter()
-        .map(|spec| constraint_key(l, from, spec))
+        .map(|spec| constraint_key(l, owner, spec))
         .collect::<Result<Vec<_>>>()?;
     for execution in executions {
         let exec = platform(l, &execution, &mut HashSet::new())?;

@@ -35,7 +35,7 @@ impl<'v> StarlarkValue<'v> for UnmatchedSelect {}
 const NATIVE: &str = "sh_binary sh_library sh_test forge_toolchain cc_toolchain_suite alias filegroup genrule genquery config_setting package_group platform toolchain_type constraint_setting constraint_value toolchain test_suite environment";
 const EDGES: &str = "tests src srcs deps hdrs textual_hdrs implementation_deps runtime_deps resources exports tools actual data plugins exported_plugins jars proto embed embedsrcs tool cdeps input shared_library dynamic_deps";
 const RUST_ATTR: &str = "crate proc_macro_deps rustc_env_files rustc_env aliases build_script_env build_script_env_files links version use_libtest_harness";
-const ATTR: &str = "tags features testonly deprecation size output_group _forge_platform values flag_values define_values compile_data crate_features crate_name edition rustc_flags out outs cmd cmd_bash main_class processor_class linkshared linkopts copts conlyopts defines content is_executable crate_root strip_import_prefix import_prefix strip_prefix executable resource_strip_prefix includes local_defines dev_build importpath importmap gotags gc_linkopts gc_goopts x_defs cgo basename args main cppopts cxxopts clinkopts importpath_aliases shared_lib_name core toolchain toolchain_type target_settings exec_compatible_with target_compatible_with constraint_values parents constraint_setting exec_properties toolchains executables";
+const ATTR: &str = "tags features testonly deprecation size output_group _forge_platform values flag_values define_values compile_data crate_features crate_name edition rustc_flags out outs cmd cmd_bash main_class processor_class linkshared linkopts copts conlyopts defines content is_executable crate_root strip_import_prefix import_prefix strip_prefix executable resource_strip_prefix includes local_defines dev_build importpath importmap gotags gc_linkopts gc_goopts x_defs cgo basename args main cppopts cxxopts clinkopts importpath_aliases shared_lib_name core toolchain toolchain_type target_settings exec_compatible_with target_compatible_with constraint_values parents constraint_setting default_constraint_value exec_properties toolchains executables";
 pub fn label(pkg: &str, n: &str) -> String {
     if n.starts_with('@') || n.starts_with("//") && n.contains(':') {
         n.to_owned()
@@ -215,6 +215,7 @@ struct ContextData {
     pending: RefCell<HashSet<String>>,
     retry_conditions: HashSet<String>,
     late: Option<HashMap<String, Option<BTreeSet<String>>>>,
+    provisional_aliases: HashSet<String>,
     project_conditions: bool,
     platform: String,
     declarations_only: bool,
@@ -508,6 +509,9 @@ fn bindings(builder: &mut GlobalsBuilder) {
         for key in &keys {
             let absolute = label(&cx.pkg, key);
             let host_key = conditions::host_key(key);
+            if cx.provisional_aliases.contains(&absolute) {
+                provisional.get_or_insert(key.clone());
+            }
             if let Some(tests) = cx.late.as_ref().and_then(|v| v.get(&absolute)) {
                 if let Some(tests) = tests {
                     matches.push((key.clone(), tests.clone()));
@@ -527,7 +531,9 @@ fn bindings(builder: &mut GlobalsBuilder) {
                         && !host.contains(&host_key)
                         && !cx.path.ends_with(".bzl")
                         && (attrs.is_none()
-                            || attrs.is_some_and(|a| a["flag_values"].is_object()))))
+                            || attrs.is_some_and(|a| {
+                                a["flag_values"].is_object() || a["constraint_values"].is_array()
+                            }))))
             {
                 cx.pending.borrow_mut().insert(absolute);
                 provisional.get_or_insert(key.clone());
@@ -670,6 +676,7 @@ fn bindings(builder: &mut GlobalsBuilder) {
                         k,
                         "_forge_test"
                             | "_forge_optional_toolchains"
+                            | "_forge_toolchain_owner"
                             | "_forge_exec_groups"
                             | "_forge_aspects"
                             | "_forge_transition"
@@ -712,6 +719,7 @@ fn bindings(builder: &mut GlobalsBuilder) {
         include: Value,
         exclude: Value,
         #[starlark(default = false)] subpackages: bool,
+        #[starlark(default = false)] directories: bool,
         eval: &mut Evaluator,
     ) -> anyhow::Result<Vec<String>> {
         let cx = context(eval);
@@ -792,6 +800,12 @@ fn bindings(builder: &mut GlobalsBuilder) {
                     watches.insert(f.display().to_string());
                     cx.glob_inputs.borrow_mut().path(&f)?;
                     if !is_package_dir(&f, &mut watches, &mut cx.glob_inputs.borrow_mut())? {
+                        continue;
+                    }
+                } else if directories && f.is_dir() {
+                    if f == folder
+                        || is_package_dir(&f, &mut watches, &mut cx.glob_inputs.borrow_mut())?
+                    {
                         continue;
                     }
                 } else if !f.is_file() {
@@ -1191,7 +1205,11 @@ impl Loader {
             );
         }
         let mut module = evaluate(ast, &self.globals, Some(&self.base), &imports, &cx)?;
-        if !cx.pending.get_mut().is_empty() {
+        let pending = cx.pending.take();
+        // An alias can itself select its destination. Resolve local chains
+        // until their destinations stop changing, then require a strict match.
+        let mut rounds = 0;
+        while !pending.is_empty() {
             let local = cx
                 .rules
                 .take()
@@ -1199,25 +1217,55 @@ impl Loader {
                 .map(|r| (r.key.clone(), r))
                 .collect::<HashMap<_, _>>();
             let mut late = HashMap::new();
-            for label in cx.pending.take() {
-                let Some(key) = self.condition_key(p, &label)? else {
+            for label in &pending {
+                let Some(key) = self.condition_key(p, label)? else {
                     continue;
                 };
                 if let Some(rule) = self.condition_rule(&local, &key)? {
+                    if rule.kind == "alias" && local.contains_key(&key) {
+                        cx.provisional_aliases.insert(label.clone());
+                    }
                     let matched = self
                         .condition_tests(&cx, &local, rule, &platform::conditions())?
                         .filter(|tests| !tests.is_empty());
-                    late.insert(label, matched);
+                    late.insert(label.clone(), matched);
                 }
             }
             cx.late = Some(late);
+            cx.metadata.get_mut().clear();
             module = evaluate(
-                parse(path, source)?,
+                parse(path, source.clone())?,
                 &self.globals,
                 Some(&self.base),
                 &imports,
                 &cx,
             )?;
+            if cx.provisional_aliases.is_empty() {
+                break;
+            }
+            if !cx.rules.get_mut().iter().any(|r| {
+                r.kind == "alias"
+                    && local
+                        .get(&r.key)
+                        .is_none_or(|old| old.attrs["actual"] != r.attrs["actual"])
+            }) {
+                cx.provisional_aliases.clear();
+                cx.rules.get_mut().clear();
+                cx.metadata.get_mut().clear();
+                module = evaluate(
+                    parse(path, source)?,
+                    &self.globals,
+                    Some(&self.base),
+                    &imports,
+                    &cx,
+                )?;
+                break;
+            }
+            rounds += 1;
+            ensure!(
+                rounds <= local.len(),
+                "unstable condition aliases in {path}"
+            );
         }
         self.watches.extend(cx.watches.into_inner());
         self.go_inputs.extend(cx.glob_inputs.into_inner());

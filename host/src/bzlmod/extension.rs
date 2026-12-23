@@ -107,9 +107,13 @@ fn bazel_json(builder: &mut GlobalsBuilder) {
     }
     fn decode<'v>(
         #[starlark(require = pos)] x: &str,
+        default: Option<Value<'v>>,
         heap: starlark::values::Heap<'v>,
     ) -> anyhow::Result<Value<'v>> {
-        Ok(heap.alloc(serde_json::from_str::<J>(x)?))
+        match serde_json::from_str::<J>(x) {
+            Ok(value) => Ok(heap.alloc(value)),
+            Err(e) => default.ok_or_else(|| e.into()),
+        }
     }
 }
 

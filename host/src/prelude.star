@@ -114,6 +114,7 @@ def _requirements(toolchains, constraints = []):
 
 def rule(implementation, attrs = {}, **kwargs):
     origin, func, kind = forge_definition(implementation)
+    toolchain_owner = forge_label(":_") if kwargs.get("toolchains") or kwargs.get("exec_groups") else None
     attrs = dict(attrs)
     for sub in kwargs.get("subrules", []):
         for name, spec in sub(_forge_declaration = True).items():
@@ -140,6 +141,8 @@ def rule(implementation, attrs = {}, **kwargs):
         if kw.get("_forge_inherit_attrs"):
             return {k: spec for k, spec in attrs.items() if not k.startswith("_")}
         values = dict(defaults)
+        if toolchain_owner != None:
+            values["_forge_toolchain_owner"] = toolchain_owner
         if type(implicit) != "dict":
             values["_forge_unsupported"] = "output callback"
         else:
@@ -222,8 +225,8 @@ def select(options, no_match_error = ""):
         return options["//conditions:default"]
     return forge_unmatched_select(no_match_error or ("no host selection in " + str(options.keys())), options.keys())
 
-def glob(include, exclude = [], allow_empty = True, **kwargs):
-    result = forge_glob(include, exclude)
+def glob(include, exclude = [], exclude_directories = 1, allow_empty = True, **kwargs):
+    result = forge_glob(include, exclude, False, not exclude_directories)
     if not result and not allow_empty:
         fail("glob matched no files: " + str(include))
     return result
@@ -478,6 +481,9 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
                 executables[k] = (provider.executable if provider else None) or single[k]
                 if provider and provider.executable:
                     tool_runtimes[provider.executable.path] = provider._runtime
+                if k in values.get("_forge_attr_transitions", {}):
+                    # An attribute transition exposes a list even for a single configuration.
+                    attrs[k] = targets
         elif kind == "output":
             outputs[k] = declare_file(values[k]) if values.get(k) != None else None
         elif kind == "output_list":
