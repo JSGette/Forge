@@ -1,5 +1,6 @@
 """Integration with upstream rules_cc and the system C compiler on Linux."""
 import argparse
+import ctypes
 from pathlib import Path
 import subprocess
 import tempfile
@@ -28,8 +29,9 @@ single_version_override(module_name="rules_cc",version="0.2.27")
     if args.lockfile:
         (src / "MODULE.bazel.lock").write_bytes(args.lockfile.read_bytes())
     (src / "BUILD").write_text("""
-load("@rules_cc//cc:defs.bzl","cc_library","cc_binary")
+load("@rules_cc//cc:defs.bzl","cc_library","cc_binary","cc_shared_library")
 cc_library(name="lib",srcs=["sum" + select({"@@//:linux_arm64":".c","@@//:linux_x86_64":".c","@@//:macos_x86_64":".other"})],hdrs=["sum.h"],linkstatic=True)
+cc_shared_library(name="shared", deps=[":lib"], shared_lib_name="libsum.so")
 cc_binary(name="run",srcs=["main.c"],deps=[":lib"], linkopts=["-static"])
 """)
     (src / "sum.c").write_text('#include "sum.h"\nint sum(int a,int b){return a+b+OFFSET;}\n')
@@ -42,4 +44,10 @@ cc_binary(name="run",srcs=["main.c"],deps=[":lib"], linkopts=["-static"])
         (src / "sum.h").write_text(f"#define OFFSET {offset}\nint sum(int a,int b);\n")
         out = Path(subprocess.check_output(cmd, text=True).strip())
         assert subprocess.check_output([out / "run"], text=True).strip() == str(12 + offset)
-print("Native C compile, archive, link and header invalidation passed")
+    cmd[2] = "//:shared"
+    shared = Path(subprocess.check_output(cmd, text=True).strip())
+    library = ctypes.CDLL(str(shared / "libsum.so"))
+    library.sum.argtypes = [ctypes.c_int, ctypes.c_int]
+    library.sum.restype = ctypes.c_int
+    assert library.sum(4, 8) == 19
+print("Native C compile, archive, static and shared links, and header invalidation passed")

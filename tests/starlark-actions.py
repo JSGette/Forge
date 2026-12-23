@@ -273,3 +273,32 @@ read_tree(name="read", tree=":make", out="result")
     bad = build("make")
     assert bad.returncode and "unsupported tree entry" in bad.stderr, bad.stderr
 print("Declared directory tests passed")
+
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    pkg = src / "pkg"
+    pkg.mkdir()
+    (pkg / "rules.bzl").write_text('''
+def _impl(ctx):
+    linked = ctx.actions.declare_shareable_artifact(ctx.attr.dest)
+    stamped = ctx.actions.declare_file("data")
+    ctx.actions.run_shell(
+        inputs=[ctx.info_file, ctx.version_file],
+        outputs=[stamped],
+        arguments=[ctx.info_file.path, ctx.version_file.path, stamped.path],
+        command="cat $1 $2 > $3 && printf done >> $3",
+    )
+    ctx.actions.symlink(output=linked, target_file=stamped)
+    return [DefaultInfo(files=depset([linked]))]
+link_rule = rule(implementation=_impl, attrs={"dest":attr.string()})
+''')
+    (pkg / "BUILD").write_text('''load(":rules.bzl", "link_rule")
+link_rule(name="ok", dest="_solib/test.so")
+link_rule(name="outside", dest="../../bad")
+''')
+    cmd = [forge, "build", "--src", src, "--cache", src / "cache", "--offline", "--adapters=none"]
+    result = Path(subprocess.check_output(cmd + ["//pkg:ok"], text=True).strip())
+    assert [f.read_text() for f in result.rglob("*") if f.is_file()] == ["done"]
+    bad = subprocess.run(cmd + ["//pkg:outside"], text=True, capture_output=True)
+    assert bad.returncode and "invalid output name" in bad.stderr, bad.stderr
+print("Unstamped action inputs and shared link outputs passed")

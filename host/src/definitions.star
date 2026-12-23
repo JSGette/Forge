@@ -216,6 +216,8 @@ def _merge_header_info(header_info, deps, merged_deps):
     )
 
 def _cc_snapshot(value):
+    if value == None:
+        return None
     # Module evaluation freezes these copies with the rest of the module.
     return dict(value) if type(value) == "dict" else list(value)
 
@@ -245,6 +247,7 @@ def _cc_internal():
     )
 
 cc_common = struct(
+    check_experimental_cc_shared_library = lambda: True,
     internal_DO_NOT_USE = _cc_internal,
     get_memory_inefficient_command_line = lambda feature_configuration, action_name, variables: feature_configuration.command_line(action_name, variables),
     get_environment_variables = lambda feature_configuration, action_name, variables: feature_configuration.environment(action_name, variables),

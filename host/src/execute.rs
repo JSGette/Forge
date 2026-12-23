@@ -359,6 +359,20 @@ pub fn genrule_script(a: &J) -> Result<String> {
 
 pub fn run_steps(a: &J) -> Result<()> {
     let mut staged = HashMap::new();
+    // Unstamped builds have no workspace status entries. Provide the two
+    // declared inputs only to actions that request them.
+    for path in [
+        "bazel-out/stable-status.txt",
+        "bazel-out/volatile-status.txt",
+    ] {
+        if list(&a["commands"])
+            .iter()
+            .any(|step| list(&step["inputs"]).iter().any(|p| p == path))
+        {
+            ensure_parent(Path::new(path))?;
+            fs::File::create_new(path)?;
+        }
+    }
     for step in list(&a["commands"]) {
         for (exe, inputs) in step["tool_runfiles"].as_object().into_iter().flatten() {
             if let Some(previous) = staged.insert(exe, inputs) {

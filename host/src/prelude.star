@@ -435,10 +435,11 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
     outputs = {}
     declared = {}
     bin_dir = "bazel-out/forge/bin"
-    def declare_output(name, sibling, tree):
+    shared = {}
+    def declare_output(name, sibling, tree, shareable = False):
         if any([part in ["", ".", ".."] for part in name.split("/")]):
             fail("invalid output name " + name)
-        parent = directory
+        parent = bin_dir if shareable else directory
         if sibling != None:
             if sibling.owner.package != package or sibling.owner.workspace_name != repo:
                 fail("sibling must belong to the same package")
@@ -451,6 +452,10 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
         return result
     def declare_file(name, sibling = None):
         return declare_output(name, sibling, False)
+    def declare_shareable_artifact(name):
+        out = declare_output(name, None, False, True)
+        shared[out.path] = True
+        return out
     def declare_directory(name, sibling = None):
         return declare_output(name, sibling, True)
     for k, kind in schema.items():
@@ -659,7 +664,7 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
         if target_file == None or target_path != None or kwargs:
             fail("symlink requires a declared target_file")
         commands.append(dict(mnemonic = "Symlink", link = target_file.path, executable = is_executable, inputs = [target_file.path], outputs = [output.path]))
-    actions = struct(declare_directory = declare_directory, declare_symlink = declare_symlink, template_dict = template_dict, run = run, run_shell = run_shell, write = write, args = make_args, declare_file = declare_file, expand_template = expand_template, symlink = symlink)
+    actions = struct(declare_shareable_artifact = declare_shareable_artifact, declare_directory = declare_directory, declare_symlink = declare_symlink, template_dict = template_dict, run = run, run_shell = run_shell, write = write, args = make_args, declare_file = declare_file, expand_template = expand_template, symlink = symlink)
     ctx = struct(
         label = target,
         workspace_name = "_main",
@@ -721,6 +726,7 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
         commands = commands,
         groups = group_files,
         declared = declared.keys(),
+        shared = shared.keys(),
         directories = [f.path for f in declared.values() if f.is_directory],
         predeclared = [f.path for f in predeclared],
         defaults = [f.path for f in defaults],

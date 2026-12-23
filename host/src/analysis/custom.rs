@@ -242,7 +242,9 @@ impl Mapping<'_> {
             );
             for path in strings(&step["outputs"]) {
                 ensure!(
-                    path.starts_with(&prefix)
+                    (path.starts_with(&prefix)
+                        || (path.starts_with(BIN)
+                            && list(&result["shared"]).iter().any(|p| p == &path)))
                         && declared.contains(&path)
                         && path.split('/').all(|p| !matches!(p, "" | "." | "..")),
                     "invalid or undeclared output {path}"
