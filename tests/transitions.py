@@ -48,6 +48,11 @@ show = rule(implementation=_show, cfg=shift, attrs={
     "branch": attr.string(), "tags_input":attr.label(default="//:tags"),
     "out":attr.output(),"extra":attr.string_list(),
 })
+def _link(ctx):
+    linked = ctx.actions.declare_shareable_artifact("_solib/" + ctx.label.name)
+    ctx.actions.symlink(output=linked, target_file=ctx.file.src)
+    return [DefaultInfo(files=depset([linked]))]
+link = rule(implementation=_link, attrs={"src":attr.label(allow_single_file=True)})
 def _outer(ctx):
     if ctx.configuration.host_path_separator != ":":
         fail("unexpected Unix PATH separator")
@@ -75,7 +80,13 @@ config_setting(name="v2", flag_values={":major":"2"})
 alias(name="current", actual=select({":v3":":v3","//conditions:default":":v2"}))
 """)
     (src / "BUILD").write_text('''
-load(":rules.bzl","setting","show","outer","pass_through")
+load(":rules.bzl","setting","show","outer","pass_through","link")
+link(name="same",src="a")
+link(name="different",src=select({":has_fast":"b","//conditions:default":"a"}))
+pass_through(name="same_fast", extra=["fast"], dep=":same")
+pass_through(name="different_fast", extra=["fast"], dep=":different")
+filegroup(name="identical_links",srcs=[":same",":same_fast"])
+filegroup(name="conflicting_links",srcs=[":different",":different_fast"])
 filegroup(name="empty")
 alias(name="unrelated",actual=select({"@@//unrelated:condition":":empty"}))
 alias(name="selected",actual=select({"@@//settings:v3":":remote"}))
@@ -90,12 +101,15 @@ filegroup(name="shared",srcs=[":on",":off"])
 pass_through(name="again", extra=["fast"], dep=":off")
 filegroup(name="conflict",srcs=[":off",":again"])
 ''')
+    (src / "a").write_text("a")
+    (src / "b").write_text("b")
     def build(target, fail=False):
         result = subprocess.run([forge, "build", "//:" + target, "--src", src,
                     "--cache", src / "cache", "--offline", "--adapters=none"],
                     text=True, capture_output=True)
         if fail:
-            assert result.returncode and "multiple configurations required" in result.stderr, result
+            expected = "conflicting shared output" if target == "conflicting_links" else "multiple configurations required"
+            assert result.returncode and expected in result.stderr, result
         else:
             assert result.returncode == 0, result
             return Path(result.stdout.strip())
@@ -105,6 +119,9 @@ filegroup(name="conflict",srcs=[":off",":again"])
     assert (build("off")/"base").read_text() == "slow:"
     assert (build("cleared")/"base").read_text() == "slow:"
     build("conflict", fail=True)
+    links = build("identical_links")
+    assert [p.read_text() for p in links.rglob("*") if p.is_file()] == ["a"]
+    build("conflicting_links", fail=True)
     shared = build("shared")
     assert (shared/"result").read_text() == "fast:fast,log"
     assert (shared/"base").read_text() == "slow:"

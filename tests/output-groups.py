@@ -20,7 +20,9 @@ export_file = rule(implementation=_export_file, attrs={"src":attr.label()})
 
 Flags = provider(fields=["words"])
 def _flags(ctx):
-    shared = depset(["shared"], order="topological")
+    shared = depset(["shared"], transitive=None, order="topological")
+    if depset(direct=None, transitive=[shared]).to_list() != ["shared"]:
+        fail("None should be treated as an omitted depset argument")
     words = depset(["first"], transitive=[
         depset(["left"], transitive=[shared], order="topological"),
         depset(["right"], transitive=[shared], order="topological"),

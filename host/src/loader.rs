@@ -1715,6 +1715,29 @@ impl Loader {
                     aspects.insert(field.clone(), results);
                 }
             }
+            // Only these files can be looked up by record_commands or
+            // _edge_info. Copying all owners per target is quadratic.
+            let mut owners_for_rule = HashMap::new();
+            let paths = inputs
+                .as_object()
+                .into_iter()
+                .flat_map(|m| m.values())
+                .flat_map(list)
+                .chain(
+                    edges
+                        .as_object()
+                        .into_iter()
+                        .flat_map(|m| m.values())
+                        .flat_map(list)
+                        .flat_map(|edge| {
+                            list(&edge["files"]).iter().chain(list(&edge["runfiles"]))
+                        }),
+                );
+            for path in paths {
+                if let Some(owner) = owners.get(s(path)) {
+                    owners_for_rule.insert(s(path), s(owner));
+                }
+            }
             let args = [
                 h.access_owned_frozen_value(&imp),
                 h.alloc(json!(r.schema)),
@@ -1722,7 +1745,7 @@ impl Loader {
                 h.alloc(inputs),
                 h.alloc(directory),
                 h.alloc(pkg(&r.key)),
-                h.alloc(owners),
+                h.alloc(starlark::values::dict::AllocDict(owners_for_rule)),
                 h.alloc(selected),
                 h.alloc(edges),
                 h.alloc(&r.key),

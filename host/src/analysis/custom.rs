@@ -209,7 +209,10 @@ impl Mapping<'_> {
         }
         ensure!(
             n.attrs["_forge_original_label"].is_null()
-                || (declared.is_empty() && commands.is_empty()),
+                || (declared
+                    .iter()
+                    .all(|path| list(&result["shared"]).iter().any(|p| p == path))
+                    && commands.iter().all(|step| step["link"].is_string())),
             "multiple configurations required for action-producing rule {}",
             n.attrs["_forge_original_label"]
         );
@@ -324,6 +327,13 @@ impl Mapping<'_> {
                         && path.split('/').all(|p| !matches!(p, "" | "." | "..")),
                     "invalid or undeclared output {path}"
                 );
+                if list(&result["shared"]).iter().any(|p| p == &path) {
+                    let previous = self
+                        .shared_outputs
+                        .entry(path.clone())
+                        .or_insert_with(|| step.clone());
+                    ensure!(previous == step, "conflicting shared output {path}");
+                }
                 ensure!(
                     !inputs.contains(path.as_str()),
                     "output overwrites dependency {path}"

@@ -539,3 +539,27 @@ check = rule(implementation=_check,attrs={"scope":attr.label(), "out":attr.outpu
                                        "--cache", src / "cache", "--offline", "--adapters=none"], text=True).strip())
     assert (out / "verified").read_text() == "ok"
 print("Package group inclusion tests passed")
+
+# Keep a provider and a closure alive across collections of temporary rule data.
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    (src / "heap.bzl").write_text('''
+Chain = provider(fields=["read"])
+def _chain(ctx):
+    parent = ctx.attr.parent
+    value = parent[Chain].read() + 1 if parent else 1
+    # Allocate temporary state without putting it into the provider.
+    scratch = [ctx.attr.name + ("x" * 250000) for i in range(8)]
+    if not scratch:
+        fail("missing temporary state")
+    out = ctx.actions.declare_file(ctx.attr.name + ".txt")
+    ctx.actions.write(out, str(value))
+    return [Chain(read=lambda: value), DefaultInfo(files=depset([out]))]
+chain = rule(implementation=_chain, attrs={"parent": attr.label()})
+''')
+    (src / "BUILD").write_text('load(":heap.bzl", "chain")\nchain(name="n1")\n' +
+        "".join(f'chain(name="n{i}",parent=":n{i-1}")\n' for i in range(2, 41)))
+    cmd = [forge, "build", "//:n40", "--src", src, "--cache", src / "cache", "--offline", "--adapters=none"]
+    result = Path(subprocess.check_output(cmd, text=True).strip())
+    assert (result / "n40.txt").read_text() == "40"
+print("Provider retention across analysis collections passed")

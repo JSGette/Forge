@@ -89,6 +89,10 @@ def depset(direct = [], order = "default", transitive = []):
     if order not in ["default", "preorder", "postorder", "topological"]:
         fail("unknown depset order " + order)
     children = []
+    if direct == None:
+        direct = []
+    if transitive == None:
+        transitive = []
     for dep in transitive:
         if order != "default" and dep.order not in ["default", order]:
             fail("incompatible depset orders")

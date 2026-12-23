@@ -62,6 +62,7 @@ struct Mapping<'a> {
     defaults: HashMap<String, Vec<String>>,
     output_groups: HashMap<String, J>,
     runfiles: HashMap<String, Vec<String>>,
+    shared_outputs: HashMap<String, J>,
 }
 impl Mapping<'_> {
     fn files(&self, k: &str) -> Vec<String> {
@@ -319,10 +320,13 @@ fn analyze_loaded(
         defaults: HashMap::new(),
         output_groups: HashMap::new(),
         runfiles: HashMap::new(),
+        shared_outputs: HashMap::new(),
     };
     // Keep provider objects on the same heap across the topological traversal.
     starlark::environment::Module::with_temp_heap(|module| -> Result<()> {
-        let providers = module.heap().alloc(json!({}));
+        module.set("providers", module.heap().alloc(json!({})));
+        const GC_INTERVAL: usize = 64 << 20;
+        let mut next_gc = GC_INTERVAL;
         for action in groups(&l, false)? {
             let n = action.root;
             let group = &action.members;
@@ -394,10 +398,24 @@ fn analyze_loaded(
                     }
                 }
                 let directory = format!("{BIN}{}", pkg(&n.key));
+                if module.heap().allocated_bytes() >= next_gc {
+                    // Starlark collects at top-level statement boundaries,
+                    // never inside eval_function. Provide a safe point between
+                    // rules, retaining providers as a module root across moves.
+                    let checkpoint = loader::parse("<analysis>", "pass\n".into())?;
+                    starlark::eval::Evaluator::new(&module)
+                        .eval_module(
+                            checkpoint,
+                            &starlark::environment::GlobalsBuilder::new().build(),
+                        )
+                        .map_err(|e| anyhow!("analysis checkpoint: {e}"))?;
+                    let live = module.heap().allocated_bytes();
+                    next_gc = live.saturating_add(GC_INTERVAL.max(live / 2));
+                }
                 let recorded = l
                     .commands(
                         &module,
-                        providers,
+                        module.get("providers").context("analysis providers")?,
                         n,
                         &inputs,
                         directory.trim_end_matches('/'),
