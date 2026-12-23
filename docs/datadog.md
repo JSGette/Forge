@@ -153,7 +153,7 @@ For Linux amd64, the Agent Data Plane check also passed with an explicit replace
 --extra_toolchains=@gnu_binutils//:strip
 ```
 
-The local strip toolchain used the Linux script from `bazel/toolchains/dd_strip/configure.bzl` with GNU objcopy and strip. The stripped binary and debug output had matching ELF build IDs. Forge also built Gazelle's repository tools with the pinned SDK. For offline analysis, an explicit repository override exposed a local Go proxy mirror to the sandbox. The same directory was passed as `--repo_env=GOPROXY=file://...`. The Agent binary graph reached the Python settings generator through Gazelle-generated packages. Neither that analysis step nor the component checks establish a successful Debian package build.
+The local strip toolchain used the Linux script from `bazel/toolchains/dd_strip/configure.bzl` with GNU objcopy and strip. The stripped binary and debug output had matching ELF build IDs. Forge also built Gazelle's repository tools with the pinned SDK. For offline analysis, an explicit repository override exposed a local Go proxy mirror to the sandbox. The same directory was passed as `--repo_env=GOPROXY=file://...`. Forge also built `//pkg/config/setup/constants:codegen_constants` with adapters disabled. The Python settings generator used the pinned CPython 3.12 runtime, PyYAML wheel, host C++ toolchain and a separately registered launcher toolchain. The resulting `generated.go` matched the checked-in file byte for byte (SHA-256 `00efd644914a275ee0438ac241baae4245105aed72c953e27b7eb4820c981a5e`). Neither that analysis step nor the component checks establish a successful Debian package build.
 
 ## Standalone verification
 

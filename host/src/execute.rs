@@ -293,7 +293,36 @@ pub fn genrule_script(a: &J) -> Result<String> {
 }
 
 pub fn run_steps(a: &J) -> Result<()> {
+    let mut staged = HashMap::new();
     for step in list(&a["commands"]) {
+        for (exe, inputs) in step["tool_runfiles"].as_object().into_iter().flatten() {
+            if let Some(previous) = staged.insert(exe, inputs) {
+                ensure!(previous == inputs, "conflicting runfiles for {exe}");
+                continue;
+            }
+            ensure!(
+                Path::new(exe)
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_)))
+                    && Path::new(exe).is_file(),
+                "invalid runfiles executable {exe}"
+            );
+            let tree = PathBuf::from(format!("{exe}.runfiles"));
+            ensure_parent(&tree)?;
+            fs::create_dir(&tree)?;
+            let cwd = env::current_dir()?;
+            let mut files = IndexMap::new();
+            for path in strings(inputs) {
+                let name = analysis::runfile_name(&path)?;
+                let target = cwd.join(&path);
+                ensure!(target.is_file(), "missing runfile {path} for {exe}");
+                ensure!(
+                    files.insert(name, target).is_none(),
+                    "conflicting runfile {path}"
+                );
+            }
+            program::link_runfiles(&files, &tree)?;
+        }
         eprintln!("{} {}", s(&step["mnemonic"]), s(&a["label"]));
         for output in strings(&step["outputs"]) {
             ensure_parent(Path::new(&output))?;
@@ -361,6 +390,12 @@ pub fn run_steps(a: &J) -> Result<()> {
                 cmd.args(&argv[1..]);
                 cmd
             };
+            if step["tool_runfiles"].get(program).is_some() {
+                cmd.env(
+                    "RUNFILES_DIR",
+                    env::current_dir()?.join(format!("{program}.runfiles")),
+                );
+            }
             for (key, value) in step["env"].as_object().into_iter().flatten() {
                 cmd.env(key, s(value));
             }

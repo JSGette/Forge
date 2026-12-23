@@ -110,6 +110,45 @@ impl Mapping<'_> {
             .context("expected rule actions")?
             .drain(..)
             .collect::<Vec<_>>();
+        if commands
+            .iter()
+            .any(|step| step["relative_link"].is_string())
+        {
+            let mut files = HashMap::new();
+            for path in strings(&result["runfiles"]) {
+                let name = runfile_name(&path)?;
+                ensure!(
+                    files.insert(name.clone(), path).is_none(),
+                    "conflicting runfiles at {name}"
+                );
+            }
+            for step in &mut commands {
+                let Some(target) = step["relative_link"].as_str() else {
+                    continue;
+                };
+                let output = runfile_name(s(&step["outputs"][0]))?;
+                let mut dest = PathBuf::from(&output);
+                dest.pop();
+                for part in Path::new(target).components() {
+                    match part {
+                        std::path::Component::Normal(p) => dest.push(p),
+                        std::path::Component::CurDir => (),
+                        std::path::Component::ParentDir if dest.pop() => (),
+                        _ => bail!("link escapes runfiles: {target}"),
+                    }
+                }
+                let input = files
+                    .get(dest.to_str().context("invalid link")?)
+                    .with_context(|| {
+                        format!(
+                            "undeclared runfile link {output} -> {target} ({})",
+                            dest.display()
+                        )
+                    })?;
+                step["link"] = json!(input);
+                step["inputs"] = json!([input]);
+            }
+        }
         ensure!(
             n.attrs["_forge_original_label"].is_null()
                 || (declared.is_empty() && commands.is_empty()),

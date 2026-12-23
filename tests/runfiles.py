@@ -89,3 +89,43 @@ fi
     assert "positive count" in cli("test", "//pkg:flaky", "--runs_per_test=0", ok=False)
     assert "1..10" in cli("test", "//pkg:flaky", "--flaky_test_attempts=12", ok=False)
 print("Runfiles tests passed")
+
+# A generated executable needs the same declared runtime tree under run
+# and as an action tool, even if its direct outputs contain other files.
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    (src / "seed").write_text("first\n")
+    (src / "rules.bzl").write_text(r'''
+def _tool(ctx):
+    f = ctx.actions.declare_file(ctx.label.name + ".sh")
+    other = ctx.actions.declare_file(ctx.label.name + ".marker")
+    ctx.actions.write(other, "unused")
+    alias = ctx.actions.declare_symlink(ctx.label.name + "/alias")
+    ctx.actions.symlink(output=alias, target_path=ctx.attr.dest)
+    ctx.actions.write(f, """#!/bin/sh
+set -eu
+if [ "$#" -gt 0 ]; then exec > "$1"; fi
+cat "$RUNFILES_DIR/_main/tool/alias"
+""", is_executable=True)
+    return [DefaultInfo(files=depset([other, f]), executable=f, runfiles=ctx.runfiles(files=[ctx.file.src,alias]))]
+make_tool = rule(implementation=_tool, executable=True, attrs={"src":attr.label(allow_single_file=True), "dest":attr.string()})
+def _use(ctx):
+    ctx.actions.run(executable=ctx.executable.tool, outputs=[ctx.outputs.out], arguments=[ctx.outputs.out])
+use = rule(implementation=_use, attrs={"tool":attr.label(executable=True,cfg="exec"), "out":attr.output()})
+''')
+    (src / "BUILD").write_text('''load(":rules.bzl", "make_tool", "use")
+make_tool(name="tool",src="seed",dest="../seed")
+make_tool(name="escape",src="seed",dest="../../../seed")
+make_tool(name="missing",src="seed",dest="../missing")
+use(name="render",tool=":tool",out="result")
+''')
+    opts = ["--src", src, "--cache", src / "cache", "--offline", "--adapters=none", "--sandbox"]
+    for word in ["first", "next"]:
+        (src / "seed").write_text(word + "\n")
+        out = Path(subprocess.check_output([forge, "build", "//:render", *opts], text=True).strip())
+        assert (out / "result").read_text() == word + "\n"
+        assert subprocess.check_output([forge, "run", "//:tool", *opts], text=True).strip() == word
+    for target, error in [("escape", "escapes runfiles"), ("missing", "undeclared runfile link")]:
+        result = subprocess.run([forge, "build", "//:" + target, *opts], capture_output=True, text=True)
+        assert result.returncode and error in result.stderr, result.stderr
+print("Action tool runfiles tests passed")

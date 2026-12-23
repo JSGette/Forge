@@ -1,7 +1,7 @@
 # Definitions shared by BUILD files and module extensions.
 def DefaultInfo(**fields):
     if "files_to_run" not in fields:
-        fields["files_to_run"] = struct(executable = fields.get("executable"), runfiles_manifest = None, repo_mapping_manifest = None)
+        fields["files_to_run"] = struct(executable = fields.get("executable"), _runtime = fields.get("default_runfiles") or fields.get("runfiles"), runfiles_manifest = None, repo_mapping_manifest = None)
     return struct(_forge_provider = DefaultInfo, **fields)
 
 def provider(doc = None, fields = None, init = None, **kwargs):
@@ -106,6 +106,8 @@ def _repo_mapping_manifest(ctx, runfiles, output):
     ctx.actions.write(output, forge_repo_manifest(repos.keys()))
 
 py_internal = struct(
+    get_legacy_external_runfiles = lambda ctx: False,
+    make_runfiles_respect_legacy_external_runfiles = lambda ctx, runfiles: runfiles,
     stamp_binaries = lambda ctx: ctx.configuration.stamp_binaries(),
     is_bzlmod_enabled = lambda ctx: ctx._bzlmod_enabled,
     create_repo_mapping_manifest = _repo_mapping_manifest,

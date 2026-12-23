@@ -6,10 +6,6 @@ pub use options::Options;
 pub use results::{CacheMode, Output};
 use std::os::unix::fs::symlink;
 
-fn relative(path: &str) -> &str {
-    path.strip_prefix(analysis::BIN).unwrap_or(path)
-}
-
 // Resolve the declared tree once, before looking up a test result. A file
 // forwarded through providers can belong to any producer in the build graph.
 fn resolve_runfiles(
@@ -34,11 +30,7 @@ fn resolve_runfiles(
     }
     let mut files = IndexMap::new();
     for path in paths {
-        let rel = relative(path);
-        ensure!(
-            rel.split('/').all(|c| !matches!(c, "" | "." | "..")),
-            "invalid runfile {path}"
-        );
+        let rel = analysis::runfile_name(path)?;
         let source = if path.starts_with(analysis::BIN) {
             generated
                 .remove(path)
@@ -52,12 +44,35 @@ fn resolve_runfiles(
             "conflicting runfiles at {rel}"
         );
     }
+    // Relative targets have already been checked against the rule's
+    // declared runfiles. Keep their spelling inside the invocation tree.
+    for id in results.keys() {
+        for step in list(&actions[id]["commands"]) {
+            if let Some(target) = step["relative_link"].as_str() {
+                let name = analysis::runfile_name(s(&step["outputs"][0]))?;
+                if files.contains_key(&name) {
+                    let source = analysis::runfile_name(s(&step["link"]))?;
+                    ensure!(
+                        files.contains_key(&source),
+                        "missing runfile link target {source}"
+                    );
+                    files.insert(name, target.into());
+                }
+            }
+        }
+    }
     Ok(files)
 }
 
-fn link_runfiles(files: &IndexMap<String, PathBuf>, root: &Path) -> Result<()> {
+pub(crate) fn link_runfiles(files: &IndexMap<String, PathBuf>, root: &Path) -> Result<()> {
     fs::create_dir_all(root)?;
     for (rel, source) in files {
+        for parent in Path::new(rel).ancestors().skip(1) {
+            ensure!(
+                !files.contains_key(parent.to_str().context("invalid runfile")?),
+                "runfile shadowed by a file: {rel}"
+            );
+        }
         let dest = root.join(rel);
         execute::ensure_parent(&dest)?;
         symlink(source, dest).with_context(|| format!("linking runfile {rel}"))?;
@@ -88,14 +103,16 @@ fn expand(a: &J, text: &str, pattern: &regex::Regex) -> Result<String> {
         let paths = paths
             .iter()
             .map(|p| {
-                let path = relative(p);
-                if mode.starts_with("rlocationpath") {
-                    format!("_main/{path}")
-                } else {
+                let name = analysis::runfile_name(p)?;
+                Ok(if mode.starts_with("rlocationpath") {
+                    name
+                } else if let Some(path) = name.strip_prefix("_main/") {
                     path.to_owned()
-                }
+                } else {
+                    format!("../{name}")
+                })
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>>>()?;
         value.push_str(&paths.join(" "));
     }
     value.push_str(&text[offset..]);
@@ -120,7 +137,8 @@ impl Program<'_> {
         let tree = work.join("runfiles");
         let workspace = tree.join("_main");
         let cwd = if let Some(files) = &self.files {
-            link_runfiles(files, &workspace)?;
+            fs::create_dir_all(&workspace)?;
+            link_runfiles(files, &tree)?;
             &workspace
         } else if cfg.sandbox {
             work
@@ -240,7 +258,7 @@ pub fn launch(
         let files = resolve_runfiles(cfg, a, actions, results)?;
         for source in files.values() {
             // Direct output directories are already mounted and hashed.
-            if !source.ancestors().any(|p| program.reads.contains(p)) {
+            if source.is_absolute() && !source.ancestors().any(|p| program.reads.contains(p)) {
                 program.reads.insert(source.clone());
             }
         }

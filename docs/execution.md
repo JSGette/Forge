@@ -35,7 +35,9 @@ Forge checks that each declared file has one producer. It orders `write`, `expan
 
 Use `ctx.actions.args()` with `add`, `add_all` and `add_joined` for argument lists. Calling `use_param_file("@%s", use_always=True)` creates a private response file for the command. Use `set_param_file_format("multiline")` for one literal argument per line. The default format uses shell quoting. Without `use_always`, Forge uses an inline argument list below 16 KiB.
 
-`ctx.actions.symlink` accepts a declared `target_file` and verifies execute permissions when `is_executable=True`. The output cache stores a copy of the target contents. For links to source files Forge reconstructs the link in consuming action workspaces. Arbitrary `target_path` strings are unsupported.
+`ctx.actions.symlink` accepts a declared `target_file` and verifies execute permissions when `is_executable=True`. The output cache stores a copy of the target contents. For links to source files Forge reconstructs the link in consuming action workspaces. For `declare_symlink` outputs, a relative `target_path` must resolve to another file in the declared runfiles tree. Forge rejects absolute paths and paths that escape this tree.
+
+When a rule uses a generated program through `ctx.executable` or `DefaultInfo.files_to_run`, Forge stages that program’s runtime inputs beside the executable under `<executable>.runfiles`. Main-workspace files live in `_main/` and external files live under their canonical repository names. A change to a tool’s runfiles invalidates the consuming command.
 
 `ctx.expand_make_variables` expands `$(NAME)` from `ctx.var` and the supplied substitutions. `ctx.expand_location` resolves declared dependency labels and supports `short_paths=True`. The available files come from the rule's label attributes. Forge uses eager, deduplicated lists for `depset` and exposes `to_list()`. Use `ctx.attr.src[DefaultInfo].files` or `ctx.files.src` for the dependency's files.
 

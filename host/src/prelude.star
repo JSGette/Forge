@@ -402,6 +402,8 @@ def apply_aspect(impl, nodes, providers, owners):
 def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindings, edges, label, providers, variables, aspects, bzlmod_enabled):
     files = {}
     single = {}
+    executables = {}
+    tool_runtimes = {}
     repo, package = _owner_package(pkg)
     visible_label = values.get("_forge_original_label", label)
     target = forge_label_value("@@" + repo + "//" + package + ":" + visible_label.rsplit(":", 1)[1] if repo else visible_label)
@@ -451,6 +453,10 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
                 attrs[k] = targets if kind == "label_list" else (targets[0] if targets else None)
             if kind == "label":
                 single[k] = files[k][0] if len(files[k]) == 1 else None
+                provider = attrs[k][DefaultInfo].files_to_run if attrs[k] else None
+                executables[k] = (provider.executable if provider else None) or single[k]
+                if provider and provider.executable:
+                    tool_runtimes[provider.executable.path] = provider._runtime
         elif kind == "output":
             outputs[k] = declare_file(values[k]) if values.get(k) != None else None
         elif kind == "output_list":
@@ -556,13 +562,33 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
         return argv, params
     def tool_path(tool):
         return path(getattr(tool, "executable", tool))
+    def action_inputs(inputs, tools, params):
+        paths = {path(item): True for item in _as_list(inputs)}
+        trees = {}
+        for tool in tools:
+            exe = tool_path(tool)
+            paths[exe] = True
+            runtime = getattr(tool, "_runtime", None) or tool_runtimes.get(exe)
+            if runtime:
+                files = [f.path for f in runtime.files.to_list()]
+                if files and files != [exe]:
+                    trees[exe] = files
+                    for p in files:
+                        paths[p] = True
+        result = dict(inputs = params + paths.keys())
+        if trees:
+            result["tool_runfiles"] = trees
+        return result
     def run(executable, arguments = [], outputs = [], mnemonic = "Run", env = {}, inputs = [], tools = [], **kwargs):
         argv, params = flatten(arguments, outputs)
-        exe = tool_path(executable)
-        commands.append(dict(mnemonic = mnemonic, argv = [exe] + argv, env = env, inputs = [exe] + params + [tool_path(x) for x in list(_as_list(inputs)) + list(_as_list(tools))], outputs = [path(p) for p in outputs], **execution(kwargs)))
+        recorded = action_inputs(inputs, [executable] + list(_as_list(tools)), params)
+        recorded.update(execution(kwargs))
+        commands.append(dict(mnemonic = mnemonic, argv = [tool_path(executable)] + argv, env = env, outputs = [path(p) for p in outputs], **recorded))
     def run_shell(command, outputs, env = {}, mnemonic = "RunShell", arguments = [], inputs = [], tools = [], **kwargs):
         argv, params = flatten(arguments, outputs)
-        commands.append(dict(mnemonic = mnemonic, shell = command, arguments = argv, env = env, inputs = params + [tool_path(x) for x in list(_as_list(inputs)) + list(_as_list(tools))], outputs = [path(p) for p in outputs], **execution(kwargs)))
+        recorded = action_inputs(inputs, _as_list(tools), params)
+        recorded.update(execution(kwargs))
+        commands.append(dict(mnemonic = mnemonic, shell = command, arguments = argv, env = env, outputs = [path(p) for p in outputs], **recorded))
     def write(output, content, is_executable = False):
         text = "\n".join(content.items) + "\n" if hasattr(content, "items") else content
         commands.append(dict(mnemonic = "Write", text = text, executable = is_executable, outputs = [path(output)]))
@@ -582,17 +608,29 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
         if computed_substitutions != None:
             substitutions.update(computed_substitutions.entries)
         commands.append(dict(mnemonic = "TemplateExpand", template = template.path, inputs = [template.path], substitutions = substitutions, executable = is_executable, outputs = [output.path]))
+    symlinks = {}
+    def declare_symlink(filename, sibling = None):
+        out = declare_file(filename, sibling)
+        symlinks[out.path] = True
+        return out
     def symlink(output, target_file = None, target_path = None, is_executable = False, progress_message = None, **kwargs):
+        if output.path in symlinks:
+            if target_file != None or not target_path or target_path.startswith("/") or is_executable or kwargs:
+                fail("expected a relative runfile symlink")
+            commands.append(dict(mnemonic = "Symlink", relative_link = target_path, outputs = [output.path]))
+            return
         if target_file == None or target_path != None or kwargs:
             fail("symlink requires a declared target_file")
         commands.append(dict(mnemonic = "Symlink", link = target_file.path, executable = is_executable, inputs = [target_file.path], outputs = [output.path]))
-    actions = struct(template_dict = template_dict, run = run, run_shell = run_shell, write = write, args = make_args, declare_file = declare_file, expand_template = expand_template, symlink = symlink)
+    actions = struct(declare_symlink = declare_symlink, template_dict = template_dict, run = run, run_shell = run_shell, write = write, args = make_args, declare_file = declare_file, expand_template = expand_template, symlink = symlink)
     ctx = struct(
         label = target,
         workspace_name = "_main",
         _bzlmod_enabled = bzlmod_enabled,
         expand_make_variables = expand_make_variables,
-        configuration = struct(coverage_enabled = False, is_tool_configuration = _is_tool_configuration, runfiles_enabled = lambda: True, is_sibling_repository_layout = lambda: False, stamp_binaries = lambda: False),
+        version_file = file("bazel-out/volatile-status.txt", ""),
+        info_file = file("bazel-out/stable-status.txt", ""),
+        configuration = struct(default_shell_env = {}, coverage_enabled = False, is_tool_configuration = _is_tool_configuration, runfiles_enabled = lambda: True, is_sibling_repository_layout = lambda: False, stamp_binaries = lambda: False),
         fragments = struct(cpp = struct(
             force_pic = lambda: False,
             minimum_os_version = lambda: None,
@@ -618,7 +656,7 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
         expand_location = expand_location,
         files = struct(**files),
         file = struct(**single),
-        executable = struct(**single),
+        executable = struct(**executables),
         attr = struct(**attrs),
         outputs = struct(**outputs),
     )

@@ -3,6 +3,19 @@ use loader::*;
 mod custom;
 pub use custom::select_groups;
 pub const BIN: &str = "bazel-out/forge/bin/";
+
+pub(crate) fn runfile_name(path: &str) -> Result<String> {
+    let relative = path.strip_prefix(BIN).unwrap_or(path);
+    ensure!(
+        relative.split('/').all(|c| !matches!(c, "" | "." | "..")),
+        "invalid runfile {path}"
+    );
+    if let Some((repo, file)) = bzlmod::external_path(relative) {
+        Ok(format!("{repo}/{file}"))
+    } else {
+        Ok(format!("_main/{relative}"))
+    }
+}
 #[path = "adapters/bazel/analysis.rs"]
 mod project;
 fn external(l: &Loader, k: &str) -> Option<&'static str> {
