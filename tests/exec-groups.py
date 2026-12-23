@@ -135,12 +135,17 @@ register_toolchains("@public//:registration")
     (dep / "MODULE.bazel").write_text('module(name="tool_rules",version="1.0",repo_name="internal")')
     (dep / "defs.bzl").write_text('''
 TYPE = "@internal//:compiler"
+TYPE_LABEL = Label(TYPE)
 def _tool(ctx):
     return [platform_common.ToolchainInfo(text="ready")]
 tool = rule(implementation=_tool)
 def _emit(ctx):
-    ctx.actions.write(ctx.outputs.out, ctx.toolchains[TYPE].text)
-emit = rule(implementation=_emit, attrs={"out":attr.output()}, toolchains=[TYPE])
+    if ctx.toolchains[TYPE].text != ctx.exec_groups["link"].toolchains[TYPE_LABEL].text:
+        fail("mismatched type labels")
+    ctx.actions.run_shell(outputs=[ctx.outputs.out], command="printf ready > $1",
+                          arguments=[ctx.outputs.out.path], exec_group="link", toolchain=TYPE_LABEL)
+emit = rule(implementation=_emit, attrs={"out":attr.output()}, toolchains=[TYPE],
+            exec_groups={"link":exec_group(toolchains=[TYPE])})
 ''')
     (dep / "BUILD").write_text('''
 load(":defs.bzl","tool")

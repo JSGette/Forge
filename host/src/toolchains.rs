@@ -315,8 +315,15 @@ fn select_group(
         }
         if types.iter().all(|ty| chosen.get(ty).is_some()) {
             telemetry::info("toolchains", &format!("{execution} {chosen}"));
-            let result =
-                json!({"execution_platform":execution,"target_platform":target,"types":chosen});
+            let mut canonical = BTreeMap::new();
+            for (ty, id) in &requested {
+                let name = match bzlmod::external_path(pkg(id)) {
+                    Some((repo, package)) => format!("@@{repo}//{package}:{}", loader::name(id)),
+                    None => id.clone(),
+                };
+                canonical.insert(name, ty.as_str());
+            }
+            let result = json!({"execution_platform":execution,"target_platform":target,"types":chosen,"canonical_types":canonical});
             cache.insert(cache_key, result.clone());
             return Ok(result);
         }

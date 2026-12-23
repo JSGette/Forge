@@ -30,7 +30,7 @@ single_version_override(module_name="rules_cc",version="0.2.27")
         (src / "MODULE.bazel.lock").write_bytes(args.lockfile.read_bytes())
     (src / "BUILD").write_text("""
 load("@rules_cc//cc:defs.bzl","cc_library","cc_binary","cc_shared_library")
-cc_library(name="lib",srcs=["sum" + select({"@@//:linux_arm64":".c","@@//:linux_x86_64":".c","@@//:macos_x86_64":".other"})],hdrs=["sum.h"],linkstatic=True)
+cc_library(name="lib",srcs=["sum" + select({"@@//:linux_arm64":".c","@@//:linux_x86_64":".c","@@//:macos_x86_64":".other"})],hdrs=["sum.h"],linkstatic=True,alwayslink=True)
 cc_shared_library(name="shared", deps=[":lib"], shared_lib_name="libsum.so")
 cc_binary(name="run",srcs=["main.c"],deps=[":lib"], linkopts=["-static"])
 """)

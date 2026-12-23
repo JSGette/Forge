@@ -423,7 +423,7 @@ def apply_aspect(spec, nodes, providers, owners, previous):
         results[label] = provided
     return results
 
-def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindings, edges, label, providers, variables, aspects, bzlmod_enabled):
+def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindings, edges, label, providers, variables, aspects, bzlmod_enabled, rule_class):
     files = {}
     single = {}
     executables = {}
@@ -554,6 +554,8 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
             if info == None:
                 fail("missing ToolchainInfo from " + target)
             selected[key] = info
+        for canonical, key in group.get("canonical_types", {}).items():
+            selected[canonical] = selected[key]
         return selected | {forge_label_value(k): v for k, v in selected.items()}
     bindings = bindings or {}
     groups = bindings.get("exec_groups", {})
@@ -565,7 +567,7 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
             fail("unknown execution group " + name)
         group = groups[name]
         toolchain = options.get("toolchain")
-        if toolchain != None and str(toolchain) not in group["types"]:
+        if toolchain != None and str(toolchain) not in group["types"] and str(toolchain) not in group.get("canonical_types", {}):
             fail("toolchain " + str(toolchain) + " is not declared in execution group " + name)
         return dict(exec_group = name, execution_platform = group["execution_platform"])
     def collect_runfiles(files = [], transitive_files = None, collect_default = False, collect_data = False, symlinks = {}, root_symlinks = {}):
@@ -669,6 +671,7 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
         label = target,
         workspace_name = "_main",
         _bzlmod_enabled = bzlmod_enabled,
+        _forge_rule_class = rule_class,
         expand_make_variables = expand_make_variables,
         version_file = file("bazel-out/volatile-status.txt", ""),
         info_file = file("bazel-out/stable-status.txt", ""),

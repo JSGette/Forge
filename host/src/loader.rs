@@ -1633,6 +1633,7 @@ impl Loader {
                 }),
                 h.alloc(starlark::values::dict::AllocDict(aspects)),
                 Value::new_bool(!self.resolution.maps.is_empty()),
+                h.alloc(r.kind.as_str()),
             ];
             ev.eval_function(h.access_owned_frozen_value(&run), &args, &[])
                 .map_err(|e| anyhow!("{e}"))?

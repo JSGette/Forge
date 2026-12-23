@@ -230,6 +230,7 @@ def _cc_internal():
         freeze = _cc_snapshot,
         cc_toolchain_features = _cc_features,
         actions2ctx_cheat = lambda actions: forge_subrule_context(),
+        rule_class = lambda ctx: ctx._forge_rule_class,
         combine_cc_toolchain_variables = _combine_variables,
         intern_seq = lambda seq: list(seq),
         intern_string_sequence_variable_value = lambda seq: seq,
