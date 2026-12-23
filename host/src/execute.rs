@@ -36,6 +36,42 @@ fn link(p: &Path, to: &Path) -> Result<()> {
     symlink(to, p).with_context(|| format!("linking {}", p.display()))?;
     Ok(())
 }
+// Tree artifacts are real directories in the cache. Only regular files and
+// directories are portable between private execroots.
+fn check_tree(path: &Path) -> Result<()> {
+    ensure!(
+        path.symlink_metadata()?.is_dir(),
+        "expected directory output {}",
+        path.display()
+    );
+    for entry in walkdir::WalkDir::new(path).follow_root_links(false) {
+        let entry = entry?;
+        ensure!(
+            entry.file_type().is_dir() || entry.file_type().is_file(),
+            "unsupported tree entry {}",
+            entry.path().display()
+        );
+    }
+    Ok(())
+}
+fn copy_output(src: &Path, dest: &Path) -> Result<()> {
+    if !src.is_dir() {
+        fs::copy(src, dest)?;
+        return Ok(());
+    }
+    let root = src.canonicalize()?;
+    check_tree(&root)?;
+    for item in walkdir::WalkDir::new(&root) {
+        let item = item?;
+        let path = dest.join(item.path().strip_prefix(&root)?);
+        if item.file_type().is_dir() {
+            fs::create_dir_all(path)?;
+        } else {
+            fs::copy(item.path(), path)?;
+        }
+    }
+    Ok(())
+}
 fn shell(script: &str) -> Command {
     let mut cmd = Command::new("bash");
     cmd.args(["-euo", "pipefail", "-c", script]);
@@ -144,7 +180,7 @@ pub fn execute() -> Result<()> {
         for (src, path) in strings(&a["collect"]).iter().zip(strings(&a["outputs"])) {
             let dest = destination.join(output_relative(&path)?);
             ensure_parent(&dest)?;
-            fs::copy(src, dest)?;
+            copy_output(Path::new(src), &dest)?;
         }
         return Ok(());
     }
@@ -192,10 +228,17 @@ pub fn execute() -> Result<()> {
         if let Some(source) = a["copies"][&path].as_str() {
             let dest = destination.join(output_relative(&path)?);
             ensure_parent(&dest)?;
-            fs::copy(source, dest)?;
+            copy_output(Path::new(source), &dest)?;
             continue;
         }
         let file = Path::new(&path);
+        if list(&a["directories"]).iter().any(|v| v == &path) {
+            check_tree(file)?;
+            let dest = destination.join(published_path(a, &path)?);
+            ensure_parent(&dest)?;
+            fs::rename(file, dest)?;
+            continue;
+        }
         ensure!(
             file.is_file() && !file.is_symlink(),
             "missing regular file {path}"
@@ -424,7 +467,12 @@ pub fn run_steps(a: &J) -> Result<()> {
             run(&mut cmd)?
         }
         for p in strings(&step["outputs"]) {
-            ensure!(Path::new(&p).is_file(), "missing declared output {p}");
+            if list(&a["directories"]).iter().any(|v| v == &p) {
+                check_tree(Path::new(&p))
+                    .with_context(|| format!("invalid declared directory {p}"))?;
+            } else {
+                ensure!(Path::new(&p).is_file(), "missing declared output {p}");
+            }
         }
     }
     Ok(())

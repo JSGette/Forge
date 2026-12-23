@@ -1327,6 +1327,9 @@ impl Loader {
         }
         Ok(module)
     }
+    pub(crate) fn flags_for(&self, key: &str) -> Option<&std::collections::BTreeMap<String, J>> {
+        self.node_flags.get(key).map(|flags| flags.as_ref())
+    }
     pub(crate) fn load_label(&mut self, from: &str, label: &str) -> Result<String> {
         if let Some(cfg) = &self.repository_config {
             self.resolution.load_label(cfg, from, label)

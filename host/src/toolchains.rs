@@ -171,7 +171,7 @@ fn matches(l: &mut Loader, r: &Rule, field: &str, values: &Constraints) -> Resul
     Ok(true)
 }
 fn select(l: &mut Loader, from: &str, types: &[String]) -> Result<J> {
-    select_group(l, from, types, &[], &[])
+    select_group(l, from, types, &[], &[], &mut HashMap::new())
 }
 
 fn select_group(
@@ -180,6 +180,7 @@ fn select_group(
     types: &[String],
     optional: &[String],
     required: &[String],
+    cache: &mut HashMap<Vec<u8>, J>,
 ) -> Result<J> {
     let target = l
         .nodes
@@ -188,6 +189,29 @@ fn select_group(
         .map(str::to_owned)
         .or_else(|| l.resolution.target.clone())
         .unwrap_or_else(|| HOST.into());
+    // Type and constraint labels use the repository mapping in scope
+    // when rule() was called, even if a different package instantiates it.
+    let declaration = l
+        .nodes
+        .get(from)
+        .and_then(|r| r.attrs["_forge_toolchain_owner"].as_str())
+        .map(|s| l.resolution.remap("", s))
+        .transpose()?;
+    let owner = declaration.as_deref().unwrap_or(from);
+    // A package can instantiate hundreds of rules with identical toolchain
+    // requirements. Cache the selection within this graph only. Provider edges
+    // are still bound for each consumer below.
+    let cache_key = serde_json::to_vec(&(
+        pkg(owner),
+        &target,
+        types,
+        optional,
+        required,
+        l.flags_for(from),
+    ))?;
+    if let Some(selected) = cache.get(&cache_key) {
+        return Ok(selected.clone());
+    }
     let t = if target == HOST {
         target.clone()
     } else {
@@ -199,15 +223,6 @@ fn select_group(
         executions.extend(expand(l, &pattern, "platform")?.into_iter().map(|r| r.key))
     }
     executions.push(HOST.into());
-    // Type and constraint labels use the repository mapping in scope
-    // when rule() was called, even if a different package instantiates it.
-    let declaration = l
-        .nodes
-        .get(from)
-        .and_then(|r| r.attrs["_forge_toolchain_owner"].as_str())
-        .map(|s| l.resolution.remap("", s))
-        .transpose()?;
-    let owner = declaration.as_deref().unwrap_or(from);
     let requested = types
         .iter()
         .map(|ty| Ok((ty, key(l, owner, ty)?)))
@@ -300,9 +315,10 @@ fn select_group(
         }
         if types.iter().all(|ty| chosen.get(ty).is_some()) {
             telemetry::info("toolchains", &format!("{execution} {chosen}"));
-            return Ok(
-                json!({"execution_platform":execution,"target_platform":target,"types":chosen}),
-            );
+            let result =
+                json!({"execution_platform":execution,"target_platform":target,"types":chosen});
+            cache.insert(cache_key, result.clone());
+            return Ok(result);
         }
     }
     bail!("no compatible toolchains for {types:?} on {target} (required by {from})")
@@ -352,6 +368,7 @@ fn bind_providers(
 
 pub fn bind(l: &mut Loader) -> Result<J> {
     let mut result = json!({});
+    let mut selections = HashMap::new();
     // Visiting an implementation can append targets with their own requests.
     let mut index = 0;
     while let Some((_, n)) = l.nodes.get_index(index) {
@@ -366,7 +383,7 @@ pub fn bind(l: &mut Loader) -> Result<J> {
         let types = strings(&n.attrs["toolchains"]);
         let optional = strings(&n.attrs["_forge_optional_toolchains"]);
         let groups = n.attrs["_forge_exec_groups"].clone();
-        let mut selected = select_group(l, &from, &types, &optional, &[])?;
+        let mut selected = select_group(l, &from, &types, &optional, &[], &mut selections)?;
         let mut dependencies = BTreeSet::new();
         bind_providers(l, &mut selected, &mut dependencies)?;
         for (name, spec) in groups.as_object().into_iter().flatten() {
@@ -376,6 +393,7 @@ pub fn bind(l: &mut Loader) -> Result<J> {
                 &strings(&spec["types"]),
                 &strings(&spec["optional"]),
                 &strings(&spec["constraints"]),
+                &mut selections,
             )
             .with_context(|| format!("execution group {name} of {from}"))?;
             bind_providers(l, &mut group, &mut dependencies)?;

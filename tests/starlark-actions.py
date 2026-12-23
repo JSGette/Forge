@@ -236,3 +236,40 @@ params = rule(implementation=_params)
     assert (out / "result").read_bytes() == b"--name\na b\n\nend\n"
     assert not list(out.rglob("*.params-*"))
 print("Parameter file tests passed")
+
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    (src / "tree.bzl").write_text('''
+def _make(ctx):
+    tree = ctx.actions.declare_directory("tree")
+    if not tree.is_directory:
+        fail("tree expected")
+    ctx.actions.run_shell(outputs=[tree], command="mkdir -p $1/nested && " + ctx.attr.command, arguments=[tree.path])
+    return [DefaultInfo(files=depset([tree]))]
+produce = rule(implementation=_make, attrs={"command":attr.string()})
+def _read(ctx):
+    if not ctx.file.tree.is_directory or not ctx.files.tree[0].is_directory:
+        fail("lost directory type")
+    ctx.actions.run_shell(outputs=[ctx.outputs.out], inputs=[ctx.file.tree], arguments=[ctx.file.tree.path, ctx.outputs.out.path], command="cat $1/nested/value > $2")
+read_tree = rule(implementation=_read, attrs={"tree":attr.label(allow_single_file=True), "out":attr.output()})
+''')
+    def declare(command):
+        (src / "BUILD").write_text(f'''load(":tree.bzl", "produce", "read_tree")
+produce(name="make", command="{command}")
+read_tree(name="read", tree=":make", out="result")
+''')
+    def build(target):
+        return subprocess.run([forge, "build", "--src", src, "--cache", src / "cache",
+                               "--offline", "--adapters=none", "//:" + target], capture_output=True, text=True)
+    for value in ("one", "two"):
+        declare("printf " + value + " > $1/nested/value")
+        run = build("read")
+        assert run.returncode == 0, run.stderr
+        assert (Path(run.stdout.strip()) / "result").read_text() == value
+        cached = build("make")
+        assert cached.returncode == 0 and "hit " in cached.stderr, cached.stderr
+        assert (Path(cached.stdout.strip()) / "tree/nested/value").read_text() == value
+    declare("ln -s /etc/passwd $1/nested/value")
+    bad = build("make")
+    assert bad.returncode and "unsupported tree entry" in bad.stderr, bad.stderr
+print("Declared directory tests passed")

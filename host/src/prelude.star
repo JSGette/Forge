@@ -259,7 +259,7 @@ def _short_path(path):
         return "../" + relative.removeprefix("_forge_external/")
     return relative
 
-def file(p, owner):
+def file(p, owner, directory = False):
     repo, package = _owner_package(owner)
     short = _short_path(p)
     base = p.split("/")[-1]
@@ -272,7 +272,7 @@ def file(p, owner):
         basename = base,
         extension = base.rpartition(".")[2] if "." in base else "",
         is_source = not p.startswith("bazel-out/forge/bin/"),
-        is_directory = False,
+        is_directory = directory,
         owner = struct(package = package, workspace_name = repo, repo_name = repo, workspace_root = "external/" + repo if repo else ""),
     )
 
@@ -411,7 +411,7 @@ def apply_aspect(spec, nodes, providers, owners, previous):
         ctx = struct(
             label = forge_label_value(label),
             bin_dir = struct(path = "bazel-out/forge/bin"),
-            configuration = struct(is_tool_configuration = _is_tool_configuration),
+            configuration = struct(host_path_separator = ":", is_tool_configuration = _is_tool_configuration),
             rule = struct(kind = node["kind"], attr = struct(**attrs), toolchains = forge_groups(dict(toolchains, toolchain_types = lambda: toolchains.keys()), None)),
         )
         provided = {}
@@ -435,7 +435,7 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
     outputs = {}
     declared = {}
     bin_dir = "bazel-out/forge/bin"
-    def declare_file(name, sibling = None):
+    def declare_output(name, sibling, tree):
         if any([part in ["", ".", ".."] for part in name.split("/")]):
             fail("invalid output name " + name)
         parent = directory
@@ -444,15 +444,20 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
                 fail("sibling must belong to the same package")
             relative = sibling.path.removeprefix(bin_dir + "/").rpartition("/")[0]
             parent = bin_dir + ("/" + relative if relative else "")
-        result = file((parent + "/" if parent else "") + name, pkg)
+        result = file((parent + "/" if parent else "") + name, pkg, tree)
         if result.path in declared:
             fail("duplicate declared output " + result.path)
         declared[result.path] = result
         return result
+    def declare_file(name, sibling = None):
+        return declare_output(name, sibling, False)
+    def declare_directory(name, sibling = None):
+        return declare_output(name, sibling, True)
     for k, kind in schema.items():
         if kind in ["label", "label_list", "label_keyed_string_dict", "string_keyed_label_dict"]:
             files[k] = [file(p, owners.get(p, "")) for p in inputs.get(k, [])]
             targets = []
+            trees = {}
             for edge in edges.get(k, []):
                 info = _edge_info(edge, providers, owners)
                 for results in aspects.get(k, []):
@@ -461,6 +466,11 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
                             fail("duplicate provider on " + edge["key"])
                         info[key] = value
                 targets.append(_edge_target(edge["label"], info))
+                for f in info[DefaultInfo].files.to_list():
+                    if f.is_directory:
+                        trees[f.path] = f
+            if trees:
+                files[k] = [trees.get(f.path, f) for f in files[k]]
             if kind == "label_keyed_string_dict":
                 pairs = values.get(k) or {}
                 if type(pairs) != "dict" or len(targets) != len(pairs) or any([type(v) != "string" for v in pairs.values()]):
@@ -649,7 +659,7 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
         if target_file == None or target_path != None or kwargs:
             fail("symlink requires a declared target_file")
         commands.append(dict(mnemonic = "Symlink", link = target_file.path, executable = is_executable, inputs = [target_file.path], outputs = [output.path]))
-    actions = struct(declare_symlink = declare_symlink, template_dict = template_dict, run = run, run_shell = run_shell, write = write, args = make_args, declare_file = declare_file, expand_template = expand_template, symlink = symlink)
+    actions = struct(declare_directory = declare_directory, declare_symlink = declare_symlink, template_dict = template_dict, run = run, run_shell = run_shell, write = write, args = make_args, declare_file = declare_file, expand_template = expand_template, symlink = symlink)
     ctx = struct(
         label = target,
         workspace_name = "_main",
@@ -657,7 +667,7 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
         expand_make_variables = expand_make_variables,
         version_file = file("bazel-out/volatile-status.txt", ""),
         info_file = file("bazel-out/stable-status.txt", ""),
-        configuration = struct(default_shell_env = {}, has_separate_genfiles_directory = lambda: False, coverage_enabled = False, is_tool_configuration = _is_tool_configuration, runfiles_enabled = lambda: True, is_sibling_repository_layout = lambda: False, stamp_binaries = lambda: False),
+        configuration = struct(host_path_separator = ":", default_shell_env = {}, has_separate_genfiles_directory = lambda: False, coverage_enabled = False, is_tool_configuration = _is_tool_configuration, runfiles_enabled = lambda: True, is_sibling_repository_layout = lambda: False, stamp_binaries = lambda: False),
         fragments = struct(cpp = _cpp_fragment(variables["COMPILATION_MODE"])),
         tokenize = forge_tokenize,
         coverage_instrumented = lambda target = None: False,
@@ -711,6 +721,7 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
         commands = commands,
         groups = group_files,
         declared = declared.keys(),
+        directories = [f.path for f in declared.values() if f.is_directory],
         predeclared = [f.path for f in predeclared],
         defaults = [f.path for f in defaults],
         executable = executable.path if executable != None else None,

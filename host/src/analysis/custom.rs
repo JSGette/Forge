@@ -117,6 +117,17 @@ impl Mapping<'_> {
     ) -> Result<()> {
         let defaults: IndexSet<_> = strings(&result["defaults"]).into_iter().collect();
         let declared: IndexSet<_> = strings(&result["declared"]).into_iter().collect();
+        if !list(&result["directories"]).is_empty() {
+            for path in &declared {
+                for ancestor in Path::new(path).ancestors().skip(1) {
+                    ensure!(
+                        !declared.contains(ancestor.to_str().context("output path")?),
+                        "overlapping declared outputs at {path}"
+                    );
+                }
+            }
+            action["directories"] = result["directories"].take();
+        }
         let mut commands = result["commands"]
             .as_array_mut()
             .context("expected rule actions")?
@@ -411,7 +422,8 @@ impl Mapping<'_> {
             .insert(n.key.clone(), defaults.into_iter().collect());
         // Preserve the path list even for a single grouped output. A consumer
         // may request only the provider metadata, leaving no files to stage.
-        if published.len() != 1
+        if action["directories"].is_array()
+            || published.len() != 1
             || action["output_groups"].is_object()
             || action["copies"].is_object()
         {
