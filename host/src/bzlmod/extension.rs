@@ -12,7 +12,8 @@ use std::cell::RefCell;
 struct Emissions {
     owner: String,
     rows: RefCell<Vec<J>>,
-    requested: Option<String>,
+    defer: bool,
+    prefix: String,
     work: PathBuf,
     missing: RefCell<Option<String>>,
     cfg: Config,
@@ -53,6 +54,18 @@ fn bazel_json(builder: &mut GlobalsBuilder) {
 
 #[starlark_module]
 fn bindings(builder: &mut GlobalsBuilder) {
+    fn forge_repository_name(name: &str, eval: &mut Evaluator) -> anyhow::Result<String> {
+        let ctx = eval.extra.unwrap().downcast_ref::<Emissions>().unwrap();
+        Ok(format!("{}{name}", ctx.prefix))
+    }
+    fn forge_workdir(eval: &mut Evaluator) -> anyhow::Result<String> {
+        let ctx = eval.extra.unwrap().downcast_ref::<Emissions>().unwrap();
+        Ok(ctx
+            .work
+            .to_str()
+            .context("non-UTF8 scratch path")?
+            .to_owned())
+    }
     fn forge_repo_path<'v>(
         path: &str,
         exists: bool,
@@ -124,12 +137,23 @@ fn bindings(builder: &mut GlobalsBuilder) {
         })?;
         Ok(serde_json::to_string(&data)?)
     }
-    fn forge_wants_repository(name: &str, eval: &mut Evaluator) -> anyhow::Result<bool> {
+    // Freeze the rule and its arguments, including Label values, with the
+    // extension invocation. A demand for a sibling must not replay the extension.
+    fn forge_defer_repository<'v>(
+        name: &str,
+        run: Value<'v>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<bool> {
         let ctx = eval.extra.unwrap().downcast_ref::<Emissions>().unwrap();
-        Ok(ctx
-            .requested
-            .as_deref()
-            .is_none_or(|selected| selected == name))
+        if !ctx.defer {
+            return Ok(false);
+        }
+        valid_name(name)?;
+        eval.module().set(&format!("repo_{name}"), run);
+        ctx.rows
+            .borrow_mut()
+            .push(json!({"rule":"deferred","attrs":{"name":name}}));
+        Ok(true)
     }
     fn forge_has_repository(name: &str, eval: &mut Evaluator) -> anyhow::Result<bool> {
         let ctx = eval.extra.unwrap().downcast_ref::<Emissions>().unwrap();
@@ -245,14 +269,17 @@ impl Runtime<'_> {
         symbol: &str,
         args: &J,
         caller: Option<&str>,
-        requested: Option<&str>,
-    ) -> Result<Vec<J>> {
+        defer: bool,
+    ) -> Result<(Vec<J>, FrozenModule)> {
         let callable = self.load(path)?.get(symbol)?;
         let base = self.load("<extension>")?.get("forge_call_extension")?;
         let mut emitted = Emissions::default();
         let dir = tempfile::tempdir_in(&self.cfg.cache)?;
         emitted.work = dir.path().join("repo");
-        emitted.requested = requested.map(str::to_owned);
+        emitted.defer = defer;
+        if caller.is_none() {
+            emitted.prefix = s(&args["prefix"]).to_owned();
+        }
         emitted
             .cfg
             .resolved
@@ -283,23 +310,20 @@ impl Runtime<'_> {
             .modules
             .repo_env
             .clone_from(&self.cfg.modules.repo_env);
+        emitted
+            .cfg
+            .modules
+            .repos
+            .clone_from(&self.cfg.modules.repos);
         emitted.cfg.modules.lock.clone_from(&self.cfg.modules.lock);
         emitted.cfg.modules.offline = self.cfg.modules.offline;
-        Module::with_temp_heap(|m| -> Result<()> {
+        let frozen = Module::with_temp_heap(|m| -> Result<FrozenModule> {
             let h = m.heap();
             let mut ev = Evaluator::new(&m);
             ev.extra = Some(&emitted);
             let v = h.access_owned_frozen_value(&callable);
             if caller.is_none() {
-                ev.eval_function(
-                    h.access_owned_frozen_value(&base),
-                    &[
-                        v,
-                        h.alloc(args),
-                        h.alloc(emitted.work.to_str().context("non-UTF8 scratch path")?),
-                    ],
-                    &[],
-                )
+                ev.eval_function(h.access_owned_frozen_value(&base), &[v, h.alloc(args)], &[])
             } else {
                 let kw: Vec<_> = args
                     .as_object()
@@ -314,10 +338,11 @@ impl Runtime<'_> {
                 Some(name) => anyhow::Error::new(Required(name)),
                 None => anyhow!("{e}"),
             })?;
-            Ok(())
+            drop(ev);
+            m.freeze().map_err(|e| anyhow!("{e:?}"))
         })?;
         self.inputs.extend(emitted.inputs.into_inner());
-        Ok(emitted.rows.into_inner())
+        Ok((emitted.rows.into_inner(), frozen))
     }
 }
 fn materialize(
@@ -558,7 +583,7 @@ pub fn evaluate(
             file,
             symbol,
             prefix: prefix.clone(),
-            users: json!({"modules":users,"facts":facts}).into(),
+            users: json!({"modules":users,"facts":facts,"prefix":prefix}).into(),
             substitutes: substitutes.clone(),
         });
         if !lazy && !defer && !imports.is_empty() {
@@ -588,7 +613,12 @@ pub fn evaluate(
 
 #[derive(Clone)]
 pub(crate) enum Recipe {
-    Emitted(J),
+    Emitted {
+        record: J,
+        module: FrozenModule,
+        file: String,
+        mapping: std::sync::Arc<BTreeMap<String, String>>,
+    },
     Direct {
         owner: String,
         event: J,
@@ -611,21 +641,49 @@ impl Recipe {
         requested: &str,
     ) -> Result<()> {
         match self {
-            Self::Emitted(record) => {
-                let root = materialize(reg, record, inputs)?;
+            Self::Emitted {
+                record,
+                module,
+                file,
+                mapping,
+            } => {
+                let generated;
+                let spec = if record["rule"] == "deferred" {
+                    let mut rt = runtime(reg, r, inputs);
+                    rt.modules.insert(file.clone(), module.clone());
+                    let owner = external_path(loader::pkg(file)).map_or("", |v| v.0);
+                    let name = s(&record["attrs"]["name"]);
+                    let (mut rows, _) = rt.invoke(
+                        file,
+                        &format!("repo_{name}"),
+                        &json!({}),
+                        Some(owner),
+                        false,
+                    )?;
+                    ensure!(
+                        rows.len() == 1 && rows[0]["attrs"]["name"] == name,
+                        "invalid deferred repository {name}"
+                    );
+                    generated = rows.remove(0);
+                    &generated
+                } else {
+                    record
+                };
+                let root = materialize(reg, spec, inputs)?;
                 r.roots.insert(requested.into(), root);
+                r.maps.insert(requested.into(), mapping.as_ref().clone());
             }
             Self::Direct { owner, event } => {
                 let file = path(r, owner, s(&event["file"]))?;
                 let record = if file.starts_with("@bazel_tools//tools/build_defs/repo:") {
                     event.clone()
                 } else {
-                    let mut rows = runtime(reg, r, inputs).invoke(
+                    let (mut rows, _) = runtime(reg, r, inputs).invoke(
                         &file,
                         s(&event["rule"]),
                         &event["attrs"],
                         Some(owner),
-                        None,
+                        false,
                     )?;
                     ensure!(rows.len() == 1, "repository rule must emit one repository");
                     rows.remove(0)
@@ -642,50 +700,52 @@ impl Recipe {
                 substitutes,
             } => {
                 let origin = external_path(loader::pkg(file)).map(|p| p.0).unwrap_or("");
-                let records = runtime(reg, r, inputs).invoke(
+                let (records, module) = runtime(reg, r, inputs).invoke(
                     file,
                     symbol,
                     users,
                     None,
-                    requested.strip_prefix(prefix),
+                    !requested.is_empty(),
                 )?;
                 let mut generated = BTreeMap::new();
-                for e in records {
-                    let name = s(&e["attrs"]["name"]);
-                    valid_name(name)?;
-                    if substitutes.contains_key(name) {
+                let mut mapping = r.maps.get(origin).cloned().unwrap_or_default();
+                for record in records {
+                    let name = s(&record["attrs"]["name"]).to_owned();
+                    valid_name(&name)?;
+                    if substitutes.contains_key(&name) {
                         continue;
                     }
                     let dest = format!("{prefix}{name}");
+                    mapping.insert(name, dest.clone());
                     ensure!(
-                        generated.insert(name.to_owned(), dest.clone()).is_none(),
+                        generated.insert(dest.clone(), record).is_none(),
                         "duplicate generated repository {dest}"
                     );
-                    if !requested.is_empty() && requested != dest {
+                }
+                mapping.extend(substitutes.clone());
+                let mapping = std::sync::Arc::new(mapping);
+                for (dest, record) in generated {
+                    if !requested.is_empty() {
                         if !r.roots.contains_key(&dest) {
-                            let pending = if e["rule"] == "deferred" {
-                                self.clone()
-                            } else {
-                                Recipe::Emitted(e)
+                            let pending = Recipe::Emitted {
+                                record,
+                                module: module.clone(),
+                                file: file.clone(),
+                                mapping: mapping.clone(),
                             };
                             r.pending.insert(dest, pending.into());
                         }
-                        continue;
+                    } else {
+                        let root = materialize(reg, &record, inputs)?;
+                        ensure!(
+                            r.roots.insert(dest.clone(), root).is_none(),
+                            "duplicate generated repository {dest}"
+                        );
+                        r.maps.insert(dest, mapping.as_ref().clone());
                     }
-                    let root = materialize(reg, &e, inputs)?;
-                    ensure!(
-                        r.roots.insert(dest.clone(), root).is_none(),
-                        "duplicate generated repository {dest}"
-                    );
-                }
-                let mut map = r.maps.get(origin).cloned().unwrap_or_default();
-                map.extend(generated.clone());
-                map.extend(substitutes.clone());
-                for dest in generated.values() {
-                    r.maps.insert(dest.clone(), map.clone());
                 }
                 ensure!(
-                    requested.is_empty() || r.roots.contains_key(requested),
+                    requested.is_empty() || r.pending.contains_key(requested),
                     "{file}%{symbol} did not generate @{requested}"
                 );
             }
@@ -709,12 +769,18 @@ fn provide(
     r: &mut Resolution,
     name: &str,
 ) -> Result<()> {
-    let recipe = r
+    let mut recipe = r
         .pending
         .remove(name)
         .with_context(|| format!("unknown repository @{name}"))?;
     loop {
         match recipe.run(reg, inputs, r, name) {
+            Ok(()) if !r.roots.contains_key(name) => {
+                recipe = r
+                    .pending
+                    .remove(name)
+                    .context("missing emitted repository")?;
+            }
             Err(error) if error.is::<Required>() => {
                 let dep = &error.downcast_ref::<Required>().unwrap().0;
                 provide(reg, inputs, r, dep)?;

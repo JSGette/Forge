@@ -464,6 +464,7 @@ pub fn op(
                 })
                 .map(|(file, _)| file.clone())
                 .collect();
+            reads.extend(cfg.modules.mirrors().cloned());
             // Include external tools invoked through env or other launchers.
             for arg in &argv {
                 let exe = Path::new(arg);
@@ -477,6 +478,28 @@ pub fn op(
                     reads.insert(root.clone());
                 }
             }
+            let cwd = work.join(s(&spec["cwd"])).canonicalize()?;
+            ensure!(cwd.is_dir(), "expected repository working directory");
+            if !cwd.starts_with(work) {
+                let root =
+                    external_root(cfg, &cwd).context("invalid repository working directory")?;
+                reads.insert(root.clone());
+            }
+            // Avoid binding hundreds of individual source files when their
+            // entire repository is already required by the command.
+            let dirs: Vec<_> = reads.iter().filter(|p| p.is_dir()).cloned().collect();
+            reads.retain(|p| !dirs.iter().any(|d| p != d && p.starts_with(d)));
+            let timeout = u32::try_from(spec["timeout"].as_u64().unwrap_or(600))?;
+            let mut vars = cfg.modules.repo_env.clone();
+            for (key, value) in &vars {
+                inputs.insert(
+                    format!("repo_env:{key}").into(),
+                    sha(json!(value).to_string()),
+                );
+            }
+            vars.extend(serde_json::from_value::<BTreeMap<String, String>>(
+                spec["environment"].clone(),
+            )?);
             let mut cmd = Command::new(&cfg.host);
             cmd.current_dir(&repo)
                 .env_clear()
@@ -485,14 +508,23 @@ pub fn op(
                 .env("TMPDIR", &repo)
                 .arg("__repo")
                 .arg(serde_json::to_string(&reads)?)
+                .arg(cwd)
+                .arg(timeout.to_string())
                 .args(argv)
-                .arg(serde_json::to_string(&spec["environment"])?);
-            let result = cmd.output()?;
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            // Keep user-supplied variables out of the sandbox launcher's
+            // command line and process environment until isolation is active.
+            let mut child = cmd.spawn()?;
+            let sent = serde_json::to_writer(child.stdin.take().unwrap(), &vars);
+            let result = child.wait_with_output()?;
             ensure!(
                 result.status.code() != Some(125),
                 "repository sandbox failed: {}",
                 String::from_utf8_lossy(&result.stderr)
             );
+            sent?;
             let files = snapshot(&repo, "", None)?;
             Ok(
                 json!({"files":files,"return_code":result.status.code().unwrap_or(-1),"stdout":String::from_utf8_lossy(&result.stdout),"stderr":String::from_utf8_lossy(&result.stderr)}),

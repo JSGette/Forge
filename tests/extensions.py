@@ -188,8 +188,10 @@ ext.files(src="//:caller")
     (src / "caller").write_text("wrong input")
     (dep / "defs.bzl").write_text('''
 def _generate(ctx):
-    if ctx.name == "other":
+    if ctx.original_name == "other":
         fail("other was requested")
+    if ctx.name != "rules++multi+current" or ctx.attr.name != ctx.name:
+        fail("bad canonical name: " + ctx.name)
     ctx.file("BUILD", 'exports_files(["value"])')
     if ctx.read(Label("//:caller")) != "dep input":
         fail("bad callback owner")
@@ -320,3 +322,36 @@ metadata = module_extension(implementation=_ext)
     result = subprocess.run(command, capture_output=True, text=True)
     assert result.returncode and "checksum" in result.stderr, result
 print("Module extension facts and staged download tests passed")
+
+# A generated rule may request a sibling declared later by the same extension.
+# Neither that dependency nor a second consumer should repeat module evaluation.
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    (src / "MODULE.bazel").write_text('''module(name="demo")
+ext = use_extension("//:multi.bzl", "multi")
+use_repo(ext,"first","last")
+''')
+    (src / "BUILD").write_text('genrule(name="out",srcs=["@first//:value","@last//:value"],outs=["data"],cmd="cat $(SRCS) > $@")')
+    (src / "multi.bzl").write_text('''
+def _make(ctx):
+    ctx.file("BUILD", 'exports_files(["value"])')
+    value = ctx.attr.text
+    if ctx.attr.sibling:
+        sibling = ctx.name[:-len(ctx.original_name)] + ctx.attr.sibling
+        value += ctx.read(Label("@@" + sibling + "//:value"))
+    ctx.file("value",value)
+make = repository_rule(implementation=_make,attrs={"text":attr.string(),"sibling":attr.string()})
+def _ext(ctx):
+    print("evaluating sibling extension")
+    make(name="first",text="A",sibling="inner")
+    make(name="inner",text="B")
+    make(name="last",text="C")
+multi = module_extension(implementation=_ext)
+''')
+    command = [forge, "build", "//:out", "--src", src, "--cache", src / "cache",
+               "--offline", "--adapters=none"]
+    result = subprocess.run(command, capture_output=True, text=True)
+    assert not result.returncode, result.stderr
+    assert (Path(result.stdout.strip()) / "data").read_text() == "ABC"
+    assert result.stderr.count("evaluating sibling extension") == 1, result.stderr
+print("Deferred sibling repository tests passed")

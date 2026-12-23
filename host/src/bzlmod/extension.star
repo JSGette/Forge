@@ -1,17 +1,20 @@
-def _file_ops(files, work = ""):
+def _file_ops(files):
+    work = forge_workdir()
     def local(value):
-        return str(value).removeprefix(work + "/" if work else "./").removeprefix("./")
+        return "" if str(value) == work else str(value).removeprefix(work + "/").removeprefix("./")
     def path(value):
         name = local(value)
+        if name in ("", "."):
+            return forge_repo_path(work, True)
         location = name if name in files else json.decode(forge_repo("exists", dict(path = name)))
-        if work and not name.startswith(("/", "@")):
+        if not name.startswith(("/", "@")):
             return forge_repo_path(work + "/" + name, bool(location))
         return forge_repo_path(location or name, bool(location))
     def watch(value):
         if local(value) not in files:
             forge_repo("watch", dict(path = str(value)))
-    def execute(arguments, environment = {}, quiet = True):
-        result = json.decode(forge_repo("execute", dict(files = files, arguments = arguments, environment = environment)))
+    def execute(arguments, environment = {}, quiet = True, working_directory = "", timeout = 600):
+        result = json.decode(forge_repo("execute", dict(files = files, arguments = arguments, environment = environment, cwd = working_directory, timeout = timeout)))
         files.clear()
         files.update(result["files"])
         return struct(return_code = result["return_code"], stdout = result["stdout"], stderr = result["stderr"])
@@ -21,7 +24,7 @@ def _file_ops(files, work = ""):
         return json.decode(forge_repo("read", dict(path = name, files = selected)))
     def create(path, content = "", executable = True, legacy_utf8 = True, **kwargs):
         files[local(path)] = dict(content = content, executable = executable, legacy_utf8 = legacy_utf8)
-    return struct(path = path, watch = watch, execute = execute, read = read, create = create)
+    return struct(local = local, path = path, watch = watch, execute = execute, read = read, create = create)
 
 # Repository implementations are evaluated in Starlark. File publication and
 # archive verification stay in Rust and happen after evaluation succeeds.
@@ -37,10 +40,7 @@ def rule(implementation, **kwargs):
     return instantiate
 
 def repository_rule(implementation, attrs = {}, **kwargs):
-    def instantiate(name, **options):
-        if not forge_wants_repository(name):
-            forge_emit_repository("deferred", dict(name = name))
-            return
+    def instantiate(name, canonical, options):
         options = {k: v for k, v in options.items() if v != None}
         values = {k: spec.default for k, spec in attrs.items()}
         for key in options:
@@ -50,14 +50,14 @@ def repository_rule(implementation, attrs = {}, **kwargs):
             if spec.mandatory and k not in options:
                 fail("missing repository attribute " + k)
         values.update(options)
-        values["name"] = name
+        values["name"] = canonical
         files = {}
         ops = _file_ops(files)
         create, read, execute, path, watch = ops.create, ops.read, ops.execute, ops.path, ops.watch
         def extract_zip(archive, rename_files = {}):
-            files.update(json.decode(forge_repo("extract_zip", dict(path = archive, archive = files[str(archive)], rename_files = rename_files))))
+            files.update(json.decode(forge_repo("extract_zip", dict(path = ops.local(archive), archive = files[ops.local(archive)], rename_files = rename_files))))
         def delete(path):
-            return files.pop(str(path), None) != None
+            return files.pop(ops.local(path), None) != None
         def template(path, template, substitutions = {}, executable = True, **kwargs):
             content = read(template)
             for k, v in substitutions.items():
@@ -66,12 +66,12 @@ def repository_rule(implementation, attrs = {}, **kwargs):
         def urls(url):
             return [url] if type(url) == "string" else url
         def download(url, output, sha256, executable = False):
-            files[str(output)] = json.decode(forge_repo("download", dict(urls = urls(url), sha256 = sha256, executable = executable)))
+            files[ops.local(output)] = json.decode(forge_repo("download", dict(urls = urls(url), sha256 = sha256, executable = executable)))
             return struct(success = True, sha256 = sha256)
         def extract(url, output = "", sha256 = "", stripPrefix = "", strip_prefix = "", type = "", integrity = "", canonical_id = "", auth = {}):
             if auth:
                 fail("authenticated repository downloads are unsupported")
-            files.update(json.decode(forge_repo("extract", dict(urls = urls(url), path = output, sha256 = sha256, strip_prefix = strip_prefix or stripPrefix, type = type, integrity = integrity, canonical_id = canonical_id))))
+            files.update(json.decode(forge_repo("extract", dict(urls = urls(url), path = ops.local(output), sha256 = sha256, strip_prefix = strip_prefix or stripPrefix, type = type, integrity = integrity, canonical_id = canonical_id))))
             return struct(success = True, sha256 = sha256)
         def apply_patch(patch_file, strip = 0):
             result = json.decode(forge_repo("patch", dict(files = files, patch = read(patch_file), strip = strip)))
@@ -91,10 +91,16 @@ def repository_rule(implementation, attrs = {}, **kwargs):
         def symlink(target, link_name):
             # Repository publication uses regular files. Snapshot text inputs.
             create(link_name, read(target), executable = False)
-        ctx = struct(watch = watch, extract = extract_zip, delete = delete, patch = apply_patch, symlink = symlink, repo_metadata = metadata, which = which, getenv = getenv, os = os, report_progress = report_progress, path = path, attr = struct(**values), name = name, original_name = name, file = create, read = read, template = template, download = download, download_and_extract = extract, execute = execute)
+        ctx = struct(watch = watch, extract = extract_zip, delete = delete, patch = apply_patch, symlink = symlink, repo_metadata = metadata, which = which, getenv = getenv, os = os, report_progress = report_progress, path = path, attr = struct(**values), name = values["name"], original_name = name, file = create, read = read, template = template, download = download, download_and_extract = extract, execute = execute)
         implementation(ctx)
         forge_emit_repository("generated", dict(name = name, files = files))
-    return instantiate
+    def declare(name, **options):
+        canonical = forge_repository_name(name)
+        def run():
+            instantiate(name, canonical, options)
+        if not forge_defer_repository(name, run):
+            run()
+    return declare
 
 def maybe(repo_rule, name, **kwargs):
     if not forge_has_repository(name):
@@ -151,7 +157,7 @@ def materialize_tag(schema, values, owner):
         complete[key] = value
     return struct(**complete)
 
-def forge_call_extension(ext, usage, work):
+def forge_call_extension(ext, usage):
     modules = []
     dev_tags = []
     for user in usage["modules"]:
@@ -165,12 +171,12 @@ def forge_call_extension(ext, usage, work):
         modules.append(struct(name = user["name"], version = user["version"], is_root = user["root"], tags = struct(**tags)))
     def metadata(**kwargs):
         return struct(**kwargs)
-    ops = _file_ops({}, work)
+    ops = _file_ops({})
     def is_dev_dependency(tag):
         return tag in dev_tags
     def download(url, output, sha256 = "", allow_fail = False, block = True):
         urls = [url] if type(url) == "string" else url
-        result = json.decode(forge_repo("metadata_download", dict(path = str(output).removeprefix(work + "/"), urls = urls, sha256 = sha256, allow_fail = allow_fail)))
+        result = json.decode(forge_repo("metadata_download", dict(path = ops.local(output), urls = urls, sha256 = sha256, allow_fail = allow_fail)))
         if result == None:
             status = struct(success = False)
         else:

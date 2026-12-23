@@ -173,3 +173,40 @@ unpack = repository_rule(implementation=_unpack, attrs={"src":attr.label(mandato
         assert failed.returncode and msg in failed.stderr, failed
         definition.write_text(original)
 print("Chained repository ZIP tests passed")
+
+# A local mirror is visible only with both the caller's file URL and an
+# explicit override. A repository command may use a different working directory.
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work) / "src"
+    src.mkdir()
+    mirror = Path(work) / "mirror"
+    mirror.mkdir()
+    (src / "MODULE.bazel").write_text('''module(name="demo")
+repo = use_repo_rule("//:tool.bzl","repo")
+repo(name="dep")
+''')
+    (src / "BUILD").write_text('genrule(name="out",srcs=["@dep//:value"],outs=["result"],cmd="cat $(SRCS) > $@")')
+    (src / "tool.bzl").write_text('''
+def _make(ctx):
+    ctx.file("BUILD", 'exports_files(["value"])')
+    ctx.file("subdir/msg", "!")
+    output = ctx.path("").get_child("value")
+    cmd = 'cat "${MIRROR#file://}/data" msg > "$1" && ! touch "${MIRROR#file://}/written"'
+    result = ctx.execute(["/bin/sh", "-ec", cmd, "test", str(output)], working_directory = "subdir", timeout = 20)
+    if result.return_code:
+        fail("mirror unavailable: " + result.stderr)
+repo = repository_rule(implementation=_make)
+''')
+    command = [forge, "build", "//:out", "--src", src, "--cache", src.parent / "cache",
+               "--offline", "--adapters=none", "--repo_env=MIRROR=" + mirror.as_uri()]
+    (mirror / "data").write_text("one")
+    p = subprocess.run(command, capture_output=True, text=True)
+    assert p.returncode and "mirror unavailable" in p.stderr, p
+    command.append("--override_repository=mirror=" + str(mirror))
+    for value in ["one", "two"]:
+        (mirror / "data").write_text(value)
+        p = subprocess.run(command, capture_output=True, text=True)
+        assert not p.returncode, p.stderr
+        assert (Path(p.stdout.strip()) / "result").read_text() == value + "!"
+        assert not (mirror / "written").exists()
+print("Read-only repository mirror tests passed")

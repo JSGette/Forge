@@ -144,8 +144,20 @@ pub fn repository() -> Result<()> {
         std::process::exit(125);
     }
 
+    let cwd = args
+        .next()
+        .context("missing repository working directory")?;
+    let timeout = args
+        .next()
+        .context("missing repository timeout")?
+        .parse::<u32>()?;
     let mut cmd = Command::new(args.next().context("missing program")?);
+    cmd.current_dir(cwd);
+    // The alarm survives exec and only applies to this isolated process.
+    unsafe {
+        libc::alarm(timeout);
+    }
     let vars: std::collections::BTreeMap<String, String> =
-        serde_json::from_str(&args.next_back().context("missing environment")?)?;
+        serde_json::from_reader(std::io::stdin().lock())?;
     Err(cmd.args(args).envs(vars).exec().into())
 }

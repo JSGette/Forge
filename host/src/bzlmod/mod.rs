@@ -53,6 +53,19 @@ pub struct Resolution {
     pub target: Option<String>,
     pub extra: Vec<String>,
 }
+impl Options {
+    // A file URL alone must never expose an arbitrary host directory. The
+    // caller must also declare the mirror as an explicit repository override.
+    pub fn mirrors(&self) -> impl Iterator<Item = &PathBuf> {
+        self.repos.values().filter(|root| {
+            root.parent().is_some()
+                && self.repo_env.values().any(|v| {
+                    v.strip_prefix("file://")
+                        .is_some_and(|p| Path::new(p) == root.as_path())
+                })
+        })
+    }
+}
 impl Resolution {
     pub fn path(&self, src: &Path, p: &str) -> PathBuf {
         if let Some((repo, rest)) = external_path(p)
@@ -299,6 +312,17 @@ pub fn resolve(cfg: &Config) -> Result<Resolution> {
     } else {
         J::Null
     };
+    for mirror in opts.mirrors() {
+        let dir = cfg
+            .cache
+            .join("bzlmod/mirror-index")
+            .join(sha(mirror.as_os_str().as_encoded_bytes()));
+        fs::create_dir_all(&dir)?;
+        let mut index = crate::state::Index::new(&dir, cfg.verify);
+        let digest = index.digest(std::slice::from_ref(mirror), "repository mirror")?;
+        index.save()?;
+        inputs.insert(mirror.clone(), digest);
+    }
     let graph = resolve::select(cfg, &events, &locked, &mut inputs, &mut result)?;
     result.registrations.splice(..0, opts.extra.clone());
     result.platforms.splice(..0, opts.exec.clone());
