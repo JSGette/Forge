@@ -335,6 +335,14 @@ fn select_group(
                     Some((repo, package)) => format!("@@{repo}//{package}:{}", loader::name(id)),
                     None => id.clone(),
                 };
+                if let Some((repo, package)) = bzlmod::external_path(pkg(id))
+                    && bzlmod::external_path(pkg(owner)).is_some_and(|(own, _)| own == repo)
+                {
+                    let local = format!("//{package}:{}", loader::name(id));
+                    if !types.contains(&local) {
+                        canonical.insert(local, ty.as_str());
+                    }
+                }
                 canonical.insert(name, ty.as_str());
             }
             let result = json!({"execution_platform":execution,"target_platform":target,"types":chosen,"canonical_types":canonical});

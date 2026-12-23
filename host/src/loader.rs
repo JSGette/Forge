@@ -109,6 +109,9 @@ impl Rule {
                 .collect()
         };
         let mut fields = fields;
+        if self.kind == "package_group" {
+            fields.push("includes");
+        }
         if self.kind.starts_with("rust_") || self.kind == "cargo_build_script" {
             fields.extend([
                 "crate",
@@ -264,6 +267,47 @@ struct RuleMappings<'a>(
     &'a std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
     &'a str,
 );
+
+// Bazel sorts object keys recursively. Extensions compare encoded declarations
+// to lockfile entries that may have been constructed in a different order.
+#[starlark_module]
+pub(crate) fn bazel_json(builder: &mut GlobalsBuilder) {
+    fn encode(#[starlark(require = pos)] x: Value) -> anyhow::Result<String> {
+        let mut value = x.to_json_value()?;
+        value.sort_all_objects();
+        Ok(serde_json::to_string(&value)?)
+    }
+    fn encode_indent(
+        #[starlark(require = pos)] x: Value,
+        #[starlark(require = named, default = "")] prefix: &str,
+        #[starlark(require = named, default = "\t")] indent: &str,
+    ) -> anyhow::Result<String> {
+        let mut value = x.to_json_value()?;
+        value.sort_all_objects();
+        let mut bytes = Vec::new();
+        let fmt = serde_json::ser::PrettyFormatter::with_indent(indent.as_bytes());
+        serde::Serialize::serialize(
+            &value,
+            &mut serde_json::Serializer::with_formatter(&mut bytes, fmt),
+        )?;
+        let text = String::from_utf8(bytes)?;
+        Ok(if prefix.is_empty() {
+            text
+        } else {
+            text.replace('\n', &format!("\n{prefix}"))
+        })
+    }
+    fn decode<'v>(
+        #[starlark(require = pos)] x: &str,
+        default: Option<Value<'v>>,
+        heap: starlark::values::Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
+        match serde_json::from_str::<J>(x) {
+            Ok(value) => Ok(heap.alloc(value)),
+            Err(e) => default.ok_or_else(|| e.into()),
+        }
+    }
+}
 
 #[starlark_module]
 pub(crate) fn shared_bindings(builder: &mut GlobalsBuilder) {
@@ -717,6 +761,7 @@ fn bindings(builder: &mut GlobalsBuilder) {
                             | "env"
                             | "env_inherit"
                     ))
+                || (kind == "package_group" && matches!(k, "packages" | "includes"))
                 || (kind == "alias" && k == "_forge_label_setting")
                 || schema.contains_key(k)
                 || EDGES
@@ -1061,10 +1106,10 @@ impl Loader {
     pub fn new(src: &Path) -> Result<Self> {
         let globals = GlobalsBuilder::extended_by(&[
             LibraryExtension::StructType,
-            LibraryExtension::Json,
             LibraryExtension::SetType,
             LibraryExtension::Print,
         ])
+        .with_namespace("json", bazel_json)
         .with(shared_bindings)
         .with(bindings)
         .build();
@@ -1258,6 +1303,11 @@ impl Loader {
         }
         let mut module = evaluate(ast, &self.globals, Some(&self.base), &imports, &cx)?;
         let pending = cx.pending.take();
+        // A cross-package config_setting can depend on transitioned flags
+        // even if this package declares no settings of its own.
+        if !pending.is_empty() {
+            self.conditional.insert(p.to_owned());
+        }
         // An alias can itself select its destination. Resolve local chains
         // until their destinations stop changing, then require a strict match.
         let mut rounds = 0;

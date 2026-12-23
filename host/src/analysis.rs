@@ -226,8 +226,8 @@ pub fn groups(l: &Loader, go: bool) -> Result<Vec<Group<'_>>> {
             match kind {
                 "sh_binary" if !l.resolution.prepared => true,
                 "sh_test" => true,
-                "platform" | "constraint_value" | "alias" | "source" | "filegroup" | "external"
-                | "sh_binary" | "sh_library" => false,
+                "package_group" | "platform" | "constraint_value" | "alias" | "source"
+                | "filegroup" | "external" | "sh_binary" | "sh_library" => false,
                 "custom" | "genrule" | "copy_file" | "write_file" => true,
                 _ if l.resolution.adapters.bazel => project::material(kind)?,
                 _ => bail!("unsupported rule {kind} with bazel adapter disabled"),

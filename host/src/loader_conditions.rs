@@ -152,7 +152,9 @@ impl Loader {
                 "condition alias cycle through {}",
                 rule.key
             );
-            if !rule.retry_conditions.is_empty() {
+            if !rule.retry_conditions.is_empty()
+                || (!cx.flags.is_empty() && !local.contains_key(&rule.key))
+            {
                 rule = self.configured_rule(rule, cx.flags.clone())?;
             }
             let Some(actual) = rule.attrs["actual"].as_str() else {

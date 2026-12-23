@@ -13,6 +13,10 @@ with tempfile.TemporaryDirectory() as work:
     (pkg / "rules.bzl").write_text('''
 Info = provider(fields = ["list"])
 def _pair(ctx):
+    data = {"z":1, "a":2}
+    formatted = json.encode_indent(data, prefix=" ", indent="  ")
+    if formatted.splitlines()[1] != '   "a": 2,' or json.decode(formatted) != data:
+        fail("bad json formatting", formatted)
     if ctx.var["TARGET_CPU"] not in ["k8", "aarch64", "darwin_x86_64", "darwin_arm64"]:
         fail("bad target CPU")
     if ctx.expand_make_variables("args", "$@ $< $(@)$(<) $(@D)/$@ $$@ $$<", {"@":"out", "<":"in", "@D":"dir"}) != "out in outin dir/out $@ $<":
@@ -61,7 +65,7 @@ manifest = rule(implementation=_manifest, attrs={
 def _scripts(ctx):
     script = ctx.actions.declare_file("scripts/run.sh")
     text = ctx.actions.declare_file("text.txt")
-    ctx.actions.write(text, "hello")
+    ctx.actions.write(text, "hello", execution_requirements={"supports-path-mapping":""})
     ctx.actions.write(script, "#!/bin/sh\\necho script\\n", is_executable=True)
     return DefaultInfo(files=depset([text,script]), executable=script)
 scripts = rule(implementation=_scripts)

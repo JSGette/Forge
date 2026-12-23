@@ -513,3 +513,27 @@ collect(name="out",src="//:value",out="result")
     out = Path(subprocess.check_output(cmd, text=True).strip())
     assert (out / "result").read_text() == "mainmainmainexternal"
 print("Main repository default labels passed")
+
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    (src / "BUILD").write_text('''load(":flags.bzl","check")
+package_group(name="extra",packages=["//tree/private/allowed"])
+package_group(name="scope",packages=["//tree/...","-//tree/private/..."],includes=[":extra"])
+check(name="check",scope=":scope",out="verified")
+''')
+    (src / "flags.bzl").write_text('''
+def _check(ctx):
+    allowed = ctx.attr.scope[PackageSpecificationInfo].contains
+    for package in ["tree", "tree/node", "tree/private/allowed"]:
+        if not allowed(Label("//" + package + ":item")):
+            fail("expected inclusion", package)
+    for package in ["trees", "tree/private", "tree/private/sub"]:
+        if allowed(Label("//" + package + ":item")):
+            fail("expected exclusion", package)
+    ctx.actions.write(ctx.outputs.out,"ok")
+check = rule(implementation=_check,attrs={"scope":attr.label(), "out":attr.output()})
+''')
+    out = Path(subprocess.check_output([forge, "build", "//:check", "--src", src,
+                                       "--cache", src / "cache", "--offline", "--adapters=none"], text=True).strip())
+    assert (out / "verified").read_text() == "ok"
+print("Package group inclusion tests passed")

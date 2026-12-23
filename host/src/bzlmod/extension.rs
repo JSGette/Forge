@@ -91,47 +91,6 @@ pub(super) fn path_status(eval: &Evaluator, path: &str) -> Result<(bool, bool)> 
     ))
 }
 
-// Bazel sorts object keys recursively. Extensions compare encoded declarations
-// to lockfile entries that may have been constructed in a different order.
-#[starlark_module]
-fn bazel_json(builder: &mut GlobalsBuilder) {
-    fn encode(#[starlark(require = pos)] x: Value) -> anyhow::Result<String> {
-        let mut value = x.to_json_value()?;
-        value.sort_all_objects();
-        Ok(serde_json::to_string(&value)?)
-    }
-    fn encode_indent(
-        #[starlark(require = pos)] x: Value,
-        #[starlark(require = named, default = "")] prefix: &str,
-        #[starlark(require = named, default = "\t")] indent: &str,
-    ) -> anyhow::Result<String> {
-        let mut value = x.to_json_value()?;
-        value.sort_all_objects();
-        let mut bytes = Vec::new();
-        let fmt = serde_json::ser::PrettyFormatter::with_indent(indent.as_bytes());
-        serde::Serialize::serialize(
-            &value,
-            &mut serde_json::Serializer::with_formatter(&mut bytes, fmt),
-        )?;
-        let text = String::from_utf8(bytes)?;
-        Ok(if prefix.is_empty() {
-            text
-        } else {
-            text.replace('\n', &format!("\n{prefix}"))
-        })
-    }
-    fn decode<'v>(
-        #[starlark(require = pos)] x: &str,
-        default: Option<Value<'v>>,
-        heap: starlark::values::Heap<'v>,
-    ) -> anyhow::Result<Value<'v>> {
-        match serde_json::from_str::<J>(x) {
-            Ok(value) => Ok(heap.alloc(value)),
-            Err(e) => default.ok_or_else(|| e.into()),
-        }
-    }
-}
-
 #[starlark_module]
 fn bindings(builder: &mut GlobalsBuilder) {
     fn forge_repository_name(name: &str, eval: &mut Evaluator) -> anyhow::Result<String> {
@@ -565,7 +524,7 @@ fn runtime<'a>(
         LibraryExtension::SetType,
         LibraryExtension::StructType,
     ])
-    .with_namespace("json", bazel_json)
+    .with_namespace("json", loader::bazel_json)
     .with(loader::shared_bindings)
     .with(bindings)
     .build();

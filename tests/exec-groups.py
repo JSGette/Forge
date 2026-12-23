@@ -141,6 +141,8 @@ def _tool(ctx):
     return [platform_common.ToolchainInfo(text="ready")]
 tool = rule(implementation=_tool)
 def _emit(ctx):
+    if ctx.toolchains["//:compiler"].text != "ready":
+        fail("missing local toolchain key")
     if Label(TYPE) != TYPE_LABEL or Label(":compiler") != TYPE_LABEL:
         fail("analysis label must use the declaring repository")
     if ctx.package_relative_label(":alias_check") != ctx.label:

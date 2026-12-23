@@ -372,6 +372,28 @@ def make_args():
     result_args = struct(options = options, use_param_file = use_param_file, set_param_file_format = set_param_file_format, items = items, add = add, add_all = add_all, add_joined = add_joined)
     return result_args
 
+def _package_contains(groups, label):
+    for group in groups:
+        included = False
+        for spec in group["packages"]:
+            negative = spec.startswith("-")
+            pattern = spec.removeprefix("-")
+            match = pattern == "public"
+            if group["repo"] == label.repo_name and pattern.startswith("//"):
+                package = pattern[2:]
+                if package.endswith("/..."):
+                    parent = package[:-4]
+                    match = label.package == parent or label.package.startswith(parent + "/")
+                else:
+                    match = package == "..." or package == label.package
+            if match:
+                included = not negative
+                if negative:
+                    break
+        if included:
+            return True
+    return False
+
 def _edge_info(edge, providers, owners):
     info = dict(providers.get(edge["key"], {}))
     # The built-in group contains no packages. The C++ toolchain carries
@@ -386,6 +408,8 @@ def _edge_info(edge, providers, owners):
         )
     if OutputGroupInfo in info:
         info[OutputGroupInfo] = forge_groups(info[OutputGroupInfo]._forge_groups, OutputGroupInfo)
+    if "package_specs" in edge:
+        info[PackageSpecificationInfo] = PackageSpecificationInfo(contains = lambda label: _package_contains(edge["package_specs"], label))
     if "platform" in edge:
         info[platform_common.PlatformInfo] = platform_common.PlatformInfo(label = forge_label_value(edge["platform"]))
     if "constraint" in edge:
@@ -704,9 +728,9 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
         recorded = action_inputs(inputs, _as_list(tools), params)
         recorded.update(execution(kwargs))
         commands.append(dict(mnemonic = mnemonic, shell = command, arguments = argv, env = env, outputs = [path(p) for p in outputs], **recorded))
-    def write(output, content, is_executable = False):
+    def write(output, content, is_executable = False, execution_requirements = {}):
         text = "\n".join(content.items) + "\n" if hasattr(content, "items") else content
-        commands.append(dict(mnemonic = "Write", text = text, executable = is_executable, outputs = [path(output)]))
+        commands.append(dict(mnemonic = "Write", text = text, executable = is_executable, outputs = [path(output)], execution_requirements = execution_requirements))
     def template_dict():
         entries = {}
         def add(key, value):

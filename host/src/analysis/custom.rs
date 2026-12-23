@@ -6,6 +6,35 @@ fn dependency_paths(value: &J) -> impl Iterator<Item = &str> {
 }
 
 impl Mapping<'_> {
+    // Exclusions apply only to the group that declares them. Keep included
+    // groups separate so a matching inclusion is never cancelled by a sibling.
+    fn package_specs(&self, root: &str) -> Result<J> {
+        let mut specs = vec![];
+        let mut queue = vec![root];
+        let mut seen = HashSet::new();
+        while let Some(key) = queue.pop() {
+            if !seen.insert(key) {
+                continue;
+            }
+            let rule = &self.loader.nodes[key];
+            ensure!(
+                rule.kind == "package_group",
+                "expected package_group at {key}"
+            );
+            let repo = bzlmod::external_path(pkg(key)).map_or("", |v| v.0);
+            let packages = strings(&rule.attrs["packages"]);
+            for pattern in &packages {
+                let spec = pattern.strip_prefix('-').unwrap_or(pattern);
+                ensure!(
+                    matches!(spec, "public" | "private") || spec.starts_with("//"),
+                    "invalid package specification {spec}"
+                );
+            }
+            specs.push(json!({"repo":repo,"packages":packages}));
+            queue.extend(rule.edge("includes").iter().map(|s| self.provider_key(s)));
+        }
+        Ok(json!(specs))
+    }
     // ctx.files is flattened. Keep each label's own file set for DefaultInfo.
     pub(super) fn target_inputs(&self, n: &Rule) -> Result<J> {
         let mut info = json!({});
@@ -37,6 +66,9 @@ impl Mapping<'_> {
                     .map(|rule| rule.kind.as_str())
                 {
                     Some("constraint_value") => entry["constraint"] = json!(provider),
+                    Some("package_group") => {
+                        entry["package_specs"] = self.package_specs(provider)?
+                    }
                     Some("platform") => entry["platform"] = json!(provider),
                     _ => {}
                 }
