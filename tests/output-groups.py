@@ -19,8 +19,14 @@ def _export_file(ctx):
 export_file = rule(implementation=_export_file, attrs={"src":attr.label()})
 
 Flags = provider(fields=["words"])
+_SHARED = depset(["shared"], transitive=None, order="topological")
+_EMPTY = depset()
 def _flags(ctx):
-    shared = depset(["shared"], transitive=None, order="topological")
+    shared = _SHARED
+    if _EMPTY or type(_EMPTY) != "depset":
+        fail("bad frozen empty depset")
+    if depset() or depset(transitive=[depset()]) or not shared or not depset(transitive=[shared]):
+        fail("bad depset truth value")
     if depset(direct=None, transitive=[shared]).to_list() != ["shared"]:
         fail("None should be treated as an omitted depset argument")
     words = depset(["first"], transitive=[

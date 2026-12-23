@@ -55,7 +55,15 @@ impl Mapping<'_> {
                     .nodes
                     .get(provider)
                     .is_some_and(|r| r.kind == "source");
-                let mut entry = json!({"key":provider,"label":requested,"spec":raw,"files":files,"source":source});
+                // Target.label identifies the actual dependency, while
+                // location expansion still accepts the original attribute.
+                let visible = self
+                    .loader
+                    .nodes
+                    .get(provider)
+                    .and_then(|r| r.attrs["_forge_original_label"].as_str())
+                    .unwrap_or(provider);
+                let mut entry = json!({"key":provider,"label":visible,"spec":raw,"files":files,"source":source});
                 if !platform::MACOS && provider == "@bazel_tools//tools/osx:current_xcode_config" {
                     entry["xcode_unavailable"] = true.into();
                 }

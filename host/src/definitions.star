@@ -120,7 +120,7 @@ def depset(direct = [], order = "default", transitive = []):
         values = list(reversed(values))
     def to_list():
         return list(values)
-    return struct(_forge_depset = True, order = order, to_list = to_list)
+    return forge_depset(order, to_list, bool(values))
 
 # rules_python uses a full regular expression match for importable names.
 def _is_singleton_depset(files):

@@ -125,6 +125,7 @@ owner = rule(implementation=_owner)
 """)
     (dep / "BUILD").write_text('''load(":owner.bzl", "owner")
 owner(name="library")
+alias(name="indirect", actual=":library")
 exports_files(["value.py","other.txt"])''')
     (dep / "value.py").write_text("dep")
     (dep / "other.txt").write_text("ignored")
@@ -139,7 +140,7 @@ def _impl(ctx):
         fail("bad module match")
     ctx.actions.write(ctx.outputs.out, ctx.attr.text + files.instrumented_files.to_list()[0].basename)
 base = rule(implementation=_impl, attrs={
-    "_library": attr.label(default=Label("//:library")),
+    "_library": attr.label(default=Label("//:indirect")),
     "srcs": attr.label_list(mandatory=True),
     "text": attr.string(mandatory=True),
     "out": attr.output(mandatory=True),

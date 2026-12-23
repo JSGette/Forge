@@ -87,3 +87,44 @@ impl<'v> StarlarkValue<'v> for Groups<'v> {
             .collect()
     }
 }
+
+/// A depset is false when it has no elements. Keep its conversion closure
+/// private so callers can only mutate fresh copies of the flattened list.
+#[derive(
+    Debug,
+    ProvidesStaticType,
+    Trace,
+    Allocative,
+    NoSerialize,
+    StarlarkPagablePanic,
+    starlark::values::Freeze,
+)]
+pub(super) struct Depset<V> {
+    pub order: V,
+    pub to_list: V,
+    pub nonempty: bool,
+}
+impl<V> std::fmt::Display for Depset<V> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("depset")
+    }
+}
+#[starlark_value(type = "depset")]
+impl<'v, V: ValueLike<'v>> StarlarkValue<'v> for Depset<V>
+where
+    Self: ProvidesStaticType<'v>,
+{
+    fn to_bool(&self) -> bool {
+        self.nonempty
+    }
+    fn get_attr(&self, name: &str, _heap: Heap<'v>) -> Option<Value<'v>> {
+        match name {
+            "order" => Some(self.order.to_value()),
+            "to_list" => Some(self.to_list.to_value()),
+            _ => None,
+        }
+    }
+    fn dir_attr(&self) -> Vec<String> {
+        vec!["order".into(), "to_list".into()]
+    }
+}

@@ -311,16 +311,24 @@ pub(crate) fn bazel_json(builder: &mut GlobalsBuilder) {
 
 #[starlark_module]
 pub(crate) fn shared_bindings(builder: &mut GlobalsBuilder) {
+    fn forge_depset<'v>(
+        order: Value<'v>,
+        to_list: Value<'v>,
+        nonempty: bool,
+        heap: starlark::values::Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
+        Ok(heap.alloc_complex(target::Depset {
+            order,
+            to_list,
+            nonempty,
+        }))
+    }
     fn r#type<'v>(
         #[starlark(require = pos)] value: Value<'v>,
         heap: starlark::values::Heap<'v>,
     ) -> anyhow::Result<String> {
         if value.get_type() == "struct" {
-            for (marker, kind) in [
-                ("_forge_depset", "depset"),
-                ("_forge_file", "File"),
-                ("_forge_runfiles", "runfiles"),
-            ] {
+            for (marker, kind) in [("_forge_file", "File"), ("_forge_runfiles", "runfiles")] {
                 if value.has_attr(marker, heap) {
                     return Ok(kind.to_owned());
                 }
