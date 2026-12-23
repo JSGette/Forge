@@ -168,7 +168,7 @@ with tempfile.TemporaryDirectory() as work:
 def _split(ctx):
     f = ctx.actions.declare_file("debug")
     ctx.actions.write(f, "symbols")
-    return [DefaultInfo(files=depset(ctx.files.srcs)), OutputGroupInfo(debug=depset([f]))]
+    return [DefaultInfo(files=depset(ctx.files.srcs)), OutputGroupInfo(debug=depset([f]), sources=depset(ctx.files.srcs))]
 split = rule(implementation=_split, attrs={"srcs":attr.label_list()})
 ''')
     (src / "BUILD").write_text('''
@@ -177,6 +177,7 @@ genrule(name="gen", outs=["made"], cmd="echo generated > $@")
 split(name="splitter", srcs=["input", ":gen"])
 genrule(name="concat", srcs=[":splitter"], outs=["both"], cmd="cat $(SRCS) > $@")
 filegroup(name="symbols", srcs=[":splitter"], output_group="debug")
+filegroup(name="original", srcs=[":splitter"], output_group="sources")
 ''')
     def build(target, *args):
         path = Path(subprocess.check_output([forge, "build", "//:" + target,
@@ -187,4 +188,5 @@ filegroup(name="symbols", srcs=[":splitter"], output_group="debug")
     assert build("splitter", "--output_groups=debug") == {"debug":"symbols"}
     assert build("concat") == {"both":"originalgenerated\n"}
     assert build("symbols") == {"debug":"symbols"}
+    assert build("splitter", "--output_groups=sources") == build("original") == {"input":"original","made":"generated\n"}
 print("Forwarded defaults with output groups passed")

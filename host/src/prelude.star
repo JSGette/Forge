@@ -51,6 +51,11 @@ def transition(implementation, inputs, outputs):
         return value[0]
     return apply
 
+def config_feature_flag(name, allowed_values, default_value = None, **kwargs):
+    if default_value != None and default_value not in allowed_values:
+        fail("invalid default for feature flag " + name)
+    forge_record("config_feature_flag", dict(kwargs, name = name, allowed_values = allowed_values, build_setting_default = default_value), {"build_setting_default":"string", "allowed_values":"string_list"}, None)
+
 def label_flag(name, build_setting_default, **kwargs):
     forge_record("alias", dict(name = name, actual = build_setting_default, _forge_label_setting = True), {}, None)
 
@@ -109,6 +114,12 @@ def _requirements(toolchains, constraints = []):
 
 def rule(implementation, attrs = {}, **kwargs):
     origin, func, kind = forge_definition(implementation)
+    attrs = dict(attrs)
+    for sub in kwargs.get("subrules", []):
+        for name, spec in sub(_forge_declaration = True).items():
+            if not name.startswith("_") or "_forge_sr" + name in attrs:
+                fail("invalid or duplicate subrule dependency " + name)
+            attrs["_forge_sr" + name] = spec
     schema = {k: a[0] for k, a in attrs.items()}
     implicit = kwargs.get("outputs") or {}
     if type(implicit) == "dict":
@@ -324,6 +335,16 @@ def make_args():
 
 def _edge_info(edge, providers, owners):
     info = dict(providers.get(edge["key"], {}))
+    # The built-in group contains no packages. The C++ toolchain carries
+    # this provider even for targets that never disable header checks.
+    if edge["key"] == "@bazel_tools//tools/build_defs/cc/whitelists/parse_headers_and_layering_check:disabling_parse_headers_and_layering_check_allowed":
+        info[PackageSpecificationInfo] = PackageSpecificationInfo(contains = lambda label: False)
+    if edge.get("xcode_unavailable"):
+        info[apple_common.XcodeVersionConfig] = apple_common.XcodeVersionConfig(
+            xcode_version = lambda: None,
+            minimum_os_for_platform_type = lambda platform_type: None,
+            sdk_version_for_platform = lambda platform: None,
+        )
     if "constraint" in edge:
         info[platform_common.ConstraintValueInfo] = platform_common.ConstraintValueInfo(label = forge_label_value(edge["constraint"]))
     if DefaultInfo not in info:
@@ -378,13 +399,13 @@ def apply_aspect(impl, nodes, providers, owners):
         results[label] = provided
     return results
 
-def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindings, edges, label, providers, variables, aspects):
+def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindings, edges, label, providers, variables, aspects, bzlmod_enabled):
     files = {}
     single = {}
     repo, package = _owner_package(pkg)
     visible_label = values.get("_forge_original_label", label)
     target = forge_label_value("@@" + repo + "//" + package + ":" + visible_label.rsplit(":", 1)[1] if repo else visible_label)
-    attrs = {"name": target.name}
+    attrs = {"name": target.name, "features": values.get("features", []), "tags": values.get("tags", []), "testonly": values.get("testonly", False)}
     outputs = {}
     declared = {}
     bin_dir = "bazel-out/forge/bin"
@@ -545,20 +566,46 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
     def write(output, content, is_executable = False):
         text = "\n".join(content.items) + "\n" if hasattr(content, "items") else content
         commands.append(dict(mnemonic = "Write", text = text, executable = is_executable, outputs = [path(output)]))
-    def expand_template(template, output, substitutions = {}, is_executable = False):
+    def template_dict():
+        entries = {}
+        def add(key, value):
+            entries[key] = value
+            return result
+        def add_joined(key, values, *, join_with, map_each, format_joined = None, uniquify = False, allow_closure = False):
+            args = make_args()
+            args.add_joined(values, join_with = join_with, map_each = map_each, format_joined = format_joined, uniquify = uniquify, omit_if_empty = False)
+            return add(key, args.items[0])
+        result = struct(entries = entries, add = add, add_joined = add_joined)
+        return result
+    def expand_template(template, output, substitutions = {}, is_executable = False, computed_substitutions = None):
+        substitutions = dict(substitutions)
+        if computed_substitutions != None:
+            substitutions.update(computed_substitutions.entries)
         commands.append(dict(mnemonic = "TemplateExpand", template = template.path, inputs = [template.path], substitutions = substitutions, executable = is_executable, outputs = [output.path]))
     def symlink(output, target_file = None, target_path = None, is_executable = False, progress_message = None, **kwargs):
         if target_file == None or target_path != None or kwargs:
             fail("symlink requires a declared target_file")
         commands.append(dict(mnemonic = "Symlink", link = target_file.path, executable = is_executable, inputs = [target_file.path], outputs = [output.path]))
-    actions = struct(run = run, run_shell = run_shell, write = write, args = make_args, declare_file = declare_file, expand_template = expand_template, symlink = symlink)
-    result = impl(struct(
+    actions = struct(template_dict = template_dict, run = run, run_shell = run_shell, write = write, args = make_args, declare_file = declare_file, expand_template = expand_template, symlink = symlink)
+    ctx = struct(
         label = target,
         workspace_name = "_main",
+        _bzlmod_enabled = bzlmod_enabled,
         expand_make_variables = expand_make_variables,
-        configuration = struct(coverage_enabled = False, is_tool_configuration = _is_tool_configuration, runfiles_enabled = lambda: True),
-        features = values.get("features", []),
-        disabled_features = [],
+        configuration = struct(coverage_enabled = False, is_tool_configuration = _is_tool_configuration, runfiles_enabled = lambda: True, is_sibling_repository_layout = lambda: False, stamp_binaries = lambda: False),
+        fragments = struct(cpp = struct(
+            force_pic = lambda: False,
+            minimum_os_version = lambda: None,
+            compilation_mode = lambda: variables["COMPILATION_MODE"],
+            apple_generate_dsym = False,
+            _dont_enable_host_nonhost = False,
+            fdo_instrument = lambda: None,
+            cs_fdo_instrument = lambda: None,
+            _fdo_prefetch_hints_label = None,
+        )),
+        coverage_instrumented = lambda target = None: False,
+        features = [f for f in attrs["features"] if not f.startswith("-")],
+        disabled_features = [f[1:] for f in attrs["features"] if f.startswith("-")],
         target_platform_has_constraint = lambda value: str(value.label) in bindings.get("target_constraints", []),
         build_setting_value = values.get("build_setting_default"),
         var = variables,
@@ -574,7 +621,10 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
         executable = struct(**single),
         attr = struct(**attrs),
         outputs = struct(**outputs),
-    ))
+    )
+    forge_set_subrule_context(ctx)
+    result = impl(ctx)
+    forge_set_subrule_context(None)
     provided = {}
     if type(result) == "struct":
         result = [result]

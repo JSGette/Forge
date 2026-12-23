@@ -35,7 +35,7 @@ impl<'v> StarlarkValue<'v> for UnmatchedSelect {}
 const NATIVE: &str = "sh_binary sh_library sh_test forge_toolchain cc_toolchain_suite alias filegroup genrule genquery config_setting package_group platform toolchain_type constraint_setting constraint_value toolchain test_suite environment";
 const EDGES: &str = "tests src srcs deps hdrs textual_hdrs implementation_deps runtime_deps resources exports tools actual data plugins exported_plugins jars proto embed embedsrcs tool cdeps input shared_library dynamic_deps";
 const RUST_ATTR: &str = "crate proc_macro_deps rustc_env_files rustc_env aliases build_script_env build_script_env_files links version use_libtest_harness";
-const ATTR: &str = "tags size output_group _forge_platform values flag_values define_values compile_data crate_features crate_name edition rustc_flags out outs cmd cmd_bash main_class processor_class linkshared linkopts copts conlyopts defines content is_executable crate_root strip_import_prefix import_prefix strip_prefix executable resource_strip_prefix includes local_defines dev_build importpath importmap gotags gc_linkopts gc_goopts x_defs cgo basename args main cppopts cxxopts clinkopts importpath_aliases shared_lib_name core toolchain toolchain_type target_settings exec_compatible_with target_compatible_with constraint_values parents constraint_setting exec_properties toolchains executables";
+const ATTR: &str = "tags features testonly size output_group _forge_platform values flag_values define_values compile_data crate_features crate_name edition rustc_flags out outs cmd cmd_bash main_class processor_class linkshared linkopts copts conlyopts defines content is_executable crate_root strip_import_prefix import_prefix strip_prefix executable resource_strip_prefix includes local_defines dev_build importpath importmap gotags gc_linkopts gc_goopts x_defs cgo basename args main cppopts cxxopts clinkopts importpath_aliases shared_lib_name core toolchain toolchain_type target_settings exec_compatible_with target_compatible_with constraint_values parents constraint_setting exec_properties toolchains executables";
 pub fn label(pkg: &str, n: &str) -> String {
     if n.starts_with('@') || n.starts_with("//") && n.contains(':') {
         n.to_owned()
@@ -207,6 +207,7 @@ impl Settings {
 }
 #[derive(ProvidesStaticType, Default)]
 struct ContextData {
+    next_closure: RefCell<usize>,
     metadata: RefCell<Vec<String>>,
     settings: Settings,
     flags: Flags,
@@ -254,6 +255,11 @@ pub(crate) fn is_package_dir(
     Ok(false)
 }
 
+#[derive(ProvidesStaticType)]
+struct RuleMappings<'a>(
+    &'a std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
+);
+
 #[starlark_module]
 pub(crate) fn shared_bindings(builder: &mut GlobalsBuilder) {
     fn r#type<'v>(
@@ -272,6 +278,68 @@ pub(crate) fn shared_bindings(builder: &mut GlobalsBuilder) {
             }
         }
         Ok(value.get_type().to_owned())
+    }
+    fn forge_check_private_api(
+        allowlist: Value,
+        #[starlark(default = 1)] depth: i32,
+        eval: &mut Evaluator,
+    ) -> anyhow::Result<NoneType> {
+        let span = eval
+            .call_stack_nth_location(depth.try_into()?)
+            .context("missing private API caller")?;
+        let path = span.filename().rsplit_once('/').map_or("", |v| v.0);
+        let (repo, package) = bzlmod::external_path(path).unwrap_or(("", path));
+        let module = repo.split('+').next().unwrap();
+        let allowed: Vec<(String, String)> = serde_json::from_value(allowlist.to_json_value()?)?;
+        ensure!(
+            allowed
+                .iter()
+                .any(|(name, prefix)| (name == repo || name == module)
+                    && (prefix.is_empty()
+                        || package == prefix
+                        || package
+                            .strip_prefix(prefix)
+                            .is_some_and(|suffix| suffix.starts_with('/')))),
+            "private API is not visible to {}",
+            span.filename()
+        );
+        Ok(NoneType)
+    }
+    // A module is local to one analysis session. Expose the active context
+    // to frozen subrule closures only during the enclosing rule call.
+    fn forge_subrule_context<'v>(eval: &mut Evaluator<'v, '_, '_>) -> anyhow::Result<Value<'v>> {
+        eval.module()
+            .get("forgeActiveContext")
+            .filter(|v| !v.is_none())
+            .context("subrule outside rule analysis")
+    }
+    fn forge_repo_manifest(repositories: Value, eval: &mut Evaluator) -> anyhow::Result<String> {
+        let maps = eval
+            .extra
+            .and_then(|v| v.downcast_ref::<RuleMappings>())
+            .context("no repository mappings")?
+            .0;
+        let mut repos: BTreeSet<String> = serde_json::from_value(repositories.to_json_value()?)?;
+        repos.insert(String::new());
+        let mut text = String::new();
+        for src in &repos {
+            if let Some(mapping) = maps.get(src) {
+                for (name, dest) in mapping {
+                    if !name.is_empty() && repos.contains(dest) {
+                        let dest = if dest.is_empty() { "_main" } else { dest };
+                        text.push_str(&format!("{src},{name},{dest}\n"));
+                    }
+                }
+            }
+        }
+        Ok(text)
+    }
+    fn forge_exec_os() -> anyhow::Result<&'static str> {
+        Ok(if platform::MACOS {
+            "osx"
+        } else {
+            std::env::consts::OS
+        })
     }
     fn forge_regex_match(value: &str, pattern: &str) -> anyhow::Result<bool> {
         // Java's (?U) enables Unicode classes, the default in Rust regex.
@@ -305,6 +373,13 @@ fn bindings(builder: &mut GlobalsBuilder) {
         Ok(value.to_str())
     }
 
+    fn forge_set_subrule_context<'v>(
+        ctx: Value<'v>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<NoneType> {
+        eval.module().set("forgeActiveContext", ctx);
+        Ok(NoneType)
+    }
     fn forge_target<'v>(
         label: &str,
         providers: Value<'v>,
@@ -334,13 +409,23 @@ fn bindings(builder: &mut GlobalsBuilder) {
             .map(|p| p.name)
             .collect())
     }
-    fn forge_definition(
-        implementation: Value,
-        eval: &mut Evaluator,
+    fn forge_definition<'v>(
+        implementation: Value<'v>,
+        eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Vec<String>> {
         let n = implementation
             .function_name()
             .context("expected function")?;
+        // Closures from rule factories do not have a module-level symbol.
+        // Freeze each captured environment in the calling definition module.
+        if n == "lambda" {
+            let module = eval.module();
+            let mut index = context(eval).next_closure.borrow_mut();
+            let symbol = format!("__forge_lambda_{}", *index);
+            *index += 1;
+            module.set(&symbol, implementation);
+            return Ok(vec![context(eval).path.clone(), symbol, n.to_owned()]);
+        }
         let base = n.trim_matches('_');
         // A macro can forward an implementation from a different .bzl
         // file. The callback belongs to the defining module.
@@ -895,6 +980,7 @@ impl Loader {
         .with(bindings)
         .build();
         let mut prelude = concat!(
+            include_str!("cc.star"),
             include_str!("definitions.star"),
             include_str!("prelude.star")
         )
@@ -983,31 +1069,8 @@ impl Loader {
         for l in ast.loads() {
             let spec = l.module_id;
             let k = self.load_label(p, &label(p, spec))?;
-            // These legacy built-in module paths moved to rules_cc. Use the
-            // requesting module's declared dependency when available.
-            let k = if !self.resolution.adapters.bazel && k.starts_with("@bazel_tools//") {
-                let owner = bzlmod::external_path(p).map_or("", |v| v.0);
-                let replacement = match k.as_str() {
-                    "@bazel_tools//tools/build_defs/cc:action_names.bzl" => {
-                        Some("@rules_cc//cc:action_names.bzl")
-                    }
-                    "@bazel_tools//tools/cpp:cc_toolchain_config_lib.bzl" => {
-                        Some("@rules_cc//cc:cc_toolchain_config_lib.bzl")
-                    }
-                    _ => None,
-                };
-                if let Some(target) = replacement
-                    && let Some(cc) = self
-                        .resolution
-                        .maps
-                        .get(owner)
-                        .and_then(|m| m.get("rules_cc"))
-                    && cc != owner
-                {
-                    self.load_label(p, target)?
-                } else {
-                    k
-                }
+            let k = if let Some(target) = self.resolution.legacy_cc_load(p, &k) {
+                self.load_label(p, target)?
             } else {
                 k
             };
@@ -1427,7 +1490,9 @@ impl Loader {
         let run = self.base.get("record_commands")?;
         {
             let h = module.heap();
+            let mappings = RuleMappings(&self.resolution.maps);
             let mut ev = Evaluator::new(module);
+            ev.extra = Some(&mappings);
             let mut aspects = HashMap::new();
             if let Some(fields) = r.attrs["_forge_aspects"].as_object() {
                 let apply = self.base.get("apply_aspect")?;
@@ -1480,6 +1545,7 @@ impl Loader {
                     variables
                 }),
                 h.alloc(starlark::values::dict::AllocDict(aspects)),
+                Value::new_bool(!self.resolution.maps.is_empty()),
             ];
             ev.eval_function(h.access_owned_frozen_value(&run), &args, &[])
                 .map_err(|e| anyhow!("{e}"))?

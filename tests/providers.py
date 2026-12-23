@@ -336,3 +336,105 @@ filegroup(name="flags", srcs=[":off",":on"])
     bad = subprocess.run(cmd, capture_output=True, text=True)
     assert bad.returncode and "expected bool build_setting_default" in bad.stderr, bad
 print("Boolean build setting tests passed")
+
+# Private C++ calls use the package of the calling .bzl, with component boundaries.
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    pkg = src / "consumer"
+    pkg.mkdir()
+    (pkg / "rules.bzl").write_text("""
+def checked(prefix):
+    api = cc_common.internal_DO_NOT_USE()
+    api.check_private_api(allowlist=[("", prefix)])
+    own = api.create_header_info(modular_public_headers=["a.h"])
+    exported = api.create_header_info(modular_public_headers=["b.h"])
+    dep = api.create_header_info(modular_public_headers=["c.h"])
+    return api.create_header_info_with_deps(header_info=own, deps=[dep, exported], merged_deps=[exported])
+def _headers(ctx):
+    ctx.actions.write(ctx.outputs.out, ",".join(checked(ctx.attr.prefix).modular_public_headers))
+headers = rule(implementation=_headers, attrs={"prefix":attr.string(), "out":attr.output()})
+""")
+    (pkg / "BUILD").write_text('''load(":rules.bzl", "headers")
+config_feature_flag(name="flag",allowed_values=["on","off"],default_value="on")
+config_setting(name="enabled", flag_values={":flag":"on"})
+headers(name="allowed",out="list",prefix=select({":enabled":"consumer","//conditions:default":"wrong"}))
+headers(name="denied",out="hidden",prefix="cons")
+''')
+    opts = ["--src", src, "--cache", src / "cache", "--offline", "--adapters=none"]
+    out = Path(subprocess.check_output([forge, "build", "//consumer:allowed", *opts], text=True).strip())
+    assert (out / "list").read_text() == "a.h,b.h"
+    bad = subprocess.run([forge, "build", "//consumer:denied", *opts], capture_output=True, text=True)
+    assert bad.returncode and "private API is not visible" in bad.stderr, bad.stderr
+print("Header provider and feature flag tests passed")
+
+# Distinct closures returned by one factory must retain their captures.
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    (src / "rules.bzl").write_text("""
+def make(word):
+    return rule(implementation=lambda ctx: ctx.actions.write(ctx.outputs.out, word), attrs={"out":attr.output()})
+first, second = make("one"), make("two")
+""")
+    (src / "BUILD").write_text('''load(":rules.bzl", "first", "second")
+first(name="a",out="x")
+second(name="b",out="y")
+genrule(name="both",srcs=[":a",":b"],outs=["xy"],cmd="cat $(SRCS) > $@")
+''')
+    opts = ["--src", src, "--cache", src / "cache", "--offline", "--adapters=none"]
+    out = Path(subprocess.check_output([forge, "build", "//:both", *opts], text=True).strip())
+    assert (out / "xy").read_text() == "onetwo"
+print("Captured rule implementation tests passed")
+
+# Feature implications, alternate requirements, and tool restrictions.
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    (src / "features.bzl").write_text("""
+def feature(name, implies=[], requires=[]):
+    return struct(name=name, implies=implies, requires=[struct(features=r) for r in requires], flag_sets=[], env_sets=[])
+def tool(path, required):
+    return struct(path=path, tool=None, with_features=[struct(features=required, not_features=[])], execution_requirements=[])
+def _probe(ctx):
+    f = feature("default", ["impl"])
+    impl = feature("impl", requires=[["missing"], ["mode"]])
+    common = dict(expand_if_not_available=None, expand_if_true=None, expand_if_false=None, expand_if_equal=None)
+    child = struct(iterate_over=None, expand_if_available="includes.name", flags=["-I%{includes.name}", "%%"], flag_groups=[], **common)
+    group = struct(iterate_over="includes", expand_if_available="includes", flags=[], flag_groups=[child], **common)
+    flags = struct(with_features=[], flag_groups=[group])
+    action = struct(action_name="compile", implies=[], tools=[tool("opt", ["impl"]), tool("base", [])], flag_sets=[flags])
+    info = struct(_features_DO_NOT_USE=[f, impl, feature("mode")], _action_configs_DO_NOT_USE=[action])
+    tc = cc_common.internal_DO_NOT_USE().cc_toolchain_features(toolchain_config_info=info, tools_directory="tools")
+    enabled = tc.configure_features(requested_features=["compile", "default"] + ctx.features)
+    if enabled.is_requested("impl") or not enabled.is_enabled("impl") or ctx.disabled_features != ["bad"]:
+        fail("bad requested features")
+    args = cc_common.get_memory_inefficient_command_line(feature_configuration=enabled, action_name="compile", variables={"includes":[struct(name="one"),struct(name="two")]})
+    if args != ["-Ione", "%", "-Itwo", "%"]:
+        fail("bad C++ flags " + str(args))
+    disabled = tc.configure_features(requested_features=["compile", "default"])
+    if disabled.is_enabled("default") or disabled.is_enabled("impl"):
+        fail("unsatisfied feature enabled")
+    ctx.actions.write(ctx.outputs.out, " ".join([cc_common.get_tool_for_action(feature_configuration=c, action_name="compile") for c in [enabled, disabled]]))
+probe = rule(implementation=_probe, attrs={"out":attr.output()})
+""")
+    (src / "BUILD").write_text('load(":features.bzl","probe")\nprobe(name="probe",features=["mode","-bad"],out="tool")\n')
+    opts = ["--src", src, "--cache", src / "cache", "--offline", "--adapters=none"]
+    out = Path(subprocess.check_output([forge, "build", "//:probe", *opts], text=True).strip())
+    assert (out / "tool").read_text() == "tools/opt tools/base"
+print("Native C++ tool selection tests passed")
+
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    (src / "seed").write_text("ok")
+    (src / "sub.bzl").write_text("""
+def _copy(ctx, dst, *, _input):
+    src = _input[DefaultInfo].files.to_list()[0]
+    ctx.actions.run_shell(inputs=[src], outputs=[dst], arguments=[src,dst], command='cat "$1" > "$2"')
+copy = subrule(implementation=_copy, attrs={"_input":attr.label(default=":seed",allow_single_file=True)})
+def _emit(ctx):
+    copy(ctx.outputs.out)
+emit = rule(implementation=_emit, subrules=[copy], attrs={"out":attr.output()})
+""")
+    (src / "BUILD").write_text('load(":sub.bzl","emit")\nemit(name="copy",out="out")\n')
+    opts = ["--src", src, "--cache", src / "cache", "--offline", "--adapters=none"]
+    out = Path(subprocess.check_output([forge, "build", "//:copy", *opts], text=True).strip())
+    assert (out / "out").read_text() == "ok"
+print("Subrule tests passed")

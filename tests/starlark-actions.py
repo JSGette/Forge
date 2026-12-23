@@ -24,8 +24,12 @@ def _pair(ctx):
         fail("bad file metadata")
     ctx.actions.run_shell(inputs=depset([tmp]), outputs=[f, g],
         arguments=[tmp, f, g], command='cat "$1" > "$2"; echo second > "$3"')
+    if ctx.attr.src.label.name != "demo.in" or ctx.attr.src.label.package != "pkg":
+        fail("bad source label")
+    computed = ctx.actions.template_dict()
+    computed.add_joined("@mode@", depset([ctx.var["COMPILATION_MODE"]]), join_with=" ", map_each=lambda item: item)
     ctx.actions.expand_template(template=ctx.file.src, output=tmp,
-        substitutions={"@name@":ctx.attr.name, "@mode@":ctx.var["COMPILATION_MODE"]})
+        substitutions={"@name@":ctx.attr.name}, computed_substitutions=computed)
     ctx.actions.write(log, "hidden")
     return [DefaultInfo(files=depset([f,g,f])), Info(list=depset([g]))]
 pair = rule(implementation=_pair, attrs={

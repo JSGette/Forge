@@ -43,6 +43,11 @@ def transition(implementation, inputs, outputs):
         fail("transitions require a BUILD configuration")
     return apply
 
+def aspect(implementation, **kwargs):
+    def apply(*args, **kwargs):
+        fail("aspects require a BUILD configuration")
+    return apply
+
 def rule(implementation, **kwargs):
     def instantiate(**attrs):
         fail("BUILD rules cannot be instantiated during module resolution")

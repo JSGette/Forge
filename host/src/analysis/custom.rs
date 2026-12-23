@@ -27,6 +27,9 @@ impl Mapping<'_> {
                     .get(provider)
                     .is_some_and(|r| r.kind == "source");
                 let mut entry = json!({"key":provider,"label":requested,"spec":raw,"files":files,"source":source});
+                if !platform::MACOS && provider == "@bazel_tools//tools/osx:current_xcode_config" {
+                    entry["xcode_unavailable"] = true.into();
+                }
                 if self
                     .loader
                     .nodes
@@ -279,22 +282,68 @@ impl Mapping<'_> {
             .as_object()
             .context("invalid output groups")?;
         if !groups.is_empty() {
+            let mut selected_groups = json!({});
+            let mut reachable = None;
             for (name, files) in groups {
                 ensure!(
                     name != "default" && !name.is_empty(),
                     "invalid output group {name:?}"
                 );
+                let mut selected = IndexSet::new();
                 for path in strings(files) {
-                    ensure!(
-                        producers.contains_key(&path),
-                        "undeclared file {path} in group {name}"
-                    );
-                    published.insert(path);
+                    if producers.contains_key(&path) {
+                        published.insert(path.clone());
+                        selected.insert(path);
+                        continue;
+                    }
+                    // Output groups can re-export source and generated files
+                    // from transitive providers, e.g. compilation prerequisites.
+                    if !available.contains(&path) {
+                        let closure = reachable.get_or_insert_with(|| {
+                            let mut seen = HashSet::new();
+                            let mut stack: Vec<_> = n.edges.values().flatten().collect();
+                            let mut files = HashSet::new();
+                            while let Some(dep) = stack.pop() {
+                                if seen.insert(dep) {
+                                    let Some(node) = self.loader.nodes.get(dep) else {
+                                        continue;
+                                    };
+                                    stack.extend(node.edges.values().flatten());
+                                    files.extend(self.files(dep));
+                                    if let Some(paths) = self.multi.get(dep) {
+                                        files.extend(paths.iter().cloned());
+                                    }
+                                }
+                            }
+                            files
+                        });
+                        ensure!(
+                            closure.contains(&path),
+                            "undeclared file {path} in group {name}"
+                        );
+                    }
+                    if is_root {
+                        let rel = path.strip_prefix(BIN).unwrap_or(&path);
+                        let dest = format!("{BIN}{rel}");
+                        ensure!(
+                            rel.split('/').all(|c| !matches!(c, "" | "." | ".."))
+                                && !declared.contains(&dest)
+                                && (action["copies"][&dest].is_null()
+                                    || action["copies"][&dest] == path),
+                            "invalid forwarded output {path}"
+                        );
+                        action["copies"][&dest] = json!(path);
+                        published.insert(dest.clone());
+                        selected.insert(dest);
+                    } else {
+                        selected.insert(path);
+                    }
                 }
+                selected_groups[name] = json!(selected);
             }
             self.output_groups
-                .insert(n.key.clone(), result["groups"].clone());
-            action["output_groups"] = result["groups"].take();
+                .insert(n.key.clone(), result["groups"].take());
+            action["output_groups"] = selected_groups;
             action["default_outputs"] = json!(published_defaults);
             action["named_outputs"] = result["predeclared"].take();
         }

@@ -75,6 +75,20 @@ impl Resolution {
         }
         src.join(p)
     }
+    // Resolve the legacy module paths consistently in repository and BUILD loads.
+    pub(crate) fn legacy_cc_load(&self, from: &str, request: &str) -> Option<&'static str> {
+        let target = match request {
+            "@bazel_tools//tools/build_defs/cc:action_names.bzl" => {
+                "@rules_cc//cc:action_names.bzl"
+            }
+            "@bazel_tools//tools/cpp:cc_toolchain_config_lib.bzl" => {
+                "@rules_cc//cc:cc_toolchain_config_lib.bzl"
+            }
+            _ => return None,
+        };
+        let owner = external_path(from).map_or("", |v| v.0);
+        (!self.adapters.bazel && self.maps.get(owner)?.get("rules_cc")? != owner).then_some(target)
+    }
     pub fn remap(&self, from: &str, request: &str) -> Result<String> {
         if self.adapters.bazel
             && let Some(local) = bazel::remap(request)

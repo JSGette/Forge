@@ -23,9 +23,16 @@ def provider(doc = None, fields = None, init = None, **kwargs):
 PackageSpecificationInfo = provider()
 RunEnvironmentInfo = provider(fields = ["environment", "inherited_environment"])
 
-def subrule(implementation, **kwargs):
+def subrule(implementation, attrs = {}, **kwargs):
     def invoke(*args, **kw):
-        fail("subrule execution is unsupported")
+        if kw.get("_forge_declaration"):
+            return attrs
+        ctx = forge_subrule_context()
+        for name in attrs:
+            if name in kw:
+                fail("cannot override subrule dependency " + name)
+            kw[name] = getattr(ctx.attr, "_forge_sr" + name)
+        return implementation(ctx, *args, **kw)
     return invoke
 
 def macro(implementation, attrs = {}, inherit_attrs = None, **kwargs):
@@ -91,7 +98,18 @@ def _label_runfiles_path(label):
         return label.package
     return "../" + label.repo_name + ("/" + label.package if label.package else "")
 
+def _is_shared_library(file):
+    return file.extension in ["so", "dll", "dylib", "pyd", "wasm", "xll"] or forge_regex_match(file.basename, r".+[.](so|dylib)([.][0-9][a-zA-Z0-9_]*)+")
+
+def _repo_mapping_manifest(ctx, runfiles, output):
+    repos = {file.owner.repo_name: True for file in runfiles.files.to_list()}
+    ctx.actions.write(output, forge_repo_manifest(repos.keys()))
+
 py_internal = struct(
+    stamp_binaries = lambda ctx: ctx.configuration.stamp_binaries(),
+    is_bzlmod_enabled = lambda ctx: ctx._bzlmod_enabled,
+    create_repo_mapping_manifest = _repo_mapping_manifest,
+    cc_helper = struct(is_valid_shared_library_artifact = _is_shared_library),
     regex_match = forge_regex_match,
     is_singleton_depset = _is_singleton_depset,
     get_label_repo_runfiles_path = _label_runfiles_path,
@@ -161,14 +179,46 @@ def _create_header_info(header_module = None, pic_header_module = None,
         separate_pic_module = separate_pic_module,
     )
 
+def _merge_header_info(header_info, deps, merged_deps):
+    # Re-exported headers are direct headers of the merged context. Ordinary
+    # dependency headers remain available through the transitive context.
+    def merge(name):
+        return depset(getattr(header_info, name) + [f for dep in merged_deps for f in getattr(dep, name)]).to_list()
+    return struct(
+        deps = list(deps),
+        header_module = header_info.header_module,
+        pic_header_module = header_info.pic_header_module,
+        modular_public_headers = merge("modular_public_headers"),
+        modular_private_headers = merge("modular_private_headers"),
+        textual_headers = merge("textual_headers"),
+        separate_module_headers = merge("separate_module_headers"),
+        separate_module = header_info.separate_module,
+        separate_pic_module = header_info.separate_pic_module,
+    )
+
 def _cc_snapshot(value):
     # Module evaluation freezes these copies with the rest of the module.
     return dict(value) if type(value) == "dict" else list(value)
 
 def _cc_internal():
-    return struct(create_header_info = _create_header_info, freeze = _cc_snapshot)
+    return struct(
+        exec_os = lambda ctx: forge_exec_os(),
+        check_private_api = forge_check_private_api,
+        create_header_info = _create_header_info,
+        create_header_info_with_deps = _merge_header_info,
+        freeze = _cc_snapshot,
+        cc_toolchain_features = _cc_features,
+        cc_toolchain_variables = lambda vars: dict(vars),
+    )
 
-cc_common = struct(internal_DO_NOT_USE = _cc_internal)
+cc_common = struct(
+    internal_DO_NOT_USE = _cc_internal,
+    get_memory_inefficient_command_line = lambda feature_configuration, action_name, variables: feature_configuration.command_line(action_name, variables),
+    get_environment_variables = lambda feature_configuration, action_name, variables: feature_configuration.environment(action_name, variables),
+    action_is_enabled = lambda feature_configuration, action_name: feature_configuration.action_enabled(action_name),
+    get_tool_for_action = lambda feature_configuration, action_name: feature_configuration.tool_path(action_name),
+    get_execution_requirements = lambda feature_configuration, action_name: feature_configuration.requirements(action_name),
+)
 
 InstrumentedFilesInfo = provider(fields = ["instrumented_files", "metadata_files"])
 

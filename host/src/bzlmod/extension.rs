@@ -282,6 +282,7 @@ impl Runtime<'_> {
                 "native = struct(bazel_version = {})\n{}",
                 serde_json::to_string(pin.trim())?,
                 concat!(
+                    include_str!("../cc.star"),
                     include_str!("../definitions.star"),
                     include_str!("extension.star")
                 )
@@ -301,6 +302,11 @@ impl Runtime<'_> {
             let dep = self
                 .resolution
                 .remap(pkg, &loader::label(pkg, l.module_id))?;
+            let dep = if let Some(target) = self.resolution.legacy_cc_load(pkg, &dep) {
+                self.resolution.remap(pkg, target)?
+            } else {
+                dep
+            };
             imports.insert(l.module_id.to_owned(), self.load(&dep)?);
         }
         let base = if builtin {
