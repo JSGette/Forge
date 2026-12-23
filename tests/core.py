@@ -106,6 +106,7 @@ genrule(name="choose",outs=["config"],cmd=select({
     assert configured() == "default"
     with (src / "BUILD").open("a") as out:
         out.write("""
+alias(name="debug_only",actual=select({":debug": Label("//:choose")}, no_match_error="requires debug"))
 config_setting(name="other",define_values={"other":"1"})
 genrule(name="amb",outs=["a"],cmd=select({
     ":debug":"echo debug > $@",
@@ -113,6 +114,9 @@ genrule(name="amb",outs=["a"],cmd=select({
     "//conditions:default":"echo default > $@",
 }))
 """)
+    assert configured() == "default"
+    assert "requires debug" in cli("//:debug_only", ok=False)
+    assert (Path(cli("build", "//:debug_only", "-c", "dbg")) / "config").read_text().strip() == "debug"
     assert "ambiguous select" in cli("//:amb","-c","dbg","--define=other=1",ok=False)
     assert cli("query", 'attr("tags", "unit", tests(//:all_tests))') == "//:fast"
     assert cli("query", "tests(//:all_tests)").splitlines() == ["//:fast", "//:slow"]

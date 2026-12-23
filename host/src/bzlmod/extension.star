@@ -1,6 +1,15 @@
 # Repository implementations are evaluated in Starlark. File publication and
 # archive verification stay in Rust and happen after evaluation succeeds.
-Label = forge_label_default
+Label = forge_extension_label
+
+# A shared .bzl may export both repository rules and BUILD rules.
+def visibility(value):
+    pass
+
+def rule(implementation, **kwargs):
+    def instantiate(**attrs):
+        fail("BUILD rules cannot be instantiated during module resolution")
+    return instantiate
 
 def repository_rule(implementation, attrs = {}, **kwargs):
     def instantiate(name, **options):
@@ -18,8 +27,12 @@ def repository_rule(implementation, attrs = {}, **kwargs):
         values.update(options)
         values["name"] = name
         files = {}
-        def create(path, content = "", executable = True, **kwargs):
-            files[path] = dict(content = content, executable = executable)
+        def create(path, content = "", executable = True, legacy_utf8 = True, **kwargs):
+            files[path] = dict(content = content, executable = executable, legacy_utf8 = legacy_utf8)
+        def extract_zip(archive, rename_files = {}):
+            files.update(json.decode(forge_repo("extract_zip", dict(path = archive, archive = files[archive], rename_files = rename_files))))
+        def delete(path):
+            return files.pop(path, None) != None
         def read(path, **kwargs):
             return json.decode(forge_repo("read", dict(path = path, files = files)))
         def template(path, template, substitutions = {}, executable = True, **kwargs):
@@ -63,7 +76,7 @@ def repository_rule(implementation, attrs = {}, **kwargs):
         def symlink(target, link_name):
             # Repository publication uses regular files. Snapshot text inputs.
             create(link_name, read(target), executable = False)
-        ctx = struct(patch = apply_patch, symlink = symlink, repo_metadata = metadata, which = which, getenv = getenv, os = os, report_progress = report_progress, path = path, attr = struct(**values), name = name, original_name = name, file = create, read = read, template = template, download = download, download_and_extract = extract, execute = execute)
+        ctx = struct(extract = extract_zip, delete = delete, patch = apply_patch, symlink = symlink, repo_metadata = metadata, which = which, getenv = getenv, os = os, report_progress = report_progress, path = path, attr = struct(**values), name = name, original_name = name, file = create, read = read, template = template, download = download, download_and_extract = extract, execute = execute)
         implementation(ctx)
         forge_emit_repository("generated", dict(name = name, files = files))
     return instantiate
@@ -91,9 +104,9 @@ def attr_type(default, is_label = False):
     def make(**kwargs):
         value = kwargs.get("default", default)
         if is_label and type(value) == "dict":
-            value = {k: forge_label_default(v) for k, v in value.items()}
+            value = {k: forge_label_default(str(v)) for k, v in value.items()}
         elif is_label and type(value) == "list":
-            value = [forge_label_default(v) for v in value]
+            value = [forge_label_default(str(v)) for v in value]
         elif is_label and type(value) == "string":
             value = forge_label_default(value)
         return struct(default = value, is_label = is_label, mandatory = kwargs.get("mandatory", False))

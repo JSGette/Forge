@@ -1,0 +1,82 @@
+"""Resolve named groups independently and validate action bindings."""
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+
+forge = Path(__file__).resolve().parents[1] / "forge"
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    (src / "MODULE.bazel").write_text('''module(name="example")
+register_execution_platforms("//:first", "//:second")
+register_toolchains("//:all")
+''')
+    (src / "defs.bzl").write_text('''
+def _tool(ctx):
+    return [platform_common.ToolchainInfo(text=ctx.attr.text)]
+tool = rule(implementation=_tool, attrs={"text":attr.string()})
+def _emit(ctx):
+    special = ctx.exec_groups["link"].toolchains
+    if special["//:optional"] != None:
+        fail("unexpected toolchain")
+    text = ctx.toolchains["//:type"].text + special["//:type"].text
+    ctx.actions.run_shell(
+        outputs=[ctx.outputs.out], command="printf " + text + " > " + ctx.outputs.out.path,
+        exec_group=ctx.attr.group, toolchain=ctx.attr.ty,
+    )
+emit = rule(implementation=_emit, attrs={
+    "out":attr.output(), "group":attr.string(default="link"), "ty":attr.string(default="//:type"),
+}, toolchains=["//:type"], exec_groups={
+    "link":exec_group(toolchains=[
+        "//:type", config_common.toolchain_type("//:optional", mandatory=False),
+    ], exec_compatible_with=["//:two"]),
+})
+def _empty(ctx):
+    values = [str(ctx.target_platform_has_constraint(c[platform_common.ConstraintValueInfo])) for c in ctx.attr.constraints]
+    ctx.actions.write(ctx.outputs.out, ",".join(values))
+empty = rule(implementation=_empty, attrs={"out":attr.output(), "constraints":attr.label_list()},
+             exec_groups={"empty":exec_group(exec_compatible_with=["//:two"])})
+''')
+    graph = src / "graph.json"
+    build = src / "BUILD"
+    declarations = '''
+load(":defs.bzl","emit","tool","empty")
+constraint_setting(name="setting")
+constraint_value(name="one",constraint_setting=":setting")
+constraint_value(name="two",constraint_setting=":setting")
+platform(name="first",constraint_values=[":one"])
+platform(name="second",constraint_values=[":two"])
+toolchain_type(name="type")
+toolchain_type(name="optional")
+tool(name="a",text="A")
+tool(name="b",text="B")
+toolchain(name="reg_a",toolchain_type=":type",toolchain=":a",exec_compatible_with=[":one"])
+toolchain(name="reg_b",toolchain_type=":type",toolchain=":b",exec_compatible_with=[":two"])
+emit(name="good",out="result")
+emit(name="bad",out="bad.txt",group="absent")
+emit(name="wrong",out="wrong.txt",ty="//:wrong")
+empty(name="plain",out="simple",constraints=[":one",":two"])
+'''
+    build.write_text(declarations)
+    def run(target, error=None, *flags):
+        p = subprocess.run([forge, "build", "//:" + target, "--src", src, "--cache", src / "cache",
+                            "--offline", "--adapters=none", "--dump", graph, *flags], capture_output=True, text=True)
+        if error:
+            assert p.returncode and error in p.stderr, p
+        else:
+            assert p.returncode == 0, p
+            return Path(p.stdout.strip())
+    assert (run("good") / "result").read_text() == "AB"
+    data = json.loads(graph.read_text())
+    selected = data["toolchains"]["//:good"]
+    assert selected["execution_platform"] == "//:first"
+    assert selected["exec_groups"]["link"]["execution_platform"] == "//:second"
+    step = next(a for a in data["actions"].values() if a["label"] == "//:good")["commands"][0]
+    assert step["execution_platform"] == "//:second" and step["exec_group"] == "link"
+    assert (run("plain") / "simple").read_text() == "False,False"
+    assert (run("plain", None, "--platforms=//:second") / "simple").read_text() == "False,True"
+    run("bad", "unknown execution group absent")
+    run("wrong", "not declared in execution group link")
+    build.write_text(declarations.replace('name="second",constraint_values=[":two"]', 'name="second",constraint_values=[]'))
+    run("good", "execution group link")
+print("Execution group tests passed")

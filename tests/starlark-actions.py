@@ -13,6 +13,8 @@ with tempfile.TemporaryDirectory() as work:
     (pkg / "rules.bzl").write_text('''
 Info = provider(fields = ["list"])
 def _pair(ctx):
+    if ctx.var["TARGET_CPU"] not in ["k8", "aarch64", "darwin_x86_64", "darwin_arm64"]:
+        fail("bad target CPU")
     f = ctx.outputs.header
     g, log = ctx.outputs.parts
     tmp = ctx.actions.declare_file("generated.in", sibling=f)
@@ -149,3 +151,34 @@ overwrite(name="overwrite",src=":pair")
         out.write('pair(name="incomplete")\n')
     assert "missing mandatory attribute header" in cli("//pkg:incomplete", ok=False)
 print("Starlark action tests passed")
+
+# External File.short_path uses the repository name, independently of
+# the internal execution path or the apparent name at the call site.
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    dep = src / "dep"
+    (dep / "pkg").mkdir(parents=True)
+    (dep / "MODULE.bazel").write_text('module(name="example",version="1")')
+    (dep / "pkg/data").write_text("ok")
+    (dep / "pkg/BUILD").write_text('exports_files(["data"])')
+    (src / "MODULE.bazel").write_text('''
+module(name="root")
+bazel_dep(name="example",repo_name="alias",version="1")
+local_path_override(module_name="example",path="dep")
+''')
+    (src / "BUILD").write_text('load(":defs.bzl","check")\ncheck(name="probe",src="@alias//pkg:data",out="result")')
+    (src / "defs.bzl").write_text('''
+def _check(ctx):
+    f = ctx.file.src
+    if not f.is_source or f.owner.package != "pkg" or not f.owner.workspace_name:
+        fail("bad owner " + str(f.owner))
+    expected = "../" + f.owner.workspace_name + "/pkg/data"
+    if f.short_path != expected or ctx.expand_location("$(location @alias//pkg:data)", short_paths=True) != expected:
+        fail("bad short path " + f.short_path)
+    ctx.actions.write(ctx.outputs.out, "ok")
+check = rule(implementation=_check, attrs={"src":attr.label(), "out":attr.output()})
+''')
+    out = Path(subprocess.check_output([forge, "build", "//:probe", "--src", src,
+               "--cache", src / "cache", "--offline", "--adapters=none"], text=True).strip())
+    assert (out / "result").read_text() == "ok"
+print("External file path tests passed")

@@ -234,7 +234,9 @@ with tempfile.TemporaryDirectory() as work:
     (src / "rules" / "data").write_text("private")
     (src / "rules" / "BUILD").write_text('exports_files(["data"])')
     (src / "rules" / "defs.bzl").write_text('''
-def _default(enabled):
+def _default(enabled, name, tags):
+    if (name, tags) not in [("a", []), ("b", ["manual"])]:
+        fail("bad implicit attributes", name, tags)
     return "on" if enabled else "off"
 def _impl(ctx):
     ctx.actions.write(ctx.outputs.out, ctx.attr.msg + ":" + ctx.file._data.basename)
@@ -248,7 +250,7 @@ check = rule(implementation=_impl, attrs={
     (src / "BUILD").write_text('''
 load("//rules:defs.bzl", "check")
 check(name="a", out="one")
-check(name="b", out="two", enabled=True)
+check(name="b", out="two", enabled=True, tags=["manual"])
 check(name="c", out="three", msg="manual")
 ''')
     for target, path, value in [("a", "one", "off"), ("b", "two", "on"), ("c", "three", "manual")]:
@@ -275,3 +277,39 @@ genrule(name="out",srcs=[":tool_deploy.jar"],outs=["result"],cmd="cat $(SRCS) > 
                     "--cache", src / "cache", "--offline", "--adapters=none"], text=True)
     assert (Path(result.strip()) / "result").read_text() == "content"
 print("Implicit rule output tests passed")
+
+# Legacy macro libraries distinguish Label values from string flag names
+# and inspect callable names before creating their own rules.
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    (src / "macros.bzl").write_text('''
+def legacy(name):
+    native.genrule(name=name, outs=["done"], cmd="printf ok > $@")
+''')
+    (src / "defs.bzl").write_text('''
+load(":macros.bzl", "legacy")
+def _unused(settings, attr):
+    fail("transition should not be evaluated during package loading")
+shift = transition(implementation=_unused, inputs=["//:flag"], outputs=["//:flag"])
+def _impl(ctx):
+    return []
+other = rule(implementation=_impl, cfg=shift)
+def emit(name):
+    value = Label("@other_repo//pkg:setting")
+    if type(value) != "Label" or type(value) == type("strip") or value.repo_name != "other_repo":
+        fail("bad label")
+    if value.workspace_root != "external/other_repo" or Label("//pkg:local").workspace_root != "":
+        fail("bad workspace root")
+    if value.package != "pkg" or value.name != "setting" or str(value) != "@other_repo//pkg:setting":
+        fail("bad label fields")
+    if not str(legacy).startswith("<function legacy from ") or str("text") != "text":
+        fail("bad function name " + str(legacy))
+    legacy(name)
+''')
+    (src / "BUILD").write_text('load(":defs.bzl", "emit", "other")\nemit(name="ready")\nother(name="pending")')
+    cmd = [forge, "build", "--src", src, "--cache", src / "cache", "--offline", "--adapters=none"]
+    result = Path(subprocess.check_output(cmd + ["//:ready"], text=True).strip())
+    assert (result / "done").read_text() == "ok"
+    pending = subprocess.run(cmd + ["//:pending"], text=True, capture_output=True)
+    assert pending.returncode and "unsupported configuration transition" in pending.stderr, pending
+print("Legacy macro and transition loading tests passed")

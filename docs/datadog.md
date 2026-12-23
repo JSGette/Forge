@@ -136,11 +136,14 @@ native_build() {
 native_build //deps/compile_policy:all_files
 native_build //deps/security_agent_policies:all_files
 native_build //deps/snmp_traps:all_files
+native_build //deps/cacerts:all_files
+native_build //deps/nfsiostat:all_files
+native_build //deps/gstatus:all_files
 native_build //deps/agent_data_plane:all_files
 native_build //packages/agent/linux:debian
 ```
 
-The first three targets were verified on Linux amd64 with pinned downloads in the cache. Their outputs are inputs to packaging. Package paths and permissions are carried by providers. The SNMP database and the Agent Data Plane archive require access to Datadog artifact servers or a cache containing the exact pinned files. At this revision Linux amd64 requires `agent-data-plane-1.9.6-linux-amd64.tar.gz`. The complete target also needs rule and toolchain support beyond these dependency checks.
+The first six targets were verified on Linux amd64 with pinned downloads in the cache. The certificate bundle matched its SHA-256 pin. The `nfsiostat` output matched the archive source with the Python path substituted. For `gstatus`, the 26 Python files matched the pinned zipapp and the generated wrapper used `/opt/datadog-agent`. Their outputs are inputs to packaging. Package paths and permissions are carried by providers. The SNMP database and the Agent Data Plane archive require access to Datadog artifact servers or a cache containing the exact pinned files. At this revision Linux amd64 requires `agent-data-plane-1.9.6-linux-amd64.tar.gz`. The full target currently stops at `//cmd/agent:agent` through `//packages/agent/dependencies:_collected_libs`. Its rules_go transition changes build settings including Go tags and link mode. Forge supports only a single platform output for rule transitions. The separate Agent Data Plane check can expose a missing download even while analysis of the full target is blocked.
 
 ## Standalone verification
 

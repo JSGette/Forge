@@ -114,3 +114,48 @@ repo = repository_rule(implementation=_impl, attrs={"patches": attr.label_list()
         out = Path(subprocess.check_output(cmd, text=True).strip())
         assert (out / "result").read_text() == value + "\n"
 print("Repository patch tests passed")
+
+# A repository rule may consume a pinned file from a different, deferred
+# repository. Preserve every byte while slicing a Python zipapp's shebang.
+with tempfile.TemporaryDirectory() as work:
+    import io
+    import zipfile
+    src = Path(work)
+    archive = io.BytesIO()
+    payload = bytes(range(256)) + b"\x00\xff"
+    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as z:
+        z.writestr("lib/data", payload)
+        z.writestr("notice", "license")
+    data = src / "program"
+    data.write_bytes(b"#!/usr/bin/python3\n" + archive.getvalue())
+    (src / "MODULE.bazel").write_text(f'''module(name="example")
+http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+http_file(name="program", url="{data.as_uri()}", sha256="{hashlib.sha256(data.read_bytes()).hexdigest()}")
+unpack = use_repo_rule("//:unpack.bzl", "unpack")
+unpack(name="archive", src="@program//file:downloaded")
+''')
+    definition = src / "unpack.bzl"
+    definition.write_text(r'''
+def _unpack(ctx):
+    content = ctx.read(ctx.path(ctx.attr.src))
+    ctx.file("tmp.zip", content[content.index("\n") + 1:], legacy_utf8=False)
+    ctx.extract("tmp.zip", rename_files={"lib/data":"result"})
+    if not ctx.delete("tmp.zip") or ctx.delete("tmp.zip"):
+        fail("bad delete")
+    for key in "notice", "notice":
+        if ctx.read(key) != "license":
+            fail("bad notice")
+    ctx.file("BUILD", 'exports_files(["result"])')
+unpack = repository_rule(implementation=_unpack, attrs={"src":attr.label(mandatory=True)})
+''')
+    (src / "BUILD").write_text('genrule(name="out",srcs=["@archive//:result"],outs=["value"],cmd="cat $(SRCS) > $@")')
+    cmd = [forge, "build", "//:out", "--src", src, "--offline", "--cache", src / "cache", "--adapters=none"]
+    out = Path(subprocess.check_output(cmd, text=True).strip())
+    assert (out / "value").read_bytes() == payload
+    for target, msg in [("../escape", "invalid relative path"), ("notice", "duplicate archive output")]:
+        original = definition.read_text()
+        definition.write_text(original.replace('"lib/data":"result"', f'"lib/data":"{target}"'))
+        failed = subprocess.run(cmd, text=True, capture_output=True)
+        assert failed.returncode and msg in failed.stderr, failed
+        definition.write_text(original)
+print("Chained repository ZIP tests passed")

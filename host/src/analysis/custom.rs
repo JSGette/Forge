@@ -22,6 +22,14 @@ impl Mapping<'_> {
                     (self.provider_key(key), self.files(key))
                 };
                 let mut entry = json!({"key":provider,"label":requested,"spec":raw,"files":files});
+                if self
+                    .loader
+                    .nodes
+                    .get(provider)
+                    .is_some_and(|r| r.kind == "constraint_value")
+                {
+                    entry["constraint"] = json!(provider);
+                }
                 if let Some(runtime) = self.runfiles.get(provider) {
                     entry["runfiles"] = json!(runtime);
                 }

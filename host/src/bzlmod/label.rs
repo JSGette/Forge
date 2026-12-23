@@ -1,5 +1,5 @@
-//! Module tags can inspect labels before passing them to a repository rule.
-//! At the repository boundary serialize the canonical spelling as a string.
+//! Labels expose their components to Starlark and serialize as strings at
+//! the repository and BUILD evaluation boundaries.
 use allocative::Allocative;
 use starlark::any::ProvidesStaticType;
 use starlark::collections::StarlarkHasher;
@@ -10,7 +10,7 @@ use std::hash::Hash;
 
 #[derive(Debug, ProvidesStaticType, Allocative, StarlarkPagablePanic, serde::Serialize)]
 #[serde(transparent)]
-pub(super) struct TagLabel(pub String);
+pub(crate) struct TagLabel(pub String);
 
 impl std::fmt::Display for TagLabel {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -35,6 +35,14 @@ impl<'v> StarlarkValue<'v> for TagLabel {
             .split_once(':')
             .unwrap_or((path, path.rsplit('/').next()?));
         Some(heap.alloc(match name {
+            "workspace_root" => {
+                let repo = owner.trim_start_matches('@');
+                if repo.is_empty() {
+                    ""
+                } else {
+                    return Some(heap.alloc(format!("external/{repo}")));
+                }
+            }
             "name" => target,
             "package" => package,
             "repo_name" | "workspace_name" => owner.trim_start_matches('@'),
@@ -42,8 +50,14 @@ impl<'v> StarlarkValue<'v> for TagLabel {
         }))
     }
     fn dir_attr(&self) -> Vec<String> {
-        ["name", "package", "repo_name", "workspace_name"]
-            .map(str::to_owned)
-            .into()
+        [
+            "name",
+            "package",
+            "repo_name",
+            "workspace_name",
+            "workspace_root",
+        ]
+        .map(str::to_owned)
+        .into()
     }
 }

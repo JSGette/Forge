@@ -12,7 +12,7 @@ pub mod agent;
 #[path = "linux/mod.rs"]
 pub mod bootstrap;
 mod extension;
-mod label;
+pub(crate) mod label;
 pub use extension::with_repositories;
 mod fetch;
 pub mod llvm;

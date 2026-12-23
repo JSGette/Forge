@@ -42,13 +42,14 @@ def analysis_test_transition(settings):
     return apply
 
 def transition(implementation, inputs, outputs):
+    platform = "//command_line_option:platforms"
+    if outputs != [platform] or any([key != platform for key in inputs]):
+        return struct(_unsupported_transition = "configuration transition with outputs " + str(outputs))
     def apply(attr):
         settings = {"//command_line_option:platforms": [forge_platform()]}
         changed = implementation({key: settings[key] for key in inputs}, attr)
         if type(changed) != "dict" or sorted(changed.keys()) != sorted(outputs):
             fail("transition must return one configuration with the declared outputs")
-        if outputs != ["//command_line_option:platforms"]:
-            fail("only platform transitions are supported")
         value = changed[outputs[0]]
         if type(value) != "list" or len(value) != 1:
             fail("expected one target platform")
@@ -102,9 +103,9 @@ def attribute(kind):
         if kind == "label" and type(default) == "string" and default:
             default = forge_label(default)
         elif kind == "label_list" and type(default) == "list":
-            default = [forge_label(item) for item in default]
+            default = [forge_label(str(item)) for item in default]
         elif kind == "string_keyed_label_dict" and type(default) == "dict":
-            default = {key: forge_label(value) for key, value in default.items()}
+            default = {key: forge_label(str(value)) for key, value in default.items()}
         return (kind, default, kwargs.get("mandatory", False), kwargs.get("aspects", []))
     return make
 
@@ -130,6 +131,8 @@ def _exec(exec_group = None):
     return struct(exec_group = exec_group)
 
 def configuration_field(fragment, name):
+    if (fragment, name) == ("apple", "xcode_config_label"):
+        return Label("@bazel_tools//tools/osx:current_xcode_config")
     return struct(_configuration_field = fragment + "." + name)
 
 def _toolchain_type(name, mandatory = True):
@@ -143,8 +146,22 @@ config_common = struct(
     toolchain_type = _toolchain_type,
     FeatureFlagInfo = provider(fields = ["value", "is_valid_value"]),
 )
-testing = struct(ExecutionInfo = provider(fields = ["requirements", "exec_group"]))
+# Test suites can share a BUILD package with production targets. Preserve
+# the declaration, but reject analysis-test execution when actually selected.
+def _analysis_test(name, implementation, attrs = {}, attr_values = {}, fragments = []):
+    values = dict(attr_values)
+    values.update(name = name, _forge_test = True, _forge_unsupported = "analysis test execution")
+    forge_record("analysis_test", values, {k: spec[0] for k, spec in attrs.items()}, None)
+
+testing = struct(ExecutionInfo = provider(fields = ["requirements", "exec_group"]), analysis_test = _analysis_test)
 config = struct(exec = _exec, target = _target, none = _none, **{k: _setting(k) for k in ["int", "bool", "string", "string_list"]})
+
+def _requirements(toolchains, constraints = []):
+    required = {}
+    for ty in toolchains:
+        key = str(getattr(ty, "toolchain_type", ty))
+        required[key] = required.get(key, False) or getattr(ty, "mandatory", True)
+    return dict(types = required.keys(), optional = [ty for ty in required if not required[ty]], constraints = constraints)
 
 def rule(implementation, attrs = {}, **kwargs):
     origin, func, kind = forge_definition(implementation)
@@ -177,13 +194,22 @@ def rule(implementation, attrs = {}, **kwargs):
                 else:
                     values[key] = value
         if kwargs.get("exec_groups"):
-            values["_forge_unsupported"] = "execution group selection"
+            values["_forge_exec_groups"] = {
+                name: _requirements(group.toolchains, group.exec_compatible_with)
+                for name, group in kwargs["exec_groups"].items()
+            }
         values.update({k: v for k, v in kw.items() if v != None})
         for key, params in computed.items():
             if kw.get(key) != None:
                 continue
             args = {}
             for param in params:
+                if param == "name":
+                    args[param] = kw["name"]
+                    continue
+                if param == "tags":
+                    args[param] = values.get("tags", [])
+                    continue
                 if param not in attrs or type(values.get(param)) == "function":
                     fail("invalid computed default dependency " + param + " for " + key)
                 args[param] = values.get(param, {"bool": False, "int": 0, "string": "", "string_list": [], "label_list": []}.get(schema[param]))
@@ -206,14 +232,13 @@ def rule(implementation, attrs = {}, **kwargs):
         if kwargs.get("test"):
             values["_forge_test"] = True
         if kwargs.get("toolchains"):
-            required = {}
-            for ty in kwargs["toolchains"]:
-                key = getattr(ty, "toolchain_type", ty)
-                required[key] = required.get(key, False) or getattr(ty, "mandatory", True)
-            values["toolchains"] = required.keys()
-            values["_forge_optional_toolchains"] = [ty for ty in required if not required[ty]]
+            default_group = _requirements(kwargs["toolchains"])
+            values["toolchains"] = default_group["types"]
+            values["_forge_optional_toolchains"] = default_group["optional"]
         if kwargs.get("cfg") != None and "_forge_unsupported" not in values:
-            if hasattr(kwargs["cfg"], "_feature_flag_attribute"):
+            if hasattr(kwargs["cfg"], "_unsupported_transition"):
+                values["_forge_unsupported"] = kwargs["cfg"]._unsupported_transition
+            elif hasattr(kwargs["cfg"], "_feature_flag_attribute"):
                 values["_forge_unsupported"] = "feature flag transition via " + kwargs["cfg"]._feature_flag_attribute
             else:
                 values["_forge_platform"] = kwargs["cfg"](struct(**values))
@@ -221,6 +246,7 @@ def rule(implementation, attrs = {}, **kwargs):
     return register
 
 def select(options, no_match_error = ""):
+    options = {str(key): value for key, value in options.items()}
     keys = forge_select(options.keys())
     if keys:
         if any([options[k] != options[keys[0]] for k in keys[1:]]):
@@ -228,7 +254,7 @@ def select(options, no_match_error = ""):
         return options[keys[0]]
     if "//conditions:default" in options:
         return options["//conditions:default"]
-    fail(no_match_error or ("no host selection in " + str(options.keys())))
+    return forge_unmatched_select(no_match_error or ("no host selection in " + str(options.keys())))
 
 def glob(include, exclude = [], allow_empty = True, **kwargs):
     result = forge_glob(include, exclude)
@@ -237,12 +263,27 @@ def glob(include, exclude = [], allow_empty = True, **kwargs):
     return result
 
 def Label(x):
+    if type(x) == "Label":
+        return x
     if x.startswith("@") and "//" not in x:
         return struct(workspace_name = x[1:], workspace_root = "external/" + x[1:])
-    return forge_label(x)
+    return forge_label_value(forge_label(x))
+
+def _owner_package(pkg):
+    if pkg.startswith("_forge_external/"):
+        repo, _, local = pkg.removeprefix("_forge_external/").partition("/")
+        return repo, local
+    return "", pkg
+
+def _short_path(path):
+    relative = path.removeprefix("bazel-out/forge/bin/")
+    if relative.startswith("_forge_external/"):
+        return "../" + relative.removeprefix("_forge_external/")
+    return relative
 
 def file(p, owner):
-    short = p.removeprefix("bazel-out/forge/bin/")
+    repo, package = _owner_package(owner)
+    short = _short_path(p)
     base = p.split("/")[-1]
     return struct(
         path = p,
@@ -250,9 +291,9 @@ def file(p, owner):
         dirname = p.rpartition("/")[0],
         basename = base,
         extension = base.rpartition(".")[2] if "." in base else "",
-        is_source = short == p,
+        is_source = not p.startswith("bazel-out/forge/bin/"),
         is_directory = False,
-        owner = struct(package = owner),
+        owner = struct(package = package, workspace_name = repo, repo_name = repo, workspace_root = "external/" + repo if repo else ""),
     )
 
 def path(x):
@@ -322,6 +363,8 @@ def _provider(values):
 
 def _edge_info(edge, providers, owners):
     info = dict(providers.get(edge["key"], {}))
+    if "constraint" in edge:
+        info[platform_common.ConstraintValueInfo] = platform_common.ConstraintValueInfo(label = forge_label_value(edge["constraint"]))
     if DefaultInfo not in info:
         target_files = [file(p, owners.get(p, "")) for p in edge["files"]]
         runtime = target_files + [file(p, owners.get(p, "")) for p in edge.get("runfiles", [])]
@@ -377,7 +420,8 @@ def apply_aspect(impl, nodes, providers, owners):
 def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindings, edges, label, providers, variables, aspects):
     files = {}
     single = {}
-    target = struct(name = label.rsplit(":", 1)[1], package = pkg)
+    repo, package = _owner_package(pkg)
+    target = forge_label_value("@@" + repo + "//" + package + ":" + label.rsplit(":", 1)[1] if repo else label)
     attrs = {"name": target.name}
     outputs = {}
     declared = {}
@@ -387,9 +431,9 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
             fail("invalid output name " + name)
         parent = directory
         if sibling != None:
-            if sibling.owner.package != pkg:
+            if sibling.owner.package != package or sibling.owner.workspace_name != repo:
                 fail("sibling must belong to the same package")
-            relative = sibling.short_path.rpartition("/")[0]
+            relative = sibling.path.removeprefix(bin_dir + "/").rpartition("/")[0]
             parent = bin_dir + ("/" + relative if relative else "")
         result = file((parent + "/" if parent else "") + name, pkg)
         if result.path in declared:
@@ -452,8 +496,23 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
             paths = locations[spec]
             if mode == "location" and len(paths) != 1:
                 fail("location requires one file for " + spec)
-            text += " ".join([p.removeprefix(bin_dir + "/") if short_paths else p for p in paths]) + rest
+            text += " ".join([_short_path(p) if short_paths else p for p in paths]) + rest
         return text
+    def toolchain_providers(group):
+        return {k: _provider(v["provider"]) if v != None else None for k, v in group.get("types", {}).items()}
+    bindings = bindings or {}
+    groups = bindings.get("exec_groups", {})
+    def execution(options):
+        name = options.get("exec_group")
+        if name == None:
+            return {}
+        if name not in groups:
+            fail("unknown execution group " + name)
+        group = groups[name]
+        toolchain = options.get("toolchain")
+        if toolchain != None and str(toolchain) not in group["types"]:
+            fail("toolchain " + str(toolchain) + " is not declared in execution group " + name)
+        return dict(exec_group = name, execution_platform = group["execution_platform"])
     predeclared = list(declared.values())
     commands = []
     def flatten(arguments):
@@ -465,9 +524,9 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
                 argv.append(path(arg))
         return argv
     def run(executable, arguments = [], outputs = [], mnemonic = "Run", env = {}, inputs = [], tools = [], **kwargs):
-        commands.append(dict(mnemonic = mnemonic, argv = [path(executable)] + flatten(arguments), env = env, inputs = [path(executable)] + [path(x) for x in list(_as_list(inputs)) + list(_as_list(tools))], outputs = [path(p) for p in outputs]))
+        commands.append(dict(mnemonic = mnemonic, argv = [path(executable)] + flatten(arguments), env = env, inputs = [path(executable)] + [path(x) for x in list(_as_list(inputs)) + list(_as_list(tools))], outputs = [path(p) for p in outputs], **execution(kwargs)))
     def run_shell(command, outputs, env = {}, mnemonic = "RunShell", arguments = [], inputs = [], tools = [], **kwargs):
-        commands.append(dict(mnemonic = mnemonic, shell = command, arguments = flatten(arguments), env = env, inputs = [path(x) for x in list(_as_list(inputs)) + list(_as_list(tools))], outputs = [path(p) for p in outputs]))
+        commands.append(dict(mnemonic = mnemonic, shell = command, arguments = flatten(arguments), env = env, inputs = [path(x) for x in list(_as_list(inputs)) + list(_as_list(tools))], outputs = [path(p) for p in outputs], **execution(kwargs)))
     def write(output, content, is_executable = False):
         text = "\n".join(content.items) + "\n" if hasattr(content, "items") else content
         commands.append(dict(mnemonic = "Write", text = text, executable = is_executable, outputs = [path(output)]))
@@ -476,11 +535,13 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
     actions = struct(run = run, run_shell = run_shell, write = write, args = make_args, declare_file = declare_file, expand_template = expand_template)
     result = impl(struct(
         label = target,
+        target_platform_has_constraint = lambda value: str(value.label) in bindings.get("target_constraints", []),
         build_setting_value = values.get("build_setting_default"),
         var = variables,
         bin_dir = struct(path = bin_dir),
         genfiles_dir = struct(path = bin_dir),
-        toolchains = {k: _provider(v) if v != None else None for k, v in bindings.items()},
+        toolchains = toolchain_providers(bindings),
+        exec_groups = {name: struct(toolchains = toolchain_providers(group)) for name, group in groups.items()},
         actions = actions,
         runfiles = _runfiles,
         expand_location = expand_location,
@@ -529,7 +590,7 @@ def _template_variables(variables):
     return {"variables": variables}
 
 _TemplateVariableInfo, _raw_template_variables = provider(fields = ["variables"], init = _template_variables)
-platform_common = struct(ToolchainInfo = struct, TemplateVariableInfo = _TemplateVariableInfo)
+platform_common = struct(ConstraintValueInfo = provider(fields = ["label"]), ToolchainInfo = struct, TemplateVariableInfo = _TemplateVariableInfo)
 
 def package_name():
     return forge_label(":_").split("//", 1)[1][:-2]

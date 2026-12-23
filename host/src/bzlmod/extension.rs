@@ -13,6 +13,7 @@ struct Emissions {
     owner: String,
     rows: RefCell<Vec<J>>,
     requested: Option<String>,
+    missing: RefCell<Option<String>>,
     cfg: Config,
     inputs: RefCell<BTreeMap<PathBuf, String>>,
 }
@@ -42,6 +43,30 @@ fn bindings(builder: &mut GlobalsBuilder) {
     ) -> anyhow::Result<Value<'v>> {
         Ok(heap.alloc_simple(label::TagLabel(label.into())))
     }
+    fn forge_extension_label<'v>(
+        label: &str,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<Value<'v>> {
+        let ctx = eval.extra.unwrap().downcast_ref::<Emissions>().unwrap();
+        let loc = eval.call_stack_top_location();
+        let package = loc
+            .as_ref()
+            .map(|loc| loader::pkg(loc.file.filename()))
+            .unwrap_or("");
+        let (owner, pkg) = external_path(package).unwrap_or(("", package));
+        let label = loader::label(pkg, label);
+        let canonical = if let Some((alias, path)) =
+            label.strip_prefix('@').and_then(|s| s.split_once("//"))
+            && let Some(repo) = ctx.cfg.resolved.maps.get(owner).and_then(|m| m.get(alias))
+        {
+            format!("@@{repo}//{path}")
+        } else if !owner.is_empty() && label.starts_with("//") {
+            format!("@@{owner}{label}")
+        } else {
+            label
+        };
+        Ok(eval.heap().alloc_simple(label::TagLabel(canonical)))
+    }
     fn forge_label_default(label: &str, eval: &mut Evaluator) -> anyhow::Result<String> {
         let ctx = eval.extra.unwrap().downcast_ref::<Emissions>().unwrap();
         // Label() inside a callback runs after the defining module has frozen.
@@ -64,7 +89,12 @@ fn bindings(builder: &mut GlobalsBuilder) {
             &mut ctx.inputs.borrow_mut(),
             op,
             &spec.to_json_value()?,
-        )?;
+        )
+        .inspect_err(|err| {
+            if let Some(Required(name)) = err.downcast_ref() {
+                *ctx.missing.borrow_mut() = Some(name.clone());
+            }
+        })?;
         Ok(serde_json::to_string(&data)?)
     }
     fn forge_wants_repository(name: &str, eval: &mut Evaluator) -> anyhow::Result<bool> {
@@ -135,8 +165,7 @@ impl Runtime<'_> {
             self.inputs.insert(path, sha(&text));
             text
         };
-        let ast =
-            AstModule::parse(label, source, &Dialect::Extended).map_err(|e| anyhow!("{e}"))?;
+        let ast = loader::parse(label, source)?;
         let mut imports = HashMap::new();
         for l in ast.loads() {
             let pkg = loader::pkg(label);
@@ -157,13 +186,20 @@ impl Runtime<'_> {
             {
                 let modules = imports.iter().map(|(k, v)| (k.as_str(), v)).collect();
                 let loader = ReturnFileLoader { modules: &modules };
-                let context = Emissions {
+                let mut context = Emissions {
                     owner: external_path(loader::pkg(label))
                         .map(|p| p.0)
                         .unwrap_or("")
                         .into(),
                     ..Default::default()
                 };
+                if let Some(mapping) = self.resolution.maps.get(&context.owner) {
+                    context
+                        .cfg
+                        .resolved
+                        .maps
+                        .insert(context.owner.clone(), mapping.clone());
+                }
                 let mut ev = Evaluator::new(&m);
                 ev.extra = Some(&context);
                 ev.set_loader(&loader);
@@ -181,7 +217,7 @@ impl Runtime<'_> {
         path: &str,
         symbol: &str,
         args: &J,
-        extension: bool,
+        caller: Option<&str>,
         requested: Option<&str>,
     ) -> Result<Vec<J>> {
         let callable = self.load(path)?.get(symbol)?;
@@ -193,6 +229,20 @@ impl Runtime<'_> {
             .resolved
             .roots
             .clone_from(&self.resolution.roots);
+        // Direct rule arguments use the caller's repository mapping.
+        let owner = caller.unwrap_or_else(|| external_path(loader::pkg(path)).map_or("", |v| v.0));
+        if let Some(mapping) = self.resolution.maps.get(owner) {
+            emitted
+                .cfg
+                .resolved
+                .maps
+                .insert(String::new(), mapping.clone());
+        }
+        emitted
+            .cfg
+            .resolved
+            .pending
+            .clone_from(&self.resolution.pending);
         emitted.cfg.src = self.cfg.src.clone();
         emitted.cfg.tools = self.cfg.tools.clone();
         emitted.cfg.host = self.cfg.host.clone();
@@ -209,7 +259,7 @@ impl Runtime<'_> {
             let mut ev = Evaluator::new(&m);
             ev.extra = Some(&emitted);
             let v = h.access_owned_frozen_value(&callable);
-            if extension {
+            if caller.is_none() {
                 ev.eval_function(h.access_owned_frozen_value(&base), &[v, h.alloc(args)], &[])
             } else {
                 let kw: Vec<_> = args
@@ -221,7 +271,10 @@ impl Runtime<'_> {
                     .collect();
                 ev.eval_function(v, &[], &kw)
             }
-            .map_err(|e| anyhow!("{e}"))?;
+            .map_err(|e| match emitted.missing.take() {
+                Some(name) => anyhow::Error::new(Required(name)),
+                None => anyhow!("{e}"),
+            })?;
             Ok(())
         })?;
         self.inputs.extend(emitted.inputs.into_inner());
@@ -520,7 +573,7 @@ impl Recipe {
                         &file,
                         s(&event["rule"]),
                         &event["attrs"],
-                        false,
+                        Some(owner),
                         None,
                     )?;
                     ensure!(rows.len() == 1, "repository rule must emit one repository");
@@ -542,7 +595,7 @@ impl Recipe {
                     file,
                     symbol,
                     users,
-                    true,
+                    None,
                     requested.strip_prefix(prefix),
                 )?;
                 let mut generated = BTreeMap::new();

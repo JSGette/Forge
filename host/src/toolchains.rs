@@ -1,4 +1,4 @@
-//! Resolve registered types together, on one execution platform per rule.
+//! Resolve registered types together, on one execution platform per execution group.
 use super::*;
 use loader::{Loader, Rule, filename, label, pkg};
 use std::collections::BTreeMap;
@@ -150,11 +150,16 @@ fn matches(l: &Loader, r: &Rule, field: &str, values: &Constraints) -> Result<bo
     Ok(true)
 }
 fn select(l: &mut Loader, from: &str, types: &[String]) -> Result<J> {
-    let optional = l
-        .nodes
-        .get(from)
-        .map(|r| strings(&r.attrs["_forge_optional_toolchains"]))
-        .unwrap_or_default();
+    select_group(l, from, types, &[], &[])
+}
+
+fn select_group(
+    l: &mut Loader,
+    from: &str,
+    types: &[String],
+    optional: &[String],
+    required: &[String],
+) -> Result<J> {
     let target = l
         .nodes
         .get(from)
@@ -175,6 +180,9 @@ fn select(l: &mut Loader, from: &str, types: &[String]) -> Result<J> {
     executions.push(HOST.into());
     let mut candidates = vec![];
     for pattern in l.resolution.registrations.clone() {
+        if types.is_empty() {
+            break;
+        }
         if l.resolution.prepared
             && !pattern.starts_with("//bazel/toolchains/llvm_bpf:")
             && !l.resolution.extra.contains(&pattern)
@@ -203,8 +211,18 @@ fn select(l: &mut Loader, from: &str, types: &[String]) -> Result<J> {
             candidates.push((ty, r));
         }
     }
+    let required = required
+        .iter()
+        .map(|spec| key(l, from, spec))
+        .collect::<Result<Vec<_>>>()?;
     for execution in executions {
         let exec = platform(l, &execution, &mut HashSet::new())?;
+        if !required
+            .iter()
+            .all(|k| exec.values().any(|v| v == constraint_label(k)))
+        {
+            continue;
+        }
         let mut chosen = json!({});
         for ty in types {
             let requested = key(l, from, ty)?;
@@ -222,7 +240,7 @@ fn select(l: &mut Loader, from: &str, types: &[String]) -> Result<J> {
                 }
             }
         }
-        for ty in &optional {
+        for ty in optional {
             if chosen[ty].is_null() {
                 chosen[ty] = J::Null;
             }
@@ -236,40 +254,106 @@ fn select(l: &mut Loader, from: &str, types: &[String]) -> Result<J> {
     }
     bail!("no compatible toolchains for {types:?} on {target} (required by {from})")
 }
+fn bind_providers(l: &mut Loader, selected: &mut J, files: &mut BTreeSet<String>) -> Result<()> {
+    for info in selected["types"]
+        .as_object_mut()
+        .context("missing toolchain selection")?
+        .values_mut()
+    {
+        if info.is_null() {
+            continue;
+        }
+        let implementation = get(l, s(&info["implementation"]))?;
+        let mut paths = json!({});
+        for (attr, labels) in implementation.refs() {
+            for label in labels {
+                let resolved = l.resolution.remap(pkg(&implementation.key), &label)?;
+                let file = filename(&resolved);
+                ensure!(
+                    l.path(&file).is_file(),
+                    "toolchain requires source file {label}"
+                );
+                files.insert(file.clone());
+                paths[&attr] = json!(file);
+            }
+        }
+        info["provider"] = l.provider(&implementation, &paths)?;
+    }
+    Ok(())
+}
+
 pub fn bind(l: &mut Loader) -> Result<J> {
     let mut result = json!({});
     let requests: Vec<_> = l
         .nodes
         .values()
-        .filter(|n| n.implementation.is_some() && !list(&n.attrs["toolchains"]).is_empty())
-        .map(|n| (n.key.clone(), strings(&n.attrs["toolchains"])))
+        .filter(|n| {
+            n.implementation.is_some()
+                && (!list(&n.attrs["toolchains"]).is_empty()
+                    || n.attrs["_forge_exec_groups"].is_object())
+        })
+        .map(|n| {
+            (
+                n.key.clone(),
+                strings(&n.attrs["toolchains"]),
+                strings(&n.attrs["_forge_optional_toolchains"]),
+                n.attrs["_forge_exec_groups"].clone(),
+            )
+        })
         .collect();
-    for (from, types) in requests {
-        let mut selected = select(l, &from, &types)?;
+    for (from, types, optional, groups) in requests {
+        let mut selected = select_group(l, &from, &types, &optional, &[])?;
         let mut files = BTreeSet::new();
-        for ty in types {
-            let info = &mut selected["types"][&ty];
-            if info.is_null() {
-                continue;
-            }
-            let implementation = get(l, s(&info["implementation"]))?;
-            let mut paths = json!({});
-            for (attr, labels) in implementation.refs() {
-                for label in labels {
-                    let resolved = l.resolution.remap(pkg(&implementation.key), &label)?;
-                    let file = filename(&resolved);
-                    ensure!(
-                        l.path(&file).is_file(),
-                        "toolchain requires source file {label}"
-                    );
-                    files.insert(file.clone());
-                    paths[&attr] = json!(file);
-                }
-            }
-            info["provider"] = l.provider(&implementation, &paths)?;
+        bind_providers(l, &mut selected, &mut files)?;
+        for (name, spec) in groups.as_object().into_iter().flatten() {
+            let mut group = select_group(
+                l,
+                &from,
+                &strings(&spec["types"]),
+                &strings(&spec["optional"]),
+                &strings(&spec["constraints"]),
+            )
+            .with_context(|| format!("execution group {name} of {from}"))?;
+            bind_providers(l, &mut group, &mut files)?;
+            selected["exec_groups"][name] = group;
         }
         selected["files"] = json!(files);
         result[&from] = selected;
+    }
+    // A rule can query platform constraints without requesting toolchains.
+    if l.nodes.values().any(|r| r.kind == "constraint_value") {
+        let mut platforms = BTreeMap::new();
+        let requests: Vec<_> = l
+            .nodes
+            .values()
+            .filter(|n| n.implementation.is_some())
+            .map(|n| {
+                (
+                    n.key.clone(),
+                    n.attrs["_forge_platform"]
+                        .as_str()
+                        .or(l.resolution.target.as_deref())
+                        .unwrap_or(HOST)
+                        .to_owned(),
+                )
+            })
+            .collect();
+        for (from, target) in requests {
+            if !platforms.contains_key(&target) {
+                let t = if target == HOST {
+                    target.clone()
+                } else {
+                    key(l, "", &target)?
+                };
+                let constraints = platform(l, &t, &mut HashSet::new())?;
+                let labels = constraints
+                    .values()
+                    .map(|k| key(l, "", k))
+                    .collect::<Result<Vec<_>>>()?;
+                platforms.insert(target.clone(), labels);
+            }
+            result[&from]["target_constraints"] = json!(platforms[&target]);
+        }
     }
     Ok(result)
 }

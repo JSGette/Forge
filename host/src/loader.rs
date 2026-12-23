@@ -9,9 +9,24 @@ use starlark::{
     eval::{Evaluator, ReturnFileLoader},
     starlark_module,
     syntax::{AstModule, Dialect},
-    values::{Value, dict::DictRef, none::NoneType},
+    values::{
+        NoSerialize, StarlarkPagablePanic, StarlarkValue, Value, ValueLike, dict::DictRef,
+        none::NoneType, starlark_value,
+    },
 };
 use std::cell::RefCell;
+// An unmatched select can belong to a sibling rule. Keep the error until
+// that rule is requested. Never serialize it as a valid attribute value.
+#[derive(Debug, ProvidesStaticType, allocative::Allocative, NoSerialize, StarlarkPagablePanic)]
+struct UnmatchedSelect(String);
+impl std::fmt::Display for UnmatchedSelect {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "<select: {}>", self.0)
+    }
+}
+#[starlark_value(type = "select")]
+impl<'v> StarlarkValue<'v> for UnmatchedSelect {}
+
 const NATIVE: &str = "sh_binary sh_library sh_test forge_toolchain alias filegroup genrule genquery config_setting package_group platform toolchain_type constraint_setting constraint_value toolchain test_suite environment";
 const EDGES: &str = "tests src srcs deps hdrs textual_hdrs implementation_deps runtime_deps resources exports tools actual data plugins exported_plugins jars proto embed embedsrcs tool cdeps input shared_library dynamic_deps";
 const RUST_ATTR: &str = "crate proc_macro_deps rustc_env_files rustc_env aliases build_script_env build_script_env_files links version use_libtest_harness";
@@ -56,6 +71,12 @@ pub struct Rule {
     metadata: Vec<String>,
 }
 impl Rule {
+    fn check_selection(&self) -> Result<()> {
+        if let Some(error) = self.attrs["_forge_selection_error"].as_str() {
+            bail!("{}.{}", self.key, error);
+        }
+        Ok(())
+    }
     pub fn is_test(&self) -> bool {
         matches!(self.kind.as_str(), "sh_test" | "rust_test")
             || (self.implementation.is_some() && self.attrs["_forge_test"] == true)
@@ -226,6 +247,20 @@ pub(crate) fn is_package_dir(
 
 #[starlark_module]
 fn bindings(builder: &mut GlobalsBuilder) {
+    // Bazel legacy macros use str(callable) to distinguish functions from rules.
+    fn str(#[starlark(require = pos)] value: Value) -> anyhow::Result<String> {
+        if let Some(name) = value.function_name() {
+            let rendered = value.to_str();
+            if let Some((origin, _)) = rendered.rsplit_once('.')
+                && origin.ends_with(".bzl")
+            {
+                return Ok(format!("<function {name} from {origin}>"));
+            }
+            return Ok(rendered);
+        }
+        Ok(value.to_str())
+    }
+
     fn forge_target<'v>(
         label: &str,
         providers: Value<'v>,
@@ -273,6 +308,12 @@ fn bindings(builder: &mut GlobalsBuilder) {
             n.into(),
             base.strip_suffix("_impl").unwrap_or(base).into(),
         ])
+    }
+    fn forge_unmatched_select<'v>(
+        message: &str,
+        heap: starlark::values::Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
+        Ok(heap.alloc_simple(UnmatchedSelect(message.into())))
     }
     fn forge_select(keys: Value, eval: &mut Evaluator) -> anyhow::Result<Vec<String>> {
         let cx = context(eval);
@@ -343,6 +384,12 @@ fn bindings(builder: &mut GlobalsBuilder) {
     fn forge_platform(eval: &mut Evaluator) -> anyhow::Result<String> {
         Ok(context(eval).platform.clone())
     }
+    fn forge_label_value<'v>(
+        label: &str,
+        heap: starlark::values::Heap<'v>,
+    ) -> anyhow::Result<Value<'v>> {
+        Ok(heap.alloc_simple(bzlmod::label::TagLabel(label.into())))
+    }
     fn forge_label(value: &str, eval: &mut Evaluator) -> anyhow::Result<String> {
         let pkg = &context(eval).pkg;
         if let Some((repo, local)) = bzlmod::external_path(pkg)
@@ -380,6 +427,12 @@ fn bindings(builder: &mut GlobalsBuilder) {
         let mut metadata = cx.metadata.borrow().clone();
         for (k, v) in DictRef::from_value(attrs).context("attributes")?.iter() {
             let k = k.unpack_str().context("attribute name")?;
+            if k != "name"
+                && let Some(err) = v.downcast_ref::<UnmatchedSelect>()
+            {
+                values["_forge_selection_error"] = json!(format!("{k}: {}", err.0));
+                continue;
+            }
             if matches!(k, "package_metadata" | "applicable_licenses") && !v.is_none() {
                 metadata = serde_json::from_value(v.to_json_value()?)?;
             }
@@ -392,11 +445,12 @@ fn bindings(builder: &mut GlobalsBuilder) {
                         k,
                         "env" | "env_inherit" | "shard_count" | "flaky" | "timeout"
                     ))
-                || (!implementation.is_none()
+                || ((!implementation.is_none() || kind == "analysis_test")
                     && matches!(
                         k,
                         "_forge_test"
                             | "_forge_optional_toolchains"
+                            | "_forge_exec_groups"
                             | "_forge_aspects"
                             | "_forge_unsupported"
                             | "timeout"
@@ -588,8 +642,39 @@ fn keep_literal_tabs() {
     );
 }
 
-fn parse(path: &str, src: String) -> Result<AstModule> {
-    AstModule::parse(path, expand_tabs(src), &Dialect::Extended).map_err(|e| anyhow!("{e}"))
+pub(crate) fn parse(path: &str, src: String) -> Result<AstModule> {
+    let mut source = expand_tabs(src);
+    loop {
+        let err = match AstModule::parse(path, source, &Dialect::Extended) {
+            Ok(ast) => return Ok(ast),
+            Err(err) => err,
+        };
+        // Bazel accepts unparenthesized tuple iterables. Only rewrite a
+        // rejected loop header, never matching text inside a string literal.
+        let Some(span) = err.span() else {
+            bail!("{err}")
+        };
+        let row = span.resolve_span().begin.line;
+        let line = span.file.source_line(row).trim_end();
+        static TUPLE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r#"^(\s*for\s+\w+\s+in\s+)([^()#]+,[^()#]+):$"#).unwrap()
+        });
+        let Some(parts) = TUPLE.captures(line) else {
+            bail!("{err}")
+        };
+        let start = span
+            .file
+            .source()
+            .split_inclusive('\n')
+            .take(row)
+            .map(str::len)
+            .sum::<usize>();
+        source = span.file.source().to_owned();
+        source.replace_range(
+            start..start + line.len(),
+            &format!("{}({}):", &parts[1], &parts[2]),
+        );
+    }
 }
 fn evaluate(
     ast: AstModule,
@@ -907,6 +992,7 @@ impl Loader {
                 seen.insert(current.clone()),
                 "alias cycle through {current}"
             );
+            rule.check_selection()?;
             let actual = rule.attrs["actual"]
                 .as_str()
                 .context("alias requires actual")?;
@@ -966,6 +1052,7 @@ impl Loader {
                 ..Default::default()
             }
         };
+        r.check_selection()?;
         if let Some(feature) = r.attrs["_forge_unsupported"].as_str() {
             bail!("unsupported {feature} for {k}");
         }
@@ -1109,19 +1196,13 @@ impl Loader {
                 h.alloc(directory),
                 h.alloc(pkg(&r.key)),
                 h.alloc(owners),
-                h.alloc(
-                    selected["types"]
-                        .as_object()
-                        .into_iter()
-                        .flatten()
-                        .map(|(k, v)| (k.clone(), v["provider"].clone()))
-                        .collect::<J>(),
-                ),
+                h.alloc(selected),
                 h.alloc(edges),
                 h.alloc(&r.key),
                 providers,
                 h.alloc({
                     let mut variables = json!(self.resolution.settings.defines);
+                    variables["TARGET_CPU"] = platform::TARGET_CPU.into();
                     variables["COMPILATION_MODE"] = self.resolution.settings.mode().into();
                     variables["BINDIR"] = analysis::BIN.trim_end_matches('/').into();
                     variables["GENDIR"] = variables["BINDIR"].clone();

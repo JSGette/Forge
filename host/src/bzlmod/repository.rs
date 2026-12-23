@@ -24,11 +24,21 @@ fn bytes(file: &J) -> Result<Vec<u8>> {
     if let Some(data) = file["base64"].as_str() {
         return Ok(STANDARD.decode(data)?);
     }
-    Ok(file["content"]
-        .as_str()
-        .context("missing file content")?
-        .as_bytes()
-        .to_vec())
+    let text = file["content"].as_str().context("missing file content")?;
+    if file["legacy_utf8"] == false {
+        return text
+            .chars()
+            .map(|ch| u8::try_from(ch as u32).context("expected byte string"))
+            .collect();
+    }
+    Ok(text.as_bytes().to_vec())
+}
+
+// Keep binary repository inputs reversible for file(legacy_utf8 = False).
+// Each byte maps to one character so Starlark slicing preserves byte offsets.
+fn read_content(data: Vec<u8>) -> String {
+    String::from_utf8(data)
+        .unwrap_or_else(|err| err.into_bytes().into_iter().map(char::from).collect())
 }
 fn snapshot(root: &Path, prefix: &str) -> Result<J> {
     let mut files = json!({});
@@ -52,13 +62,18 @@ fn snapshot(root: &Path, prefix: &str) -> Result<J> {
     Ok(files)
 }
 
-pub fn op(cfg: &Config, inputs: &mut BTreeMap<PathBuf, String>, op: &str, spec: &J) -> Result<J> {
+pub fn op(
+    cfg: &Config,
+    inputs: &mut BTreeMap<PathBuf, String>,
+    operation: &str,
+    spec: &J,
+) -> Result<J> {
     let reg = registry::Registry {
         cfg,
         lock: &J::Null,
     };
     let path = s(&spec["path"]);
-    match op {
+    match operation {
         "parse_netrc" => {
             let words = shlex::split(spec["contents"].as_str().context("expected netrc text")?)
                 .context("invalid netrc syntax")?;
@@ -121,27 +136,27 @@ pub fn op(cfg: &Config, inputs: &mut BTreeMap<PathBuf, String>, op: &str, spec: 
         }
         "read" => {
             if let Some(input) = spec["files"].get(path) {
-                return Ok(json!(String::from_utf8(bytes(input)?)?));
+                return Ok(json!(read_content(bytes(input)?)));
             }
-            let (root, label) = match path.strip_prefix("@@").and_then(|p| p.split_once("//")) {
-                Some(("", rest)) => (&cfg.src, format!("//{rest}")),
-                Some((repo, rest)) => (
+            let resolved = cfg.resolved.remap("", path)?;
+            let (root, label) = match external_path(loader::pkg(&resolved)) {
+                Some((repo, rest)) if path.starts_with('@') => (
                     cfg.resolved
                         .roots
                         .get(repo)
                         .with_context(|| format!("unknown input repository {repo}"))?,
-                    format!("//{rest}"),
+                    format!("//{rest}:{}", loader::name(&resolved)),
                 ),
-                None => (&cfg.src, path.to_owned()),
+                _ => (&cfg.src, resolved),
             };
             let file = root
                 .join(file_label(&label)?)
                 .canonicalize()
                 .with_context(|| format!("reading repository input {path}"))?;
             ensure!(file.starts_with(root), "repository input escaped workspace");
-            let data = fs::read_to_string(&file)?;
+            let data = fs::read(&file)?;
             inputs.insert(file, sha(&data));
-            Ok(json!(data))
+            Ok(json!(read_content(data)))
         }
         "metadata_download" => {
             relative(path)?;
@@ -202,6 +217,49 @@ pub fn op(cfg: &Config, inputs: &mut BTreeMap<PathBuf, String>, op: &str, spec: 
             let root = reg.archive(spec, "", inputs)?;
             snapshot(&root, path)
         }
+        "extract_zip" => {
+            ensure!(path.ends_with(".zip"), "ctx.extract requires a ZIP archive");
+            // Keep the unpacker inside the same isolated scratch tree as
+            // ctx.execute. Only regular files may leave the sandbox.
+            let mut result = op(
+                cfg,
+                inputs,
+                "execute",
+                &json!({
+                    "files":{"archive.zip":spec["archive"]},
+                    "arguments":["unzip","-q","-o","archive.zip","-d","contents"],
+                    "environment":{},
+                }),
+            )?;
+            ensure!(
+                result["return_code"] == 0,
+                "ZIP extraction failed: {}",
+                result["stderr"]
+            );
+            let mut out = json!({});
+            for (file, data) in result["files"]
+                .as_object_mut()
+                .context("missing extracted files")?
+            {
+                if file == "archive.zip" {
+                    continue;
+                }
+                let name = file
+                    .strip_prefix("contents/")
+                    .context("unexpected archive output")?;
+                let renamed = spec["rename_files"]
+                    .get(name)
+                    .and_then(J::as_str)
+                    .unwrap_or(name);
+                relative(renamed)?;
+                ensure!(
+                    out.get(renamed).is_none(),
+                    "duplicate archive output {renamed}"
+                );
+                out[renamed] = data.take();
+            }
+            Ok(out)
+        }
         "patch" => {
             let strip = spec["strip"]
                 .as_u64()
@@ -252,6 +310,6 @@ pub fn op(cfg: &Config, inputs: &mut BTreeMap<PathBuf, String>, op: &str, spec: 
                 json!({"files":files,"return_code":result.status.code().unwrap_or(-1),"stdout":String::from_utf8_lossy(&result.stdout),"stderr":String::from_utf8_lossy(&result.stderr)}),
             )
         }
-        _ => bail!("unknown repository operation {op}"),
+        _ => bail!("unknown repository operation {operation}"),
     }
 }

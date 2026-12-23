@@ -129,3 +129,25 @@ runtime_test(name="multiple", src=":generated_files", args=["pkg/one/item", "fir
     assert invoke("test", "//pkg:demo", "--sandbox")[0] == "changed generated demo rule"
     assert "requires DefaultInfo(executable" in invoke("test", "//pkg:bad", ok=False)[1]
 print("Custom Starlark test rules passed")
+
+# Analysis tests can share a package with buildable rules. Do not silently
+# accept a selected test whose implementation cannot be evaluated.
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    (src / "test.bzl").write_text('''
+def suite(name):
+    def impl(ctx):
+        return [AnalysisTestResultInfo(success=False, message="test ran")]
+    testing.analysis_test(name, impl, attrs={"subject":attr.label()}, attr_values={"subject":":ready"})
+''')
+    (src / "BUILD").write_text('''
+load(":test.bzl", "suite")
+genrule(name="ready", outs=["file"], cmd="echo ready > $@")
+suite(name="analysis")
+''')
+    cmd = [forge, "build", "--src", src, "--cache", src / "cache", "--offline", "--adapters=none"]
+    out = Path(subprocess.check_output(cmd + ["//:ready"], text=True).strip())
+    assert (out / "file").read_text().strip() == "ready"
+    result = subprocess.run(cmd + ["//:analysis"], text=True, capture_output=True)
+    assert result.returncode and "unsupported analysis test execution" in result.stderr, result
+print("Analysis test discovery passed")

@@ -65,7 +65,7 @@ Use [`--adapters=none`](docs/execution.md#project-adapters) with the development
 
 ## What is unsupported
 
-- **General Bazel compatibility** including arbitrary workspaces and rulesets, full extension replay, Bazel lockfile updates, arbitrary transitions, aspect actions, execution groups and visibility enforcement.
+- **General Bazel compatibility** including arbitrary workspaces and rulesets, full extension replay, Bazel lockfile updates, arbitrary transitions, aspect actions, automatic execution groups and visibility enforcement.
 - **Complete Bazel command semantics** including full configuration graphs, remote test results, runfiles manifests and system or user rc files.
 - **Distributed build features** including resumable ByteStream transfers, Remote Asset API and general language execution on remote workers. Local cache eviction is manual.
 - **Other targets** including Windows, cross-compilation through Forge, Android, iOS, Swift, Objective-C, Kotlin and JavaScript/TypeScript rulesets.
@@ -176,6 +176,7 @@ python3 tests/bzlmod.py
 python3 tests/extensions.py
 python3 tests/repository.py
 python3 tests/providers.py
+python3 tests/exec-groups.py
 python3 tests/commands.py
 python3 tests/sandbox.py
 python3 tests/credentials.py

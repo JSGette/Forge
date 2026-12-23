@@ -17,6 +17,13 @@ pub const TRIPLE: &str = match (MACOS, ARM) {
     (false, true) => "aarch64-unknown-linux-gnu",
     (false, false) => "x86_64-unknown-linux-gnu",
 };
+// Legacy Make variable names used by genrules and ctx.var.
+pub const TARGET_CPU: &str = match (MACOS, ARM) {
+    (true, true) => "darwin_arm64",
+    (true, false) => "darwin_x86_64",
+    (false, true) => "aarch64",
+    (false, false) => "k8",
+};
 pub const CPU: &str = if ARM {
     "@platforms//cpu:aarch64"
 } else {
@@ -44,7 +51,14 @@ pub fn conditions() -> Vec<String> {
     }
     let os = if MACOS { "darwin" } else { "linux" };
     let cpu = if ARM { "arm64" } else { "amd64" };
+    let bazel_cpu = if MACOS && ARM {
+        "arm64"
+    } else {
+        env::consts::ARCH
+    };
     keys.extend([
+        format!("@bazel_tools//src/conditions:{os}"),
+        format!("@bazel_tools//src/conditions:{os}_{bazel_cpu}"),
         format!("//:{os}_{}", env::consts::ARCH),
         format!("//src/conditions:{os}"),
         format!("//src/conditions:{os}_{}", env::consts::ARCH),
@@ -109,6 +123,12 @@ filegroup(
         "@platforms//os:linux": ["linux"],
         "@platforms//os:osx": ["macos"],
     }),
+    tags = select({
+        "@bazel_tools//src/conditions:linux_x86_64": ["x86_64-unknown-linux-gnu"],
+        "@bazel_tools//src/conditions:linux_aarch64": ["aarch64-unknown-linux-gnu"],
+        "@bazel_tools//src/conditions:darwin_x86_64": ["x86_64-apple-darwin"],
+        "@bazel_tools//src/conditions:darwin_arm64": ["aarch64-apple-darwin"],
+    }),
     data = HOST_CONSTRAINTS,
 )
 "#,
@@ -123,6 +143,7 @@ filegroup(
             json!([env::consts::ARCH, env::consts::OS])
         );
         assert_eq!(loader.nodes[&root].attrs["data"], json!([OS, CPU]));
+        assert_eq!(loader.nodes[&root].attrs["tags"], json!([TRIPLE]));
         assert!(TRIPLE.starts_with(env::consts::ARCH));
         Ok(())
     }
