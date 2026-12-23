@@ -588,7 +588,7 @@ pub fn evaluate(
     let cfg = reg.cfg;
     let defer = !lazy
         && cfg.modules.command.is_none()
-        && cfg.query.command.is_empty()
+        && matches!(cfg.query.command.as_str(), "" | "aquery")
         && !cfg.inspect
         && !cfg.test
         && cfg.more_targets.is_empty()

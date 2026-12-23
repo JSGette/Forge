@@ -119,6 +119,10 @@ genrule(name="fetch",srcs=["@unused//file"],outs=["fetch.out"],cmd="touch $@")
                                "--adapters=none", "--cache", src / "cache"],
                               capture_output=True, text=True)
 
+    actions = subprocess.run([forge, "aquery", "deps(//:out)", "--src", src, "--offline",
+                              "--adapters=none", "--cache", src / "cache", "--output=label"],
+                             capture_output=True, text=True)
+    assert actions.returncode == 0 and "//:out" in actions.stdout, actions
     success = build("out")
     assert success.returncode == 0, success
     assert (Path(success.stdout.strip()) / "result").read_bytes() == data.read_bytes()

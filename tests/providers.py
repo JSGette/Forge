@@ -471,3 +471,38 @@ wrap = macro(implementation=_wrap, attrs={"input":attr.label(), "deps":attr.labe
     out = Path(subprocess.check_output([forge, "build", "//pkg:target", *opts], text=True).strip())
     assert (out / "out").read_text() == "foo\n"
 print("Typed macro label tests passed")
+
+# A rule defined in the main repository keeps its implicit dependencies
+# there, even when instantiated from a repository with the same file names.
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    dep = src / "dep"
+    dep.mkdir()
+    (src / "MODULE.bazel").write_text('''module(name="example")
+bazel_dep(name="fixture",version="1")
+local_path_override(module_name="fixture",path="dep")
+''')
+    (dep / "MODULE.bazel").write_text('module(name="fixture",version="1")')
+    (src / "BUILD").write_text('exports_files(["value"])')
+    (src / "value").write_text("main")
+    (dep / "value").write_text("external")
+    (src / "defs.bzl").write_text('''
+def _impl(ctx):
+    files = [ctx.file._one, ctx.files._many[0], ctx.attr._table["key"].files.to_list()[0], ctx.file.src]
+    ctx.actions.run_shell(inputs=files, outputs=[ctx.outputs.out], command="cat " + " ".join([f.path for f in files]) + " > " + ctx.outputs.out.path)
+collect = rule(implementation=_impl, attrs={
+    "_one":attr.label(default=":value"),
+    "_many":attr.label_list(default=["//:value"]),
+    "_table":attr.string_keyed_label_dict(default={"key":"//:value"}),
+    "src":attr.label(),
+    "out":attr.output(),
+})
+''')
+    (dep / "BUILD").write_text('''load("@@//:defs.bzl","collect")
+collect(name="out",src="//:value",out="result")
+''')
+    cmd = [forge, "build", "@fixture//:out", "--src", src, "--cache", src / "cache",
+           "--offline", "--adapters=none"]
+    out = Path(subprocess.check_output(cmd, text=True).strip())
+    assert (out / "result").read_text() == "mainmainmainexternal"
+print("Main repository default labels passed")

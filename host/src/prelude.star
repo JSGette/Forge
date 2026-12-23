@@ -149,6 +149,17 @@ def rule(implementation, attrs = {}, **kwargs):
         if kw.get("_forge_inherit_attrs"):
             return {k: spec for k, spec in attrs.items() if not k.startswith("_")}
         values = dict(defaults)
+        # External defaults have already been qualified by attribute().
+        # Keep a root module label anchored there when this rule is used
+        # from a different repository. Explicit arguments belong to the caller.
+        if defaults and forge_label(":_").startswith("@@"):
+            for name, value in defaults.items():
+                if schema[name] == "label" and str(value).startswith("//"):
+                    values[name] = "@@" + str(value)
+                elif schema[name] == "label_list" and type(value) == "list":
+                    values[name] = ["@@" + v if v.startswith("//") else v for v in value]
+                elif schema[name] == "string_keyed_label_dict" and type(value) == "dict":
+                    values[name] = {k: "@@" + v if v.startswith("//") else v for k, v in value.items()}
         # The common BUILD attribute supplies make variables. Toolchain
         # type requirements come separately from the rule declaration.
         instance_schema = schema
