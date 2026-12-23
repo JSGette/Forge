@@ -97,13 +97,22 @@ def repository_rule(implementation, attrs = {}, **kwargs):
             create(path, content, executable)
         def urls(url):
             return [url] if type(url) == "string" else url
-        def download(url, output, sha256 = "", executable = False, auth = {}, integrity = ""):
+        def download(url, output, sha256 = "", executable = False, auth = {}, integrity = "", headers = {}):
+            if headers:
+                fail("custom download headers are unsupported")
             if auth:
                 fail("authenticated repository downloads are unsupported")
+            if not sha256 and not integrity and not executable and str(output).endswith(".json"):
+                meta = json.decode(forge_repo("metadata_download", dict(path = ops.local(output), urls = urls(url), sha256 = "", allow_fail = False)))
+                json.decode(meta["content"])
+                create(output, meta["content"], executable = False)
+                return struct(success = True, sha256 = meta["sha256"])
             data = json.decode(forge_repo("download", dict(urls = urls(url), sha256 = sha256, integrity = integrity, executable = executable)))
             files[ops.local(output)] = data
             return struct(success = True, sha256 = data["sha256"])
-        def extract(url, output = "", sha256 = "", stripPrefix = "", strip_prefix = "", type = "", integrity = "", canonical_id = "", auth = {}):
+        def extract(url, output = "", sha256 = "", stripPrefix = "", strip_prefix = "", type = "", integrity = "", canonical_id = "", auth = {}, headers = {}):
+            if headers:
+                fail("custom download headers are unsupported")
             if auth:
                 fail("authenticated repository downloads are unsupported")
             files.update(json.decode(forge_repo("extract", dict(urls = urls(url), path = ops.local(output), sha256 = sha256, strip_prefix = strip_prefix or stripPrefix, type = type, integrity = integrity, canonical_id = canonical_id))))

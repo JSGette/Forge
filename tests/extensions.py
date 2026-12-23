@@ -277,6 +277,13 @@ def _ext(ctx):
     if ctx.root_module_has_non_dev_dependency or not ctx.is_dev_dependency(tag):
         fail("missing dev dependency")
     tool = ctx.path(Label("@sdk//:ROOT")).dirname.get_child("tool")
+    values = set([1, 2, 3])
+    alias = values
+    values.difference_update([2])
+    alias.intersection_update(set([1, 2]))
+    values.symmetric_difference_update([1, 4])
+    if alias != set([4]) or struct(difference_update = str).difference_update(5) != "5":
+        fail("bad set update", values)
     bins = tool.dirname.get_child("bin")
     if not bins.is_dir or [(x.basename,x.is_dir) for x in bins.readdir()] != [("version",False)]:
         fail("bad directory listing")
@@ -379,23 +386,25 @@ use_repo(ext,"first","last")
 def _make(ctx):
     ctx.file("BUILD", 'exports_files(["value"])')
     value = ctx.attr.text
+    if ctx.attr.reference:
+        value += ctx.read(ctx.attr.reference)
     if ctx.attr.sibling:
         sibling = ctx.name[:-len(ctx.original_name)] + ctx.attr.sibling
         value += ctx.read(Label("@@" + sibling + "//:value"))
     ctx.file("value",value)
-make = repository_rule(implementation=_make,attrs={"text":attr.string(),"sibling":attr.string()})
+make = repository_rule(implementation=_make,attrs={"text":attr.string(),"sibling":attr.string(),"reference":attr.label()})
 def _ext(ctx):
     print("evaluating sibling extension")
     make(name="first",text="A",sibling="inner")
     make(name="inner",text="B")
-    make(name="last",text="C")
+    make(name="last",text="C",reference="@inner//:value")
 multi = module_extension(implementation=_ext)
 ''')
     command = [forge, "build", "//:out", "--src", src, "--cache", src / "cache",
                "--offline", "--adapters=none"]
     result = subprocess.run(command, capture_output=True, text=True)
     assert not result.returncode, result.stderr
-    assert (Path(result.stdout.strip()) / "data").read_text() == "ABC"
+    assert (Path(result.stdout.strip()) / "data").read_text() == "ABCB"
     assert result.stderr.count("evaluating sibling extension") == 1, result.stderr
     replacement = src / "override"
     replacement.mkdir()

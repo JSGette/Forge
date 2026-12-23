@@ -174,6 +174,9 @@ def rule(implementation, attrs = {}, **kwargs):
                 for name, group in kwargs["exec_groups"].items()
             }
         values.update({k: v for k, v in kw.items() if v != None})
+        for key, value in values.items():
+            if type(value) == "struct" and hasattr(value, "_forge_scalar_select"):
+                values[key] = select(value._forge_scalar_select, value.no_match_error)
         for key, params in computed.items():
             if kw.get(key) != None:
                 continue
@@ -230,7 +233,11 @@ def rule(implementation, attrs = {}, **kwargs):
 
 def select(options, no_match_error = ""):
     options = {str(key): value for key, value in options.items()}
-    keys = forge_select(options.keys(), all([type(v) in ("string", "Label") for v in options.values()]))
+    scalar = all([type(v) in ("string", "Label") for v in options.values()])
+    # A module-level select is configured by the rule that consumes it.
+    if scalar and forge_loading_bzl() and any([k.startswith("@") for k in options]):
+        return struct(_forge_scalar_select = options, no_match_error = no_match_error)
+    keys = forge_select(options.keys(), scalar)
     if keys:
         if any([options[k] != options[keys[0]] for k in keys[1:]]):
             fail("ambiguous select: " + str(keys))

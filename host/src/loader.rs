@@ -490,6 +490,9 @@ fn bindings(builder: &mut GlobalsBuilder) {
             strings(&keys.to_json_value()?),
         )))
     }
+    fn forge_loading_bzl(eval: &mut Evaluator) -> anyhow::Result<bool> {
+        Ok(context(eval)?.path.ends_with(".bzl"))
+    }
     fn forge_select(
         keys: Value,
         scalar: bool,
@@ -906,9 +909,20 @@ fn keep_literal_tabs() {
 
 // Bazel string elements are indexable. starlark-rust returns a lazy
 // iterator, so only materialize the calls used as a slice or index base.
-fn indexable_elements(path: &str, ast: AstModule) -> Result<AstModule> {
+fn adapt_collection_methods(path: &str, ast: AstModule) -> Result<AstModule> {
     use starlark::syntax::ast::{AstExpr, Expr};
     fn visit(expr: &AstExpr, edits: &mut Vec<(usize, &'static str)>) {
+        // Preserve the receiver and arguments, including custom methods
+        // on non-set objects. Only adapt actual attribute expressions.
+        if let Expr::Dot(value, method) = &expr.node
+            && matches!(
+                method.node.as_str(),
+                "difference_update" | "intersection_update" | "symmetric_difference_update"
+            )
+        {
+            edits.push((value.span.begin().get() as usize, "forge_set_methods("));
+            edits.push((value.span.end().get() as usize, ")"));
+        }
         let base = match &expr.node {
             Expr::Index(pair) => Some(&pair.0),
             Expr::Slice(value, ..) => Some(value.as_ref()),
@@ -940,9 +954,9 @@ fn indexable_elements(path: &str, ast: AstModule) -> Result<AstModule> {
 pub(crate) fn parse(path: &str, src: String) -> Result<AstModule> {
     let mut source = expand_tabs(src);
     loop {
-        let elements = source.contains(".elems");
+        let collections = source.contains(".elems") || source.contains("_update");
         let err = match AstModule::parse(path, source, &Dialect::Extended) {
-            Ok(ast) if elements => return indexable_elements(path, ast),
+            Ok(ast) if collections => return adapt_collection_methods(path, ast),
             Ok(ast) => return Ok(ast),
             Err(err) => err,
         };

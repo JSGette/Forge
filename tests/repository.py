@@ -286,3 +286,36 @@ pkg(name="headers")
     bad = subprocess.run(cmd, text=True, capture_output=True)
     assert bad.returncode and "link escaped archive root" in bad.stderr, bad
 print("Debian repository extraction tests passed")
+
+# Registry endpoints may be provided by HTTPS JSON metadata. Strict
+# lockfile mode still requires and validates its recorded checksum.
+with tempfile.TemporaryDirectory() as tmp:
+    import json
+    src = Path(tmp)
+    url = "https://example.invalid/config.json"
+    payload = b'{"value":"registry"}'
+    digest = hashlib.sha256(payload).hexdigest()
+    downloads = src / "cache/bzlmod/downloads"
+    downloads.mkdir(parents=True)
+    (downloads / hashlib.sha256((url + "\0" + digest).encode()).hexdigest()).write_bytes(payload)
+    (src / "MODULE.bazel").write_text('''module(name="example")
+repo = use_repo_rule("//:demo.bzl", "repo")
+repo(name="dep")
+''')
+    (src / "demo.bzl").write_text(f'''
+def _impl(ctx):
+    ctx.download("{url}", "config.json", headers={{}})
+    ctx.file("value", json.decode(ctx.read("config.json"))["value"])
+    ctx.file("BUILD", 'exports_files(["value"])')
+repo = repository_rule(implementation=_impl)
+''')
+    (src / "BUILD").write_text('genrule(name="out",srcs=["@dep//:value"],outs=["value"],cmd="cp $< $@")')
+    cmd = [forge, "build", "//:out", "--src", src, "--cache", src / "cache",
+           "--offline", "--adapters=none", "--lockfile_mode=error"]
+    (src / "MODULE.bazel.lock").write_text("{}")
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    assert result.returncode and "missing registry pin" in result.stderr, result
+    (src / "MODULE.bazel.lock").write_text(json.dumps({"registryFileHashes": {url: digest}}))
+    out = Path(subprocess.check_output(cmd, text=True).strip())
+    assert (out / "value").read_text() == "registry"
+print("Repository JSON metadata tests passed")

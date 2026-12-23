@@ -371,7 +371,7 @@ impl Runtime<'_> {
         path: &str,
         symbol: &str,
         args: &J,
-        caller: Option<&str>,
+        caller: Option<&BTreeMap<String, String>>,
         defer: bool,
     ) -> Result<(Vec<J>, FrozenModule)> {
         let callable = self.load(path)?.get(symbol)?;
@@ -391,8 +391,8 @@ impl Runtime<'_> {
         // Labels created by callbacks retain their defining module's mapping.
         emitted.cfg.resolved.maps.clone_from(&self.resolution.maps);
         // Direct rule arguments use the caller's repository mapping.
-        let owner = caller.unwrap_or_else(|| external_path(loader::pkg(path)).map_or("", |v| v.0));
-        if let Some(mapping) = self.resolution.maps.get(owner) {
+        let owner = external_path(loader::pkg(path)).map_or("", |v| v.0);
+        if let Some(mapping) = caller.or_else(|| self.resolution.maps.get(owner)) {
             emitted
                 .cfg
                 .resolved
@@ -767,13 +767,12 @@ impl Recipe {
                 let spec = if record["rule"] == "deferred" {
                     let mut rt = runtime(reg, r, inputs);
                     rt.modules.insert(file.clone(), module.clone());
-                    let owner = external_path(loader::pkg(file)).map_or("", |v| v.0);
                     let name = s(&record["attrs"]["name"]);
                     let (mut rows, _) = rt.invoke(
                         file,
                         &format!("repo_{name}"),
                         &json!({}),
-                        Some(owner),
+                        Some(mapping),
                         false,
                     )?;
                     ensure!(
@@ -804,7 +803,7 @@ impl Recipe {
                         &file,
                         s(&event["rule"]),
                         &event["attrs"],
-                        Some(owner),
+                        Some(&r.maps[owner]),
                         false,
                     )?;
                     ensure!(rows.len() == 1, "repository rule must emit one repository");

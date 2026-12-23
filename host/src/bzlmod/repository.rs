@@ -406,6 +406,15 @@ pub fn op(
         "metadata_download" => {
             relative(path)?;
             let hash = s(&spec["sha256"]);
+            let lock_path = cfg.src.join("MODULE.bazel.lock");
+            let lock = if hash.is_empty() && cfg.modules.lock != "off" && lock_path.try_exists()? {
+                let bytes = fs::read(&lock_path)?;
+                inputs.insert(lock_path, sha(&bytes));
+                serde_json::from_slice::<J>(&bytes).context("invalid MODULE.bazel.lock")?
+            } else {
+                J::Null
+            };
+            let reg = registry::Registry { cfg, lock: &lock };
             let mut last = anyhow!("no metadata URLs");
             for url in strings(&spec["urls"]) {
                 let read = if hash.is_empty() {

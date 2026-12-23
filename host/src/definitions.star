@@ -1,4 +1,16 @@
 # Definitions shared by BUILD files and module extensions.
+def forge_set_methods(value):
+    if type(value) != "set":
+        return value
+    def replace(items):
+        value.clear()
+        value.update(items)
+    return struct(
+        difference_update = lambda other: replace(value.difference(other)),
+        intersection_update = lambda other: replace(value.intersection(other)),
+        symmetric_difference_update = lambda other: replace(value.symmetric_difference(other)),
+    )
+
 def DefaultInfo(**fields):
     if "files_to_run" not in fields:
         fields["files_to_run"] = struct(executable = fields.get("executable"), _runtime = fields.get("default_runfiles") or fields.get("runfiles"), runfiles_manifest = None, repo_mapping_manifest = None)

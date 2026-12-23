@@ -72,6 +72,28 @@ fn copy_output(src: &Path, dest: &Path) -> Result<()> {
     }
     Ok(())
 }
+// Shared virtual includes can already occupy part of the repository's
+// canonical path. Merge directories without following staged symlinks or
+// shadowing a different declared file.
+fn link_external_view(dest: &Path, staged: &Path) -> Result<()> {
+    match dest.symlink_metadata() {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => link(dest, staged),
+        Err(err) => Err(err.into()),
+        Ok(meta) => {
+            ensure!(
+                meta.is_dir() && staged.symlink_metadata()?.is_dir(),
+                "conflicting external input {}",
+                dest.display()
+            );
+            for item in fs::read_dir(staged)? {
+                let item = item?;
+                link_external_view(&dest.join(item.file_name()), &item.path())?;
+            }
+            Ok(())
+        }
+    }
+}
+
 fn shell(script: &str) -> Command {
     let mut cmd = Command::new("bash");
     cmd.args(["-euo", "pipefail", "-c", script]);
@@ -127,7 +149,7 @@ impl Action {
                     for repo in fs::read_dir(staged)? {
                         let repo = repo?;
                         if repo.file_type()?.is_dir() {
-                            link(
+                            link_external_view(
                                 &external.join(repo.file_name()),
                                 &env::current_dir()?.join(repo.path()),
                             )?;
@@ -490,4 +512,36 @@ pub fn run_steps(a: &J) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merge_external_headers_without_overwriting_inputs() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let source = tmp.path().join("source");
+        let view = tmp.path().join("view");
+        fs::create_dir_all(source.join("include/sub"))?;
+        fs::create_dir_all(view.join("include"))?;
+        fs::write(view.join("include/virtual.h"), "virtual")?;
+        fs::write(source.join("include/sub/real.h"), "generated")?;
+        link_external_view(&view, &source)?;
+        assert_eq!(
+            fs::read_to_string(view.join("include/sub/real.h"))?,
+            "generated"
+        );
+        assert_eq!(
+            fs::read_to_string(view.join("include/virtual.h"))?,
+            "virtual"
+        );
+        fs::write(source.join("include/virtual.h"), "conflict")?;
+        assert!(link_external_view(&view, &source).is_err());
+        assert_eq!(
+            fs::read_to_string(view.join("include/virtual.h"))?,
+            "virtual"
+        );
+        Ok(())
+    }
 }

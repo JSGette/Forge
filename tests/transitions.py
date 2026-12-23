@@ -38,9 +38,13 @@ def _reset(settings, attr):
         fail("bad toolchain defaults")
     return settings | {"//:tags": []}
 reset = factory(_reset)
+_MODE = select({"@@//settings:debug":"debug","@@//settings:fast":"fast"})
 def _show(ctx):
+    if ctx.attr.build_mode != "fast":
+        fail("bad module-level select",ctx.attr.build_mode)
     ctx.actions.write(ctx.outputs.out, ctx.attr.branch + ":" + ",".join(ctx.attr.tags_input[Info].tags))
 show = rule(implementation=_show, cfg=shift, attrs={
+    "build_mode":attr.string(default=_MODE),
     "branch": attr.string(), "tags_input":attr.label(default="//:tags"),
     "out":attr.output(),"extra":attr.string_list(),
 })
@@ -60,6 +64,8 @@ outer = rule(implementation=_outer, cfg=shift, attrs={"extra":attr.string_list()
 load("//:rules.bzl","major","version")
 version(name="version", build_setting_default="3.12")
 major(name="major", build_setting_default="", version=":version")
+config_setting(name="debug", values={"compilation_mode":"dbg"})
+config_setting(name="fast", values={"compilation_mode":"fastbuild"})
 config_setting(name="v3", flag_values={":major":"3"})
 config_setting(name="v2", flag_values={":major":"2"})
 alias(name="current", actual=select({":v3":":v3","//conditions:default":":v2"}))
