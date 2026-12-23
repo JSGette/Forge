@@ -253,23 +253,40 @@ pub fn groups(l: &Loader, go: bool) -> Result<Vec<Group<'_>>> {
     }
     Ok(groups)
 }
-pub fn analyze(
-    resolved: &bzlmod::Resolution,
-    src: &Path,
+pub fn analyze(cfg: &mut Config, version: &str) -> Result<(J, BTreeSet<String>, Vec<String>)> {
+    let mut l = Loader::new(&cfg.src)?;
+    let target = cfg.target.clone();
+    l.resolution = std::mem::take(&mut cfg.resolved);
+    let initial = l.resolution.key.clone();
+    if !l.resolution.pending.is_empty() {
+        l.repository_config = Some(Box::new(std::mem::take(cfg)));
+    }
+    let result = analyze_loaded(&mut l, &target, version);
+    if let Some(options) = l.repository_config.take() {
+        *cfg = *options;
+    }
+    cfg.resolved = l.resolution;
+    if cfg.resolved.key != initial {
+        cfg.resolved.refresh_repositories();
+    }
+    result
+}
+
+fn analyze_loaded(
+    l: &mut Loader,
     target: &str,
     version: &str,
 ) -> Result<(J, BTreeSet<String>, Vec<String>)> {
-    let mut l = Loader::new(src)?;
-    l.resolution = resolved.clone();
     let actual = l.unalias(target)?;
     if l.rules.get(&actual).is_some_and(|r| r.kind == "test_suite") {
         // A suite build collects its test executables without running them.
-        let tests = targets::select(&mut l, &actual, true, false, &[])?;
+        let tests = targets::select(l, &actual, true, false, &[])?;
         l.rules.get_mut(&actual).unwrap().attrs["tests"] = json!(tests);
     }
     let root = l.visit(&actual)?;
     l.attach_metadata()?;
-    let bindings = toolchains::bind(&mut l)?;
+    let bindings = toolchains::bind(l)?;
+    let resolved = &l.resolution;
     let mut owners = json!({});
     let mut targets = json!({});
     let mut sources = vec![];
@@ -283,7 +300,7 @@ pub fn analyze(
     }
     let mut actions = json!({});
     let mut map = Mapping {
-        loader: &l,
+        loader: l,
         outputs: HashMap::new(),
         multi: HashMap::new(),
         defaults: HashMap::new(),
@@ -346,7 +363,7 @@ pub fn analyze(
                 .map(|x| x.key.as_str())
                 .collect();
             ext.sort();
-            let mut tools: BTreeSet<_> = ext.iter().filter_map(|x| external(&l, x)).collect();
+            let mut tools: BTreeSet<_> = ext.iter().filter_map(|x| external(l, x)).collect();
             let mut a = json!({"label":n.key,"kind":n.kind,"out":out,"deps":depmap,"inputs":inputs,"attrs":n.attrs,"externals":ext});
             if n.implementation.is_some() {
                 // These members have no action of their own. Assemble their
@@ -470,7 +487,7 @@ pub fn analyze(
     })?;
     Ok((
         json!({"root":root,"toolchains":bindings,"packages":l.packages,"modules":l.modules.keys().collect::<Vec<_>>(),"targets":targets,"actions":actions}),
-        l.watches,
+        std::mem::take(&mut l.watches),
         sources,
     ))
 }

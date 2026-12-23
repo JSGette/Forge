@@ -52,6 +52,7 @@ impl Loader {
             let dep = Path::new(repo).join(pkg(x));
             return self.visit(&format!("//{}:{}", dep.display(), name(x)));
         }
-        self.visit(&self.resolution.remap(p, x)?)
+        let key = self.load_label(p, x)?;
+        self.visit(&key)
     }
 }

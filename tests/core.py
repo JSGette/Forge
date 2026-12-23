@@ -160,4 +160,15 @@ filegroup(name="empty", srcs=glob(["**/*.txt"], exclude=["**/*.txt"]))
     assert (nested / "files/sub/nested.txt").is_file()
     assert not (nested / "files/top.txt").exists()
     assert not list(Path(cli("//files:empty")).iterdir())
+    for subdir in ["alpha", "alpha/child", "middle/leaf", "exclude_me"]:
+        folder = src / "tree" / subdir
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "BUILD").touch()
+    (src / "tree/BUILD").write_text("""
+names = native.subpackages(include=["**"], exclude=["exclude_me"])
+genrule(name="list", outs=["list.txt"], cmd="echo " + ",".join(names) + " > $@")
+""")
+    assert (Path(cli("//tree:list")) / "list.txt").read_text() == "alpha,middle/leaf\n"
+    (src / "tree/middle/BUILD.bazel").touch()
+    assert (Path(cli("//tree:list")) / "list.txt").read_text() == "alpha,middle\n"
 print("Core tests passed")

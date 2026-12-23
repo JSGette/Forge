@@ -232,6 +232,8 @@ with tempfile.TemporaryDirectory() as work:
     (sdk / "MODULE.bazel").write_text('module(name="sdk", version="1")')
     (sdk / "BUILD").write_text('exports_files(["ROOT", "tool"])')
     (sdk / "ROOT").touch()
+    (sdk / "bin").mkdir()
+    (sdk / "bin/version").write_text("1.0")
     tool = sdk / "tool"
     tool.write_text('#!/bin/sh\nif touch "$0.modified" 2>/dev/null; then exit 1; fi\ncat input > output\n')
     tool.chmod(0o755)
@@ -240,7 +242,7 @@ module(name="demo")
 bazel_dep(name="sdk",version="1")
 local_path_override(module_name="sdk",path="../sdk")
 ext = use_extension("//:tools.bzl", "tools", dev_dependency=True)
-ext.make(name="result")
+ext.make(name="result", bindings={"//:message":"input"})
 use_repo(ext,"result")
 ''')
     (src / "BUILD").write_text('genrule(name="out",srcs=["@result//:value"],outs=["data"],cmd="cat $(SRCS) > $@")')
@@ -252,10 +254,16 @@ def _repo(ctx):
 repo = repository_rule(implementation=_repo, attrs={"value": attr.string()})
 def _ext(ctx):
     tag = ctx.modules[0].tags.make[0]
+    labels = [key.name for key in tag.bindings if tag.bindings[key] == "input"]
+    if labels != ["message"]:
+        fail("bad label dictionary")
     if not ctx.is_dev_dependency(tag):
         fail("missing dev dependency")
     tool = ctx.path(Label("@sdk//:ROOT")).dirname.get_child("tool")
     ctx.watch(tool)
+    version = ctx.execute(["env", "-i", "SDK=" + str(tool.dirname), "/bin/sh", "-ec", 'cat "$SDK/bin/version"'])
+    if version.return_code or version.stdout != "1.0":
+        fail("missing SDK",version.stderr)
     sibling = ctx.path(Label("@@//:MODULE.bazel")).dirname.get_child("message")
     if not sibling.exists or not tool.exists:
         fail("missing input")
@@ -264,7 +272,7 @@ def _ext(ctx):
     if result.return_code != 0:
         fail(result.stderr)
     repo(name=tag.name,value=ctx.read("output"))
-tools = module_extension(implementation=_ext, tag_classes={"make": tag_class(attrs={"name":attr.string()})})
+tools = module_extension(implementation=_ext, tag_classes={"make": tag_class(attrs={"name":attr.string(),"bindings":attr.label_keyed_string_dict()})})
 ''')
     command = [forge, "build", "//:out", "--src", src, "--cache", tmp / "cache",
                "--offline", "--adapters=none"]
@@ -303,6 +311,14 @@ def _repo(ctx):
     ctx.file("value",ctx.attr.value)
 repo = repository_rule(implementation=_repo, attrs={"value": attr.string()})
 def _ext(ctx):
+    text = "a.elems()[:]"
+    chars = text.elems()[:]
+    chars.append("!")
+    if text.elems()[1] != "." or "".join(chars) != "a." + "elems()[:]!":
+        fail("string elements changed")
+    formatted = json.encode_indent({"z":2,"a":1}, prefix=">", indent="  ")
+    if formatted.splitlines() != ["{", '>  "a": 1,', '>  "z": 2', ">}"]:
+        fail(formatted)
     item = ctx.path("cache").get_child("mod", "@v", "version.mod")
     fetch = ctx.download(ctx.facts["url"], output=item, sha256=ctx.facts["digest"], block=False)
     if not fetch.wait().success:

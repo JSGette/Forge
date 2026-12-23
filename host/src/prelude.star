@@ -71,34 +71,6 @@ def apply_transition(impl, settings, label_keys, output_keys, attrs):
 def _as_list(value):
     return value.to_list() if hasattr(value, "to_list") else value
 
-def depset(direct = [], order = "default", transitive = []):
-    if order not in ["default", "preorder", "postorder", "topological"]:
-        fail("unknown depset order " + order)
-    children = []
-    for dep in transitive:
-        if order != "default" and dep.order not in ["default", order]:
-            fail("incompatible depset orders")
-        children.append(dep.to_list())
-    values = []
-    seen = {}
-    if order == "topological":
-        groups = [reversed(group) for group in reversed(children)] + [reversed(direct)]
-    elif order == "preorder":
-        groups = [direct] + children
-    else:
-        groups = children + [direct]
-    for group in groups:
-        for value in group:
-            key = value.path if hasattr(value, "path") else value
-            if key not in seen:
-                seen[key] = True
-                values.append(value)
-    if order == "topological":
-        values = list(reversed(values))
-    def to_list():
-        return list(values)
-    return struct(order = order, to_list = to_list)
-
 def builtin(kind):
     def register(*args, **kwargs):
         if kwargs.get("_forge_display"):
@@ -283,6 +255,12 @@ def glob(include, exclude = [], allow_empty = True, **kwargs):
     result = forge_glob(include, exclude)
     if not result and not allow_empty:
         fail("glob matched no files: " + str(include))
+    return result
+
+def subpackages(include, exclude = [], allow_empty = False):
+    result = forge_glob(include, exclude, True)
+    if not result and not allow_empty:
+        fail("no matching subpackages: " + str(include))
     return result
 
 def Label(x):
@@ -660,9 +638,6 @@ def _cc_internal():
     return struct(create_header_info = _create_header_info, freeze = _cc_snapshot)
 
 cc_common = struct(internal_DO_NOT_USE = _cc_internal)
-
-# rules_python uses a full regular expression match for importable names.
-py_internal = struct(regex_match = forge_regex_match)
 
 InstrumentedFilesInfo = provider(fields = ["instrumented_files", "metadata_files"])
 

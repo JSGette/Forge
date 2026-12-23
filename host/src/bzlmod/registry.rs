@@ -1,7 +1,7 @@
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 
-fn integrity(pin: &str) -> Result<String> {
+pub(super) fn integrity(pin: &str) -> Result<String> {
     let bytes = STANDARD.decode(
         pin.strip_prefix("sha256-")
             .context("only sha256 SRI is supported")?,

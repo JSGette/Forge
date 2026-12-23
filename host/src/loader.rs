@@ -251,6 +251,15 @@ pub(crate) fn is_package_dir(
 }
 
 #[starlark_module]
+pub(crate) fn shared_bindings(builder: &mut GlobalsBuilder) {
+    fn forge_regex_match(value: &str, pattern: &str) -> anyhow::Result<bool> {
+        // Java's (?U) enables Unicode classes, the default in Rust regex.
+        let pattern = pattern.strip_prefix("(?U)").unwrap_or(pattern);
+        Ok(regex::Regex::new(&format!(r"\A(?:{pattern})\z"))?.is_match(value))
+    }
+}
+
+#[starlark_module]
 fn bindings(builder: &mut GlobalsBuilder) {
     // Bazel legacy macros use str(callable) to distinguish functions from rules.
     fn str<'v>(
@@ -287,11 +296,6 @@ fn bindings(builder: &mut GlobalsBuilder) {
             files,
         }))
     }
-    fn forge_regex_match(value: &str, pattern: &str) -> anyhow::Result<bool> {
-        // Java's (?U) enables Unicode classes, the default in Rust regex.
-        let pattern = pattern.strip_prefix("(?U)").unwrap_or(pattern);
-        Ok(regex::Regex::new(&format!(r"\A(?:{pattern})\z"))?.is_match(value))
-    }
     fn forge_default_parameters(callback: Value) -> anyhow::Result<Vec<String>> {
         use starlark::docs::{DocItem, DocMember};
         let DocItem::Member(DocMember::Function(function)) = callback.documentation() else {
@@ -317,8 +321,16 @@ fn bindings(builder: &mut GlobalsBuilder) {
             .function_name()
             .context("expected function")?;
         let base = n.trim_matches('_');
+        // A macro can forward an implementation from a different .bzl
+        // file. The callback belongs to the defining module.
+        let rendered = implementation.to_str();
+        let origin = rendered
+            .rsplit_once('.')
+            .map(|(file, _)| file)
+            .filter(|file| file.ends_with(".bzl"))
+            .unwrap_or(&context(eval).path);
         Ok(vec![
-            context(eval).path.clone(),
+            origin.to_owned(),
             n.into(),
             base.strip_suffix("_impl").unwrap_or(base).into(),
         ])
@@ -512,6 +524,7 @@ fn bindings(builder: &mut GlobalsBuilder) {
     fn forge_glob(
         include: Value,
         exclude: Value,
+        #[starlark(default = false)] subpackages: bool,
         eval: &mut Evaluator,
     ) -> anyhow::Result<Vec<String>> {
         let cx = context(eval);
@@ -584,7 +597,17 @@ fn bindings(builder: &mut GlobalsBuilder) {
                     cx.glob_inputs.borrow_mut().path(&f)?;
                     watches.insert(f.display().to_string());
                 }
-                if !f.is_file() {
+                if subpackages {
+                    if !f.is_dir() || f == folder {
+                        continue;
+                    }
+                    // A BUILD file may appear in an existing directory.
+                    watches.insert(f.display().to_string());
+                    cx.glob_inputs.borrow_mut().path(&f)?;
+                    if !is_package_dir(&f, &mut watches, &mut cx.glob_inputs.borrow_mut())? {
+                        continue;
+                    }
+                } else if !f.is_file() {
                     continue;
                 }
                 let rel = f.strip_prefix(&folder)?;
@@ -667,10 +690,45 @@ fn keep_literal_tabs() {
     );
 }
 
+// Bazel string elements are indexable. starlark-rust returns a lazy
+// iterator, so only materialize the calls used as a slice or index base.
+fn indexable_elements(path: &str, ast: AstModule) -> Result<AstModule> {
+    use starlark::syntax::ast::{AstExpr, Expr};
+    fn visit(expr: &AstExpr, edits: &mut Vec<(usize, &'static str)>) {
+        let base = match &expr.node {
+            Expr::Index(pair) => Some(&pair.0),
+            Expr::Slice(value, ..) => Some(value.as_ref()),
+            _ => None,
+        };
+        if let Some(base) = base
+            && let Expr::Call(func, _) = &base.node
+            && let Expr::Dot(_, name) = &func.node
+            && name.node == "elems"
+        {
+            edits.push((base.span.begin().get() as usize, "list("));
+            edits.push((base.span.end().get() as usize, ")"));
+        }
+        expr.visit_expr(|child| visit(child, edits));
+    }
+    let mut edits = Vec::new();
+    ast.statement().visit_expr(|x| visit(x, &mut edits));
+    if edits.is_empty() {
+        return Ok(ast);
+    }
+    let mut source = ast.file_span(ast.statement().span).file.source().to_owned();
+    edits.sort_unstable();
+    for (pos, s) in edits.into_iter().rev() {
+        source.insert_str(pos, s);
+    }
+    AstModule::parse(path, source, &Dialect::Extended).map_err(|e| anyhow!("{e}"))
+}
+
 pub(crate) fn parse(path: &str, src: String) -> Result<AstModule> {
     let mut source = expand_tabs(src);
     loop {
+        let elements = source.contains(".elems");
         let err = match AstModule::parse(path, source, &Dialect::Extended) {
+            Ok(ast) if elements => return indexable_elements(path, ast),
             Ok(ast) => return Ok(ast),
             Err(err) => err,
         };
@@ -738,6 +796,7 @@ pub struct Loader {
     pub declarations_only: bool,
     pub preserve_output_labels: bool,
     pub resolution: bzlmod::Resolution,
+    pub repository_config: Option<Box<Config>>,
     pub external_dir: Option<PathBuf>,
     pub go_repositories: HashSet<String>,
     pub deferred: BTreeSet<String>,
@@ -765,6 +824,7 @@ impl Loader {
             LibraryExtension::SetType,
             LibraryExtension::Print,
         ])
+        .with(shared_bindings)
         .with(bindings)
         .build();
         let mut prelude = concat!(
@@ -790,6 +850,7 @@ impl Loader {
                     "label_flag",
                     "package_name",
                     "glob",
+                    "subpackages",
                     "package",
                     "exports_files",
                     "licenses",
@@ -808,6 +869,7 @@ impl Loader {
         )?;
         Ok(Self {
             resolution: Default::default(),
+            repository_config: None,
             external_dir: None,
             go_repositories: Default::default(),
             deferred: Default::default(),
@@ -852,7 +914,7 @@ impl Loader {
         let mut opaque: IndexMap<String, BTreeSet<String>> = IndexMap::new();
         for l in ast.loads() {
             let spec = l.module_id;
-            let k = self.resolution.remap(p, &label(p, spec))?;
+            let k = self.load_label(p, &label(p, spec))?;
             if self.resolution.rust.is_some() && rules_rs::is_module(&self.resolution, &k) {
                 if !self.modules.contains_key(&k) {
                     let mut rules = HashMap::new();
@@ -1011,6 +1073,13 @@ impl Loader {
         }
         Ok(module)
     }
+    fn load_label(&mut self, from: &str, label: &str) -> Result<String> {
+        if let Some(cfg) = &self.repository_config {
+            self.resolution.load_label(cfg, from, label)
+        } else {
+            self.resolution.remap(from, label)
+        }
+    }
     pub fn package(&mut self, key: &str) -> Result<()> {
         let p = pkg(key);
         if !key.starts_with('@') {
@@ -1048,7 +1117,7 @@ impl Loader {
                 .as_str()
                 .context("alias requires actual")?;
             let p = pkg(&current);
-            current = self.resolution.remap(p, &label(p, actual))?;
+            current = self.load_label(p, &label(p, actual))?;
         }
     }
     pub fn visit(&mut self, key: &str) -> Result<String> {

@@ -50,6 +50,9 @@ def repository_rule(implementation, attrs = {}, **kwargs):
             if spec.mandatory and k not in options:
                 fail("missing repository attribute " + k)
         values.update(options)
+        for key in options:
+            if attrs[key].label_keys:
+                values[key] = {forge_tag_label(str(k)): v for k, v in options[key].items()}
         values["name"] = canonical
         files = {}
         ops = _file_ops(files)
@@ -65,9 +68,12 @@ def repository_rule(implementation, attrs = {}, **kwargs):
             create(path, content, executable)
         def urls(url):
             return [url] if type(url) == "string" else url
-        def download(url, output, sha256, executable = False):
-            files[ops.local(output)] = json.decode(forge_repo("download", dict(urls = urls(url), sha256 = sha256, executable = executable)))
-            return struct(success = True, sha256 = sha256)
+        def download(url, output, sha256 = "", executable = False, auth = {}, integrity = ""):
+            if auth:
+                fail("authenticated repository downloads are unsupported")
+            data = json.decode(forge_repo("download", dict(urls = urls(url), sha256 = sha256, integrity = integrity, executable = executable)))
+            files[ops.local(output)] = data
+            return struct(success = True, sha256 = data["sha256"])
         def extract(url, output = "", sha256 = "", stripPrefix = "", strip_prefix = "", type = "", integrity = "", canonical_id = "", auth = {}):
             if auth:
                 fail("authenticated repository downloads are unsupported")
@@ -121,19 +127,21 @@ def tag_class(attrs = {}, **kwargs):
 def module_extension(implementation, tag_classes = {}, **kwargs):
     return struct(implementation = implementation, tags = tag_classes)
 
-def attr_type(default, is_label = False):
+def attr_type(default, is_label = False, label_keys = False):
     def make(**kwargs):
         value = kwargs.get("default", default)
-        if is_label and type(value) == "dict":
+        if label_keys:
+            value = {Label(str(k)): v for k, v in value.items()}
+        elif is_label and type(value) == "dict":
             value = {k: forge_label_default(str(v)) for k, v in value.items()}
         elif is_label and type(value) == "list":
             value = [forge_label_default(str(v)) for v in value]
         elif is_label and type(value) == "string":
             value = forge_label_default(value)
-        return struct(default = value, is_label = is_label, mandatory = kwargs.get("mandatory", False))
+        return struct(default = value, is_label = is_label, label_keys = label_keys, mandatory = kwargs.get("mandatory", False))
     return make
 
-attr = struct(string = attr_type(""), label = attr_type(None, is_label = True), label_list = attr_type([], is_label = True), int = attr_type(0), bool = attr_type(False), string_list = attr_type([]), string_dict = attr_type({}), string_list_dict = attr_type({}), string_keyed_label_dict = attr_type({}, is_label = True))
+attr = struct(string = attr_type(""), label = attr_type(None, is_label = True), label_list = attr_type([], is_label = True), int = attr_type(0), bool = attr_type(False), string_list = attr_type([]), string_dict = attr_type({}), string_list_dict = attr_type({}), string_keyed_label_dict = attr_type({}, is_label = True), label_keyed_string_dict = attr_type({}, label_keys = True))
 
 def _tag_label(value, owner):
     return forge_tag_label("@@" + owner + value if owner and value.startswith("//") else value)
@@ -147,7 +155,9 @@ def materialize_tag(schema, values, owner):
         if spec.mandatory and key not in values:
             fail("missing tag attribute " + key)
         value = values.get(key, spec.default)
-        if spec.is_label and key in values and value != None:
+        if spec.label_keys and key in values:
+            value = {_tag_label(k, owner): v for k, v in value.items()}
+        elif spec.is_label and key in values and value != None:
             if type(value) == "dict":
                 value = {k: _tag_label(v, owner) for k, v in value.items()}
             elif type(value) == "list":
@@ -174,7 +184,9 @@ def forge_call_extension(ext, usage):
     ops = _file_ops({})
     def is_dev_dependency(tag):
         return tag in dev_tags
-    def download(url, output, sha256 = "", allow_fail = False, block = True):
+    def download(url, output, sha256 = "", allow_fail = False, block = True, auth = {}):
+        if auth:
+            fail("authenticated metadata downloads are unsupported")
         urls = [url] if type(url) == "string" else url
         result = json.decode(forge_repo("metadata_download", dict(path = ops.local(output), urls = urls, sha256 = sha256, allow_fail = allow_fail)))
         if result == None:
@@ -205,6 +217,11 @@ def get_auth(ctx, urls):
     if getattr(ctx.attr, "netrc", None) or ctx.getenv("NETRC"):
         fail("netrc authentication is unsupported")
     return {}
+
+def read_netrc(ctx, filename):
+    # Explicit repository inputs only. An absolute home-directory path cannot
+    # bypass the same read policy used for other repository files.
+    return parse_netrc(ctx.read(filename), filename)
 
 def read_user_netrc(ctx):
     # The repository evaluator has no ambient user home.

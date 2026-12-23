@@ -6,7 +6,14 @@ import subprocess
 forge = Path(__file__).resolve().parents[1] / "forge"
 with tempfile.TemporaryDirectory() as work:
     src = Path(work)
+    (src / "factory.bzl").write_text("""
+def factory(impl):
+    keys = ["//:tags","//command_line_option:extra_toolchains",
+            "//command_line_option:enable_runfiles","//command_line_option:build_runfile_links"]
+    return transition(implementation=impl, inputs=keys, outputs=keys)
+""")
     (src / "rules.bzl").write_text('''
+load(":factory.bzl","factory")
 Info = provider(fields=["tags"])
 def _setting(ctx):
     return [Info(tags=ctx.build_setting_value)]
@@ -18,8 +25,10 @@ def _change(settings, attr):
 keys = ["//:profile", "//:tags", "//command_line_option:platforms"]
 shift = transition(implementation=_change,inputs=keys,outputs=keys)
 def _reset(settings, attr):
-    return {"//:tags": []}
-reset = transition(implementation=_reset, inputs=[],outputs=["//:tags"])
+    if settings["//command_line_option:extra_toolchains"] != []:
+        fail("bad toolchain defaults")
+    return settings | {"//:tags": []}
+reset = factory(_reset)
 def _show(ctx):
     ctx.actions.write(ctx.outputs.out, ctx.attr.branch + ":" + ",".join(ctx.attr.tags_input[Info].tags))
 show = rule(implementation=_show, cfg=shift, attrs={

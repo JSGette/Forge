@@ -51,3 +51,34 @@ def macro(implementation, attrs = {}, inherit_attrs = None, **kwargs):
         values.update(kw)
         implementation(name = name, visibility = visibility, **values)
     return call
+
+def depset(direct = [], order = "default", transitive = []):
+    if order not in ["default", "preorder", "postorder", "topological"]:
+        fail("unknown depset order " + order)
+    children = []
+    for dep in transitive:
+        if order != "default" and dep.order not in ["default", order]:
+            fail("incompatible depset orders")
+        children.append(dep.to_list())
+    values = []
+    seen = {}
+    if order == "topological":
+        groups = [reversed(group) for group in reversed(children)] + [reversed(direct)]
+    elif order == "preorder":
+        groups = [direct] + children
+    else:
+        groups = children + [direct]
+    for group in groups:
+        for value in group:
+            key = value.path if hasattr(value, "path") else value
+            if key not in seen:
+                seen[key] = True
+                values.append(value)
+    if order == "topological":
+        values = list(reversed(values))
+    def to_list():
+        return list(values)
+    return struct(order = order, to_list = to_list)
+
+# rules_python uses a full regular expression match for importable names.
+py_internal = struct(regex_match = forge_regex_match)

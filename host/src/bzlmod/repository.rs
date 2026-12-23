@@ -349,7 +349,17 @@ pub fn op(
             Err(last)
         }
         "download" => {
-            let hash = s(&spec["sha256"]);
+            let digest;
+            let hash = if let Some(pin) = spec["integrity"].as_str().filter(|s| !s.is_empty()) {
+                digest = registry::integrity(pin)?;
+                ensure!(
+                    s(&spec["sha256"]).is_empty() || spec["sha256"] == digest,
+                    "conflicting download checksums"
+                );
+                digest.as_str()
+            } else {
+                s(&spec["sha256"])
+            };
             ensure!(
                 hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
                 "download requires sha256"
@@ -362,7 +372,7 @@ pub fn op(
                         ensure!(sha(&data) == hash, "download changed during read");
                         inputs.insert(url.into(), hash.into());
                         return Ok(
-                            json!({"base64":STANDARD.encode(data),"executable":spec["executable"]}),
+                            json!({"base64":STANDARD.encode(data),"sha256":hash,"executable":spec["executable"]}),
                         );
                     }
                     Err(e) => last = e,
@@ -465,6 +475,27 @@ pub fn op(
                 .map(|(file, _)| file.clone())
                 .collect();
             reads.extend(cfg.modules.mirrors().cloned());
+            // A launcher can find a tool through a declared SDK directory
+            // rather than passing the executable itself in argv. Only expose
+            // resolved SDKs referenced by a path lookup in this rule.
+            let supplied = spec["environment"]
+                .as_object()
+                .into_iter()
+                .flat_map(|m| m.values().filter_map(J::as_str));
+            let assignments = argv
+                .iter()
+                .filter_map(|arg| arg.split_once('=').map(|(_, v)| v));
+            for value in supplied.chain(assignments) {
+                let path = Path::new(value);
+                if path.is_absolute()
+                    && let Some(root) = external_root(cfg, path)
+                    && path == root
+                    && root.join("bin").is_dir()
+                    && inputs.keys().any(|file| file.starts_with(root))
+                {
+                    reads.insert(root.clone());
+                }
+            }
             // Include external tools invoked through env or other launchers.
             for arg in &argv {
                 let exe = Path::new(arg);

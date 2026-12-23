@@ -6,6 +6,9 @@ use std::sync::Arc;
 
 pub(super) type Flags = Arc<BTreeMap<String, J>>;
 const COVERAGE: &str = "//command_line_option:collect_code_coverage";
+const RUNFILES: &str = "//command_line_option:enable_runfiles";
+const LINKS: &str = "//command_line_option:build_runfile_links";
+const EXTRA: &str = "//command_line_option:extra_toolchains";
 const PLATFORMS: &str = "//command_line_option:platforms";
 
 impl ContextData {
@@ -71,10 +74,16 @@ impl Loader {
             .as_deref()
             .unwrap_or("@local_config_platform//:host")
             .to_owned();
+        let options = BTreeMap::from([
+            (COVERAGE, json!(false)),
+            (RUNFILES, json!("auto")),
+            (LINKS, json!(true)),
+            (EXTRA, json!(self.resolution.extra)),
+        ]);
         for name in inputs.iter().chain(&outputs) {
-            if name == COVERAGE {
+            if let Some(value) = options.get(name.as_str()) {
                 if inputs.contains(name) {
-                    settings[name] = json!(false);
+                    settings[name] = value.clone();
                 }
                 continue;
             }
@@ -155,8 +164,8 @@ impl Loader {
         let mut next = self.active_flags.clone();
         for output in outputs {
             let value = &changed[&output];
-            if output == COVERAGE {
-                ensure!(value == false, "coverage instrumentation is unsupported");
+            if let Some(old) = options.get(output.as_str()) {
+                ensure!(value == old, "changing {output} is unsupported");
                 continue;
             }
             if output == PLATFORMS {

@@ -11,6 +11,7 @@ use std::cell::RefCell;
 #[derive(Default, ProvidesStaticType)]
 struct Emissions {
     owner: String,
+    package: String,
     rows: RefCell<Vec<J>>,
     defer: bool,
     prefix: String,
@@ -43,6 +44,26 @@ fn bazel_json(builder: &mut GlobalsBuilder) {
         let mut value = x.to_json_value()?;
         value.sort_all_objects();
         Ok(serde_json::to_string(&value)?)
+    }
+    fn encode_indent(
+        #[starlark(require = pos)] x: Value,
+        #[starlark(require = named, default = "")] prefix: &str,
+        #[starlark(require = named, default = "\t")] indent: &str,
+    ) -> anyhow::Result<String> {
+        let mut value = x.to_json_value()?;
+        value.sort_all_objects();
+        let mut bytes = Vec::new();
+        let fmt = serde_json::ser::PrettyFormatter::with_indent(indent.as_bytes());
+        serde::Serialize::serialize(
+            &value,
+            &mut serde_json::Serializer::with_formatter(&mut bytes, fmt),
+        )?;
+        let text = String::from_utf8(bytes)?;
+        Ok(if prefix.is_empty() {
+            text
+        } else {
+            text.replace('\n', &format!("\n{prefix}"))
+        })
     }
     fn decode<'v>(
         #[starlark(require = pos)] x: &str,
@@ -108,17 +129,16 @@ fn bindings(builder: &mut GlobalsBuilder) {
     }
     fn forge_label_default(label: &str, eval: &mut Evaluator) -> anyhow::Result<String> {
         let ctx = eval.extra.unwrap().downcast_ref::<Emissions>().unwrap();
-        // Label() inside a callback runs after the defining module has frozen.
-        let location = eval.call_stack_top_location();
-        let owner = location
-            .as_ref()
-            .and_then(|loc| external_path(loader::pkg(loc.file.filename())))
-            .map(|pair| pair.0)
-            .unwrap_or(&ctx.owner);
-        Ok(if label.starts_with("//") && !owner.is_empty() {
-            format!("@@{owner}{label}")
-        } else {
+        let package = external_path(&ctx.package).map_or(ctx.package.as_str(), |v| v.1);
+        let label = if label.is_empty() || label.starts_with('@') {
             label.to_owned()
+        } else {
+            loader::label(package, label)
+        };
+        Ok(if label.starts_with("//") && !ctx.owner.is_empty() {
+            format!("@@{}{label}", ctx.owner)
+        } else {
+            label
         })
     }
     fn forge_repo(op: &str, spec: Value, eval: &mut Evaluator) -> anyhow::Result<String> {
@@ -238,6 +258,7 @@ impl Runtime<'_> {
                 let modules = imports.iter().map(|(k, v)| (k.as_str(), v)).collect();
                 let loader = ReturnFileLoader { modules: &modules };
                 let mut context = Emissions {
+                    package: loader::pkg(label).into(),
                     owner: external_path(loader::pkg(label))
                         .map(|p| p.0)
                         .unwrap_or("")
@@ -461,6 +482,7 @@ fn runtime<'a>(
         LibraryExtension::StructType,
     ])
     .with_namespace("json", bazel_json)
+    .with(loader::shared_bindings)
     .with(bindings)
     .build();
     Runtime {
@@ -794,7 +816,7 @@ fn provide(
 // retry adds at least one repository to the snapshot and updates its key.
 pub fn with_repositories<T>(
     cfg: &mut Config,
-    operation: impl Fn(&Config) -> Result<T>,
+    operation: impl Fn(&mut Config) -> Result<T>,
 ) -> Result<T> {
     loop {
         let error = match operation(cfg) {
@@ -805,19 +827,51 @@ pub fn with_repositories<T>(
             return Err(error);
         };
         let mut r = std::mem::take(&mut cfg.resolved);
+        r.provide_next(cfg, name)?;
+        r.refresh_repositories();
+        cfg.resolved = r;
+    }
+}
+
+impl Resolution {
+    pub(crate) fn refresh_repositories(&mut self) {
+        self.data["digest"] = json!(self.key);
+        self.data["repositories"] = json!(self.roots);
+        self.data["mappings"] = json!(self.maps);
+    }
+
+    fn provide_next(&mut self, cfg: &Config, name: &str) -> Result<()> {
         let mut inputs = BTreeMap::new();
         let reg = registry::Registry {
             cfg,
             lock: &J::Null,
         };
-        provide(&reg, &mut inputs, &mut r, name)?;
-        r.key = sha(serde_json::to_vec(&(&r.key, &inputs, &r.roots, &r.maps))?);
-        r.data["digest"] = json!(r.key);
-        r.data["repositories"] = json!(r.roots);
-        r.data["mappings"] = json!(r.maps);
+        provide(&reg, &mut inputs, self, name)?;
+        self.key = sha(serde_json::to_vec(&(
+            &self.key,
+            name,
+            &inputs,
+            &self.roots,
+            self.maps.get(name),
+        ))?);
         for (path, hash) in inputs {
-            r.data["inputs"][path.to_string_lossy().as_ref()] = json!(hash);
+            self.data["inputs"][path.to_string_lossy().as_ref()] = json!(hash);
         }
-        cfg.resolved = r;
+        Ok(())
+    }
+
+    // Labels on the ordinary load and dependency paths can be resolved
+    // before visiting the child. No previously loaded package needs a retry.
+    pub(crate) fn load_label(&mut self, cfg: &Config, from: &str, label: &str) -> Result<String> {
+        loop {
+            let error = match self.remap(from, label) {
+                Ok(key) => return Ok(key),
+                Err(error) => error,
+            };
+            let Some(Required(name)) = error.downcast_ref() else {
+                return Err(error);
+            };
+            self.provide_next(cfg, name)?;
+        }
     }
 }
