@@ -80,7 +80,9 @@ def builtin(kind):
 def aspect(implementation, attr_aspects = [], required_providers = [], required_aspect_providers = [], toolchains_aspects = [], toolchains = [], attrs = {}, fragments = [], **kwargs):
     origin, func = forge_aspect_definition(struct(impl = implementation, required = required_providers, previous = required_aspect_providers))
     unsupported = [k for k in kwargs if kwargs[k] and k not in ["doc", "provides", "apply_to_generating_rules"]]
-    unsupported.extend(["fragment " + name for name in fragments if name not in ["cpp", "proto"]])
+    # Cross-platform aspects may declare apple for their Xcode label.
+    # Reading an unimplemented fragment field still fails at use.
+    unsupported.extend(["fragment " + name for name in fragments if name not in ["cpp", "proto", "java", "apple"]])
     requirements = _requirements(toolchains) if toolchains else None
     if requirements:
         requirements["owner"] = forge_label(":_")

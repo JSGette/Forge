@@ -37,7 +37,7 @@ def _visit(target, ctx):
             if type(dep) == "Target" and Collected in dep:
                 transitive.append(dep[Collected].tags)
     return [Collected(tags=depset(direct, transitive=transitive)), OutputGroupInfo(second=target.actions[0].outputs.to_list())]
-collect = aspect(implementation=_visit, fragments=["cpp"], attrs={"_input":attr.label(default=":input.txt",allow_single_file=True)}, toolchains=["//:kind"], required_providers=[[Tag]], attr_aspects=["deps"], provides=[Collected])
+collect = aspect(implementation=_visit, fragments=["cpp", "apple"], attrs={"_input":attr.label(default=":input.txt",allow_single_file=True)}, toolchains=["//:kind"], required_providers=[[Tag]], attr_aspects=["deps"], provides=[Collected])
 
 def _report(ctx):
     if hasattr(ctx.attr, "_input") or any([k.startswith("_forge_aspect_input_") for k in dir(ctx.attr)]):
