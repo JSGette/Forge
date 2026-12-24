@@ -564,7 +564,28 @@ pub fn select_groups(graph: &mut J, cfg: &Config) -> Result<()> {
     } else {
         HashSet::new()
     };
-    select_dependencies(actions, &runtime, cfg.query.command.is_empty())?;
+    let executing = cfg.query.command.is_empty();
+    select_dependencies(actions, &root, &runtime, executing)?;
+    if executing {
+        // Validations apply even through metadata-only edges. Schedule them
+        // once without staging their stamps among the requested artifacts.
+        let checks: Vec<_> = actions
+            .iter()
+            .filter(|(_, a)| {
+                a["label"] != root && !list(&a["output_groups"]["_validation"]).is_empty()
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        if !checks.is_empty() {
+            let action = actions.values_mut().find(|a| a["label"] == root).unwrap();
+            let deps = action["deps"]
+                .as_object_mut()
+                .context("missing action dependencies")?;
+            for key in checks {
+                deps.entry(key).or_insert_with(|| json!([]));
+            }
+        }
+    }
     // Preserve the real location of source executables (in particular,
     // runtimes which find their standard library relative to argv[0]).
     let mut links = HashMap::new();
@@ -669,6 +690,7 @@ fn select_root(action: &mut J, root: &str, cfg: &Config) -> Result<()> {
     } else {
         action["outputs"] = json!(outputs);
     }
+    outputs.extend(strings(&action["output_groups"]["_validation"]));
     retain_commands(action, outputs)
 }
 
@@ -814,6 +836,7 @@ fn stage_forwarded_inputs(
 // the consumer's selected files into each individual execroot.
 fn select_dependencies(
     actions: &mut serde_json::Map<String, J>,
+    root: &str,
     runtime: &HashSet<String>,
     executing: bool,
 ) -> Result<()> {
@@ -835,6 +858,12 @@ fn select_dependencies(
     // Prune each consumer before propagating its remaining inputs upstream.
     for key in order {
         let action = &mut actions[&key];
+        if executing
+            && action["label"] != root
+            && !list(&action["output_groups"]["_validation"]).is_empty()
+        {
+            needed.entry(key.clone()).or_default();
+        }
         if let Some(mut selected) = needed.remove(&key) {
             // A provider can forward a File without reading it. Keep the
             // executable's requested runfiles at their original producers.
@@ -852,6 +881,7 @@ fn select_dependencies(
             if let Some(first) = action["outputs"][0].as_str() {
                 action["out"] = first.to_owned().into();
             }
+            selected.extend(strings(&action["output_groups"]["_validation"]));
             retain_commands(action, selected)?;
         }
         if custom(action) || forwarding {

@@ -277,3 +277,39 @@ consume(name="artifact", dep=":dep", copy_file=True)
     result = subprocess.run([*cmd, "//:artifact"], capture_output=True, text=True)
     assert result.returncode and "OptionalArtifact" in result.stderr, result
 print("Provider-only execution dependency tests passed")
+
+# Validation stamps are implicit build requirements, even behind a provider
+# edge. They must never appear among the package's ordinary outputs.
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    (src / "rules.bzl").write_text('''
+Tag = provider(fields=["value"])
+def _check(ctx):
+    stamp = ctx.actions.declare_file(ctx.label.name + ".stamp")
+    ctx.actions.run_shell(inputs=[ctx.file.src], outputs=[stamp], mnemonic="ValidatePayload",
+                          arguments=[ctx.file.src.path, stamp.path], command='grep -qx valid "$1" && touch "$2"')
+    return [Tag(value="payload"), DefaultInfo(files=depset([ctx.file.src])),
+            OutputGroupInfo(_validation=depset([stamp]))]
+check = rule(implementation=_check, attrs={"src":attr.label(allow_single_file=True)})
+def _consumer(ctx):
+    out = ctx.actions.declare_file("result")
+    ctx.actions.write(out, ctx.attr.dep[Tag].value)
+    return [DefaultInfo(files=depset([out]))]
+consumer = rule(implementation=_consumer, attrs={"dep":attr.label()})
+''')
+    (src / "BUILD").write_text('''
+load(":rules.bzl", "check", "consumer")
+check(name="gate", src="input")
+consumer(name="package", dep=":gate")
+''')
+    cmd = [forge, "build", "--adapters=none", "--offline", "--src", src, "--cache", src / "cache"]
+    (src / "input").write_text("valid\n")
+    for label in ["//:gate", "//:package"]:
+        path = Path(subprocess.check_output([*cmd, label], text=True).strip())
+        assert not list(path.rglob("*.stamp"))
+        assert (path / ("result" if label == "//:package" else "input")).is_file()
+    (src / "input").write_text("invalid\n")
+    for label in ["//:gate", "//:package"]:
+        result = subprocess.run([*cmd, label], text=True, capture_output=True)
+        assert result.returncode and "ValidatePayload" in result.stderr, result
+print("Transitive validation tests passed")
