@@ -267,6 +267,28 @@ impl Mapping<'_> {
             .flat_map(dependency_paths)
             .map(str::to_owned)
             .collect();
+        // The first consumer owns the aspect commands. Add an edge to that
+        // earlier action so stage_forwarded_inputs can promote just the files
+        // actually used here, including private outputs of the aspect.
+        for (owner, paths) in result["aspect_imports"].as_object().into_iter().flatten() {
+            let producer = id(&self.loader.nodes[owner]);
+            ensure!(
+                actions.get(&producer).is_some(),
+                "missing aspect producer {owner}"
+            );
+            action["deps"]
+                .as_object_mut()
+                .context("missing dependencies")?
+                .entry(producer)
+                .or_insert_with(|| json!([]));
+            available.extend(
+                paths
+                    .as_object()
+                    .context("invalid aspect imports")?
+                    .keys()
+                    .cloned(),
+            );
+        }
         let mut requested: HashSet<_> = defaults
             .iter()
             .filter(|p| !declared.contains(*p) && !available.contains(*p))

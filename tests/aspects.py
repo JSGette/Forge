@@ -152,4 +152,31 @@ summary(name="summary", target=":two", out="result")
            "--offline", "--adapters=none"]
     result = Path(subprocess.check_output(cmd, text=True).strip())
     assert (result / "result").read_text() == "one\ntwo\n"
+    # The same action-producing aspect reaches :one both directly and
+    # transitively. Both users must see the same generated File identity.
+    with (src / "rules.bzl").open("a") as f:
+        f.write('''
+def _forward_notes(ctx):
+    return [ctx.attr.target[Notes]]
+forward_notes = rule(implementation=_forward_notes, attrs={"target":attr.label(aspects=[notes])})
+def _compare(ctx):
+    files = depset(transitive=[d[Notes].files for d in ctx.attr.deps]).to_list()
+    if len(files) != 2:
+        fail("duplicated aspect outputs", files)
+    ctx.actions.run_shell(inputs=files, outputs=[ctx.outputs.out],
+        arguments=[ctx.outputs.out] + files, command='dest=$1; shift; cat "$@" > "$dest"')
+compare = rule(implementation=_compare, attrs={"deps":attr.label_list(), "out":attr.output()})
+''')
+    with (src / "BUILD").open("a") as f:
+        f.write('''
+load(":rules.bzl", "forward_notes", "compare")
+forward_notes(name="leaf", target=":one")
+forward_notes(name="parent", target=":two")
+compare(name="compare", deps=[":leaf", ":parent"], out="joined")
+compare(name="reverse", deps=[":parent", ":leaf"], out="reverse-joined")
+''')
+    for target, output in [("compare", "joined"), ("reverse", "reverse-joined")]:
+        cmd[2] = "//:" + target
+        root = Path(subprocess.check_output(cmd, text=True).strip())
+        assert sorted((root / output).read_text().splitlines()) == ["one", "two"]
 print("Aspect action dependencies passed")

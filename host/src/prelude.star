@@ -511,13 +511,20 @@ def _merge_aspect_providers(info, extra, label):
             fail("duplicate aspect provider " + str(key) + " on " + label)
         info[key] = value
 
-def apply_aspect(spec, nodes, providers, owners, by_field, field, index, bindings, recorded, directory, variables, bzlmod_enabled, parameters):
+def apply_aspect(spec, nodes, providers, owners, by_field, field, index, bindings, recorded, directory, variables, bzlmod_enabled, parameters, cache, imports, scope, consumer):
     previous = by_field.setdefault(field, [])
     if len(previous) == index:
         previous.append({})
     results = previous[index]
     for node in nodes:
         label = node["label"]
+        cached = cache.get((scope, label))
+        if cached != None:
+            owner, outputs, provided = cached
+            results[label] = provided
+            if owner != consumer:
+                imports.setdefault(owner, {}).update({path: True for path in outputs})
+            continue
         base = _edge_info(dict(key = label, files = node["files"], directories = node["directories"] or []), providers, owners)
         if not _matches_providers(base, spec.required):
             continue
@@ -574,6 +581,11 @@ def apply_aspect(spec, nodes, providers, owners, by_field, field, index, binding
                 fail("duplicate aspect provider " + str(key) + " on " + label)
             provided[key] = value
         results[label] = provided
+        # Retain action-producing aspects only. Metadata-only traversals may
+        # visit the entire workspace and do not need shared output identity.
+        steps, outputs, _ = recorded[-1]
+        if steps:
+            cache[(scope, label)] = (consumer, outputs.keys(), provided)
     return results
 
 def _provider_list(result):

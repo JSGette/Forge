@@ -369,6 +369,7 @@ fn analyze_loaded(
     // Keep provider objects on the same heap across the topological traversal.
     starlark::environment::Module::with_temp_heap(|module| -> Result<()> {
         module.set("providers", module.heap().alloc(json!({})));
+        module.set("aspect_cache", module.heap().alloc(json!({})));
         let mut next_gc = loader::GC_INTERVAL;
         let planned = groups(&l, false)?;
         let total = planned.len();

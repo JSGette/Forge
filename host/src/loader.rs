@@ -1803,6 +1803,7 @@ impl Loader {
                 variables
             };
             module.set("aspect_actions", h.alloc(json!([])));
+            module.set("aspect_imports", h.alloc(json!({})));
             module.set("aspect_results", h.alloc(json!({})));
             if let Some(fields) = r.attrs["_forge_aspects"]
                 .as_object()
@@ -1811,6 +1812,7 @@ impl Loader {
                 module.set("aspect_owners", h.alloc(owners));
                 let apply = self.base.get("apply_aspect")?;
                 for (field, specs) in fields {
+                    let mut scope = String::new();
                     for (index, spec) in list(specs).iter().enumerate() {
                         let path = s(&spec["origin"]);
                         let func = s(&spec["func"]);
@@ -1836,6 +1838,12 @@ impl Loader {
                                 params["edges"][name] = value.clone();
                             }
                         }
+                        // The same configured target may be reached from multiple
+                        // rules or fields. Prior aspects can contribute providers.
+                        let binding = &selected["aspects"][field][index.to_string()];
+                        scope = sha(serde_json::to_vec(&(
+                            &scope, path, func, &params, binding, &variables,
+                        ))?);
                         let output_dir = format!(
                             "{directory}/_forge_aspects/{}",
                             sha(serde_json::to_vec(&(&r.key, field, index))?)
@@ -1852,12 +1860,16 @@ impl Loader {
                                 module.get("aspect_results").context("aspect results")?,
                                 h.alloc(field.as_str()),
                                 h.alloc(index as i32),
-                                h.alloc(&selected["aspects"][field][index.to_string()]),
+                                h.alloc(binding),
                                 module.get("aspect_actions").context("aspect actions")?,
                                 h.alloc(output_dir.as_str()),
                                 h.alloc(&variables),
                                 Value::new_bool(!self.resolution.maps.is_empty()),
                                 h.alloc(&params),
+                                module.get("aspect_cache").context("aspect cache")?,
+                                module.get("aspect_imports").context("aspect imports")?,
+                                h.alloc(scope.as_str()),
+                                h.alloc(r.key.as_str()),
                             ];
                             ev.eval_function(h.access_owned_frozen_value(&apply), &args, &[])
                                 .map_err(|e| anyhow!("aspect {path}%{func}: {e}"))?;
@@ -1916,13 +1928,18 @@ impl Loader {
                         .unwrap_or_default(),
                 ),
             ];
-            let result = ev
+            let mut result = ev
                 .eval_function(h.access_owned_frozen_value(&run), &args, &[])
                 .map_err(|e| anyhow!("{e}"))?
-                .to_json_value();
+                .to_json_value()?;
+            result["aspect_imports"] = module
+                .get("aspect_imports")
+                .context("aspect imports")?
+                .to_json_value()?;
+            module.set("aspect_imports", Value::new_none());
             module.set("aspect_results", Value::new_none());
             module.set("aspect_actions", Value::new_none());
-            result
+            Ok(result)
         }
     }
 }
