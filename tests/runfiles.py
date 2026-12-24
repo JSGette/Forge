@@ -95,6 +95,9 @@ print("Runfiles tests passed")
 with tempfile.TemporaryDirectory() as work:
     src = Path(work)
     (src / "seed").write_text("first\n")
+    (src / "lib/sub").mkdir(parents=True)
+    (src / "lib/sub/main.py").write_text("pass")
+    (src / "lib/__init__.py").write_text("real")
     (src / "rules.bzl").write_text(r'''
 def _tool(ctx):
     f = ctx.actions.declare_file(ctx.label.name + ".sh")
@@ -108,10 +111,19 @@ if [ "$#" -gt 0 ]; then
     test -f "$(dirname "$0")/tool.marker"
     exec > "$1"
 fi
+test -f "$RUNFILES_DIR/_main/lib/sub/__init__.py"
+test ! -s "$RUNFILES_DIR/_main/lib/sub/__init__.py"
+test ! -e "$RUNFILES_DIR/_main/__init__.py"
+grep -qx real "$RUNFILES_DIR/_main/lib/__init__.py"
 cat "$RUNFILES_DIR/_main/tool/alias"
 """, is_executable=True)
-    return [DefaultInfo(files=depset([other, f]), executable=f, runfiles=ctx.runfiles(files=[ctx.file.src,alias]))]
-make_tool = rule(implementation=_tool, executable=True, attrs={"src":attr.label(allow_single_file=True), "dest":attr.string()})
+    runtime = py_internal.merge_runfiles_with_generated_inits_empty_files_supplier(
+        ctx=ctx, runfiles=ctx.runfiles(files=ctx.files.modules))
+    if runtime.empty_filenames.to_list() != ["lib/sub/__init__.py"]:
+        fail("bad implicit Python packages")
+    merged = ctx.runfiles(files=[ctx.file.src,alias]).merge_all([runtime])
+    return [DefaultInfo(files=depset([other, f]), executable=f, runfiles=merged)]
+make_tool = rule(implementation=_tool, executable=True, attrs={"src":attr.label(allow_single_file=True), "dest":attr.string(), "modules":attr.label_list(allow_files=True, default=["lib/__init__.py","lib/sub/main.py"])})
 def _use(ctx):
     if ctx.attr.tool.files_to_run.executable.path != ctx.executable.tool.path:
         fail("missing executable on target")

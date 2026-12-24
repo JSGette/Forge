@@ -64,7 +64,11 @@ fn resolve_runfiles(
     Ok(files)
 }
 
-pub(crate) fn link_runfiles(files: &IndexMap<String, PathBuf>, root: &Path) -> Result<()> {
+pub(crate) fn link_runfiles(
+    files: &IndexMap<String, PathBuf>,
+    root: &Path,
+    empty: &J,
+) -> Result<()> {
     fs::create_dir_all(root)?;
     for (rel, source) in files {
         for parent in Path::new(rel).ancestors().skip(1) {
@@ -76,6 +80,27 @@ pub(crate) fn link_runfiles(files: &IndexMap<String, PathBuf>, root: &Path) -> R
         let dest = root.join(rel);
         execute::ensure_parent(&dest)?;
         symlink(source, dest).with_context(|| format!("linking runfile {rel}"))?;
+    }
+    for name in strings(empty) {
+        let rel = if let Some(external) = name.strip_prefix("../") {
+            analysis::runfile_name(&format!("_forge_external/{external}"))?
+        } else {
+            analysis::runfile_name(&name)?
+        };
+        // A later merge can supply a real initializer. Never follow a
+        // runfile symlink while creating virtual files in the private tree.
+        if files.contains_key(&rel) {
+            continue;
+        }
+        for parent in Path::new(&rel).ancestors().skip(1) {
+            ensure!(
+                !files.contains_key(parent.to_str().context("invalid empty runfile")?),
+                "runfile shadowed by a file: {rel}"
+            );
+        }
+        let dest = root.join(rel);
+        execute::ensure_parent(&dest)?;
+        fs::File::create_new(dest)?;
     }
     Ok(())
 }
@@ -126,6 +151,7 @@ struct Program<'a> {
     args: Vec<String>,
     env: IndexMap<String, String>,
     files: Option<IndexMap<String, PathBuf>>,
+    empty_runfiles: J,
     settings: options::Settings,
 }
 
@@ -138,7 +164,7 @@ impl Program<'_> {
         let workspace = tree.join("_main");
         let cwd = if let Some(files) = &self.files {
             fs::create_dir_all(&workspace)?;
-            link_runfiles(files, &tree)?;
+            link_runfiles(files, &tree, &self.empty_runfiles)?;
             &workspace
         } else if cfg.sandbox {
             work
@@ -250,6 +276,7 @@ pub fn launch(
         }),
         env: IndexMap::new(),
         files: None,
+        empty_runfiles: a["empty_runfiles"].clone(),
         settings: cfg
             .test_options
             .settings(if cfg.test { &a["attrs"] } else { &J::Null })?,

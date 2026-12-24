@@ -263,6 +263,19 @@ params = rule(implementation=_params)
     assert (out / "result").read_text().splitlines() == [
         "out/p+kg/file.crf", ".lib,.so", "foo=bar", "''", "'a b'", r"'a'\''b'", "'$HOME'",
     ]
+    rule.write_text(rule.read_text().split("    args.add_all(")[0] + """
+    args.add("--file", "a b").add("--verbose").add("input")
+    args.add_joined("--list", ["a","b"], join_with=",")
+    args.add_all(["x","y"], before_each="--item")
+    args.set_param_file_format("flag_per_line")
+    ctx.actions.run_shell(arguments=[args, f], outputs=[f], command='test "$1" = input && cat "${2#@}" > "$3"')
+    return [DefaultInfo(files=depset([f]))]
+params = rule(implementation=_params)
+""")
+    out = Path(subprocess.check_output([forge, "build", "//:p", *opts], text=True).strip())
+    assert (out / "result").read_text().splitlines() == [
+        "--file=a b", "--verbose", "--list=a,b", "--item=x", "--item=y",
+    ]
 print("Parameter file tests passed")
 
 with tempfile.TemporaryDirectory() as work:

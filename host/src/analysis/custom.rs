@@ -184,6 +184,9 @@ impl Mapping<'_> {
         actions: &J,
         is_root: bool,
     ) -> Result<()> {
+        if !list(&result["empty_runfiles"]).is_empty() {
+            action["empty_runfiles"] = result["empty_runfiles"].take();
+        }
         let defaults: IndexSet<_> = strings(&result["defaults"]).into_iter().collect();
         let declared: IndexSet<_> = strings(&result["declared"]).into_iter().collect();
         if !list(&result["directories"]).is_empty() {

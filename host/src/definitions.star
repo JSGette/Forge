@@ -138,7 +138,32 @@ def _repo_mapping_manifest(ctx, runfiles, output):
     repos = {file.owner.repo_name: True for file in runfiles.files.to_list()}
     ctx.actions.write(output, forge_repo_manifest(repos.keys()))
 
+def _runfiles(files = [], transitive_files = None, empty = depset()):
+    contents = depset(files, transitive = [transitive_files] if transitive_files != None else [])
+    def merge(other):
+        return _runfiles(transitive_files = depset(transitive = [contents, other.files]), empty = depset(transitive = [empty, other.empty_filenames]))
+    def merge_all(others):
+        return _runfiles(transitive_files = depset(transitive = [contents] + [item.files for item in others]), empty = depset(transitive = [empty] + [item.empty_filenames for item in others]))
+    return struct(_forge_runfiles = True, files = contents, merge = merge, merge_all = merge_all, symlinks = depset(), root_symlinks = depset(), empty_filenames = empty)
+
+def _python_runfiles(ctx, runfiles):
+    paths = {f.short_path: True for f in runfiles.files.to_list()}
+    empty = {}
+    for path in paths:
+        if path.rpartition(".")[2] not in ("py", "pyc", "so", "pyd"):
+            continue
+        parts = path.split("/")
+        start = 3 if path.startswith("../") else 1
+        for i in range(start, len(parts)):
+            if parts[i - 1] == "__pycache__":
+                continue
+            init = "/".join(parts[:i]) + "/__init__.py"
+            if init not in paths and init + "c" not in paths:
+                empty[init] = True
+    return _runfiles(transitive_files = runfiles.files, empty = depset(empty.keys(), transitive = [runfiles.empty_filenames]))
+
 py_internal = struct(
+    merge_runfiles_with_generated_inits_empty_files_supplier = _python_runfiles,
     get_legacy_external_runfiles = lambda ctx: False,
     make_runfiles_respect_legacy_external_runfiles = lambda ctx, runfiles: runfiles,
     stamp_binaries = lambda ctx: ctx.configuration.stamp_binaries(),

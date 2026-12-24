@@ -395,8 +395,12 @@ pub fn run_steps(a: &J) -> Result<()> {
     }
     for step in list(&a["commands"]) {
         for (exe, inputs) in step["tool_runfiles"].as_object().into_iter().flatten() {
-            if let Some(previous) = staged.insert(exe, inputs) {
-                ensure!(previous == inputs, "conflicting runfiles for {exe}");
+            let empty = &step["tool_empty_runfiles"][exe];
+            if let Some(previous) = staged.insert(exe, (inputs, empty)) {
+                ensure!(
+                    previous == (inputs, empty),
+                    "conflicting runfiles for {exe}"
+                );
                 continue;
             }
             ensure!(
@@ -420,7 +424,7 @@ pub fn run_steps(a: &J) -> Result<()> {
                     "conflicting runfile {path}"
                 );
             }
-            program::link_runfiles(&files, &tree)?;
+            program::link_runfiles(&files, &tree, empty)?;
         }
         eprintln!("{} {}", s(&step["mnemonic"]), s(&a["label"]));
         for output in strings(&step["outputs"]) {

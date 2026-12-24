@@ -22,14 +22,6 @@ visibility = ignore
 exports_files = ignore
 licenses = ignore
 distribs = ignore
-def _runfiles(files = [], transitive_files = None):
-    contents = depset(files, transitive = [transitive_files] if transitive_files != None else [])
-    def merge(other):
-        return _runfiles(transitive_files = depset(transitive = [contents, other.files]))
-    def merge_all(others):
-        return _runfiles(transitive_files = depset(transitive = [contents] + [item.files for item in others]))
-    return struct(_forge_runfiles = True, files = contents, merge = merge, merge_all = merge_all, symlinks = depset(), root_symlinks = depset(), empty_filenames = depset())
-
 def analysis_test_transition(settings):
     def apply(attr):
         fail("analysis test transitions are unsupported")
@@ -337,12 +329,12 @@ def path(x):
 
 def make_args():
     items = []
-    options = dict(format = "shell")
+    options = dict(format = "shell", pairs = {})
     def use_param_file(param_file_arg, use_always = False):
         options.update(pattern = param_file_arg, always = use_always)
         return result_args
     def set_param_file_format(format):
-        if format not in ["multiline", "shell"]:
+        if format not in ["multiline", "shell", "flag_per_line"]:
             fail("unsupported parameter file format " + format)
         options["format"] = format
         return result_args
@@ -350,6 +342,7 @@ def make_args():
         if value == None:
             value = arg_name_or_value
         else:
+            options["pairs"][len(items)] = 1
             items.append(arg_name_or_value)
         items.append(format % path(value) if format != None else path(value))
         return result_args
@@ -373,9 +366,11 @@ def make_args():
         if not words and omit_if_empty:
             return result_args
         if values != None:
+            options["pairs"][len(items)] = len(words) if before_each == None else 0
             items.append(arg_name_or_values)
         for word in words:
             if before_each != None:
+                options["pairs"][len(items)] = 1
                 items.append(before_each)
             items.append(word)
         if terminate_with != None:
@@ -386,6 +381,7 @@ def make_args():
         if not words and omit_if_empty:
             return result_args
         if values != None:
+            options["pairs"][len(items)] = 1
             items.append(arg_name_or_values)
         text = join_with.join(words)
         items.append(format_joined % text if format_joined != None else text)
@@ -714,15 +710,18 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
         if symlinks or root_symlinks:
             fail("runfiles symlinks are unsupported")
         transitive = [transitive_files] if transitive_files != None else []
+        empty = []
         if collect_default or collect_data:
             for name in ["srcs", "deps", "data"]:
                 for dep in attrs.get(name) or []:
                     info = dep[DefaultInfo]
                     if name == "data" or collect_data:
                         transitive.append(info.data_runfiles.files)
+                        empty.append(info.data_runfiles.empty_filenames)
                     if name != "data" and collect_default:
                         transitive.append(info.default_runfiles.files)
-        return _runfiles(files, depset(transitive = transitive))
+                        empty.append(info.default_runfiles.empty_filenames)
+        return _runfiles(files, depset(transitive = transitive), depset(transitive = empty))
     predeclared = list(declared.values())
     commands = []
     def flatten(arguments, outputs):
@@ -736,8 +735,21 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
             if "pattern" not in opts or (not opts["always"] and len(" ".join(arg.items)) < 16384):
                 argv.extend(arg.items)
                 continue
-            param = declare_file(outputs[0].basename + ".params-" + str(i), sibling = outputs[0])
             words = arg.items
+            if opts["format"] == "flag_per_line":
+                flags = []
+                end = 0
+                for pos, word in enumerate(words):
+                    if pos < end:
+                        continue
+                    count = opts["pairs"].get(pos, 0)
+                    end = pos + 1 + count
+                    if word.startswith("--"):
+                        flags.append(word + ("=" + " ".join(words[pos + 1:end]) if count else ""))
+                    else:
+                        argv.extend(words[pos:end])
+                words = flags
+            param = declare_file(outputs[0].basename + ".params-" + str(i), sibling = outputs[0])
             if opts["format"] == "shell":
                 words = [forge_shell_quote(w) for w in words]
             commands.append(dict(mnemonic = "Write", text = "".join([w + "\n" for w in words]), executable = False, outputs = [param.path]))
@@ -749,6 +761,7 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
     def action_inputs(inputs, tools, params):
         paths = {path(item): True for item in _as_list(inputs)}
         trees = {}
+        empty = {}
         for tool in tools:
             # A mixed tools list can contain a depset of toolchain files
             # alongside executable FilesToRunProviders.
@@ -769,9 +782,13 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
                 files = [f.path for f in runtime.files.to_list()]
                 if files and files != [exe]:
                     trees[exe] = files
+                    if runtime.empty_filenames:
+                        empty[exe] = runtime.empty_filenames.to_list()
                     for p in files:
                         paths[p] = True
         result = dict(inputs = params + paths.keys())
+        if empty:
+            result["tool_empty_runfiles"] = empty
         if trees:
             result["tool_runfiles"] = trees
         return result
@@ -910,6 +927,7 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
         defaults = [f.path for f in defaults],
         executable = executable.path if executable != None else None,
         runfiles = [f.path for f in runtime.files.to_list()] if runtime != None else None,
+        empty_runfiles = runtime.empty_filenames.to_list() if runtime != None else [],
     )
 
 def package_name():
