@@ -1024,9 +1024,13 @@ fn build(mut cfg: Config) -> Result<()> {
             !cfg.modules.native_agent || cfg.more_targets.is_empty(),
             "native Agent builds require one root"
         );
-        let mut loader = loader::Loader::new(&cfg.src)?;
-        loader.resolution = cfg.resolved.clone();
-        let targets = targets::expand(&mut loader, &cfg)?;
+        // Loading a single test or suite can itself require external
+        // definitions. Resolve only the repositories requested by expansion.
+        let targets = bzlmod::with_repositories(&mut cfg, |cfg| {
+            let mut loader = loader::Loader::new(&cfg.src)?;
+            loader.resolution = cfg.resolved.clone();
+            targets::expand(&mut loader, cfg)
+        })?;
         ensure!(
             !cfg.modules.native_agent || targets.len() == 1,
             "native Agent builds require one root"

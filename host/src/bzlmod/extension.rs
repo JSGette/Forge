@@ -554,7 +554,6 @@ pub fn evaluate(
         && cfg.modules.command.is_none()
         && matches!(cfg.query.command.as_str(), "" | "aquery")
         && !cfg.inspect
-        && !cfg.test
         && cfg.more_targets.is_empty()
         && (cfg.target.starts_with("//") || cfg.target.starts_with('@'))
         && !query::pattern(&cfg.target);

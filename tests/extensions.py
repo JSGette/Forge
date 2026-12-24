@@ -157,11 +157,20 @@ unused = module_extension(implementation=_impl)
 genrule(name="out",srcs=["@wanted//file"],outs=["result"],cmd="test -x $(SRCS) && cat $(SRCS) > $@")
 genrule(name="bad",srcs=["@broken//:missing"],outs=["bad.out"],cmd="touch $@")
 genrule(name="fetch",srcs=["@unused//file"],outs=["fetch.out"],cmd="touch $@")
+sh_test(name="check", srcs=["check.sh"], data=[":out"])
+test_suite(name="suite", tests=[":check"])
 ''')
     def build(target):
         return subprocess.run([forge, "build", "//:" + target, "--src", src, "--offline",
                                "--adapters=none", "--cache", src / "cache"],
                               capture_output=True, text=True)
+
+    (src / "check.sh").write_text('#!/bin/sh\ntest "$(cat result)" = file-data\n')
+    for test in ["check", "suite"]:
+        trial = subprocess.run([forge, "test", "//:" + test, "--src", src, "--offline",
+                                "--adapters=none", "--cache", src / "cache"],
+                               capture_output=True, text=True)
+        assert trial.returncode == 0, trial
 
     actions = subprocess.run([forge, "aquery", "deps(//:out)", "--src", src, "--offline",
                               "--adapters=none", "--cache", src / "cache", "--output=label"],
