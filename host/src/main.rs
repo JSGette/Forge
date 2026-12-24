@@ -121,6 +121,7 @@ struct Config {
     output_groups: Vec<String>,
     keep_going: Option<bool>,
     discard_intermediates: bool,
+    deduplicate_intermediates: bool,
     test_tags: Vec<String>,
     runs: Option<u32>,
     attempts: Option<u32>,
@@ -209,6 +210,7 @@ impl Config {
                 }
                 "-k" | "--keep_going" => cfg.keep_going = Some(true),
                 "--nokeep_going" => cfg.keep_going = Some(false),
+                "--deduplicate_intermediates" => cfg.deduplicate_intermediates = true,
                 "--discard_intermediates" => cfg.discard_intermediates = true,
                 "--define" => {
                     let pair = value()?;
@@ -444,7 +446,7 @@ impl Config {
                         std::process::exit(0)
                     }
                     println!(
-                        "forge build //:forge | //:forge-standalone | //:forge-tests (from the Forge checkout)\nforge test //pkg:rust_test [--src DIR] [--offline]\nforge mod graph|resolve|show_repo [@name] --src DIR [--registry URL] [--lockfile_mode read|error|off] [--offline]\nforge toolchains --src DIR [--extra_toolchains LABELS] [--extra_execution_platforms LABELS] [--platforms LABEL]\nforge inspect //pkg:target --src DIR > targets.json\nforge [build] [//pkg:target] [-j N] [--src DIR] [--tools DIR] [--prepared-go] [--cache DIR] [--graph] [--fast-link] [--go-linker auto|system|lld] [--dump FILE] [--verify] [--discard_intermediates] [--action_env NAME[=VALUE]] [--strip always|sometimes|never] [--worker | --stop-worker] [--plan FILE]\nTelemetry: [--trace FILE] [--log-json FILE] [--profile FILE] [--otel-endpoint URL]\n           [--build_event_json_file FILE] [--build_event_binary_file FILE] [--bes_backend URL] [--bes_project_id ID]"
+                        "forge build //:forge | //:forge-standalone | //:forge-tests (from the Forge checkout)\nforge test //pkg:rust_test [--src DIR] [--offline]\nforge mod graph|resolve|show_repo [@name] --src DIR [--registry URL] [--lockfile_mode read|error|off] [--offline]\nforge toolchains --src DIR [--extra_toolchains LABELS] [--extra_execution_platforms LABELS] [--platforms LABEL]\nforge inspect //pkg:target --src DIR > targets.json\nforge [build] [//pkg:target] [-j N] [--src DIR] [--tools DIR] [--prepared-go] [--cache DIR] [--graph] [--fast-link] [--go-linker auto|system|lld] [--dump FILE] [--verify] [--discard_intermediates [--deduplicate_intermediates]] [--action_env NAME[=VALUE]] [--strip always|sometimes|never] [--worker | --stop-worker] [--plan FILE]\nTelemetry: [--trace FILE] [--log-json FILE] [--profile FILE] [--otel-endpoint URL]\n           [--build_event_json_file FILE] [--build_event_binary_file FILE] [--bes_backend URL] [--bes_project_id ID]"
                     );
                     std::process::exit(0)
                 }
@@ -567,6 +569,11 @@ impl Config {
                     && cfg.remote_executor.is_none()
                     && cfg.remote_cache.is_none()),
             "--action_env requires local BUILD actions with --adapters=none"
+        );
+        ensure!(
+            !cfg.deduplicate_intermediates
+                || (cfg.discard_intermediates && cfg!(target_os = "linux")),
+            "--deduplicate_intermediates requires --discard_intermediates on Linux"
         );
         ensure!(
             !cfg.discard_intermediates
@@ -739,6 +746,7 @@ fn pack_actions(actions: &mut J, jobs: usize) -> Result<HashMap<String, Vec<u8>>
 }
 
 struct Store<'a> {
+    shared: state::IntermediateFiles,
     packed: HashMap<String, Vec<u8>>,
     intermediates: HashMap<String, Intermediate>,
     cfg: &'a Config,
@@ -1031,6 +1039,10 @@ impl Store<'_> {
                     == v,
                 "{k} changed during {name}"
             )
+        }
+        if self.cfg.deduplicate_intermediates && self.intermediates.contains_key(name) {
+            self.shared
+                .share(&out, &entry.join("out"), &tmp.join("shared-file"))?;
         }
         let result = if self.index.watches.is_some() || self.intermediates.contains_key(name) {
             self.index.output(&out, &entry)?
@@ -1420,6 +1432,7 @@ fn build_target(cfg: &mut Config) -> Result<()> {
         }
     }
     let mut store = Store {
+        shared: Default::default(),
         packed,
         intermediates,
         cfg,
@@ -1479,6 +1492,15 @@ fn build_target(cfg: &mut Config) -> Result<()> {
         }
         Ok(())
     })?;
+    if cfg.deduplicate_intermediates {
+        telemetry::report(
+            "cache",
+            format_args!(
+                "shared {} bytes of intermediate outputs",
+                store.shared.saved
+            ),
+        );
+    }
     store.index.save()?;
     ensure!(failed.is_empty(), "failed actions: {}", failed.join(", "));
     if let Some(cache) = &go

@@ -2,6 +2,7 @@
 from pathlib import Path
 import tempfile
 import subprocess
+import sys
 
 forge = Path(__file__).resolve().parents[1] / "forge"
 with tempfile.TemporaryDirectory() as work:
@@ -46,6 +47,20 @@ genrule(name="fail", srcs=[":shared"], outs=["oops"], cmd="exit 1")
     assert not list(cache.glob(".tmp*"))
     assert set(cache.glob("*/digest")) == before | {result.parent / "digest"}
     (src / "BUILD").unlink()
+
+    if sys.platform == "linux":
+        assert "requires --discard_intermediates" in cli(
+            "build", "//:base", "--deduplicate_intermediates", ok=False)
+        (src / "BUILD").write_text("""
+genrule(name="one", outs=["first"], cmd="head -c 65536 /dev/zero > $@")
+genrule(name="two", outs=["second"], cmd="head -c 65536 /dev/zero > $@")
+genrule(name="combine", srcs=[":one", ":two"], outs=["data"], cmd="cat $(SRCS) > $@")
+""")
+        out = Path(cli("build", "--deduplicate_intermediates", "//:combine",
+                       "--discard_intermediates", "-j2", "--verify"))
+        assert (out / "data").read_bytes() == bytes(131072)
+        assert not list(cache.glob(".tmp*"))
+        (src / "BUILD").unlink()
 
     # Action environment changes invalidate the action cache even on a
     # graph hit. An explicit rule environment wins over the CLI default.

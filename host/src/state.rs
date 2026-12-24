@@ -119,6 +119,89 @@ fn entries(p: &Path) -> Result<Vec<PathBuf>> {
     files.sort();
     Ok(files)
 }
+// Only the scheduler publishes or drops intermediates. Compare against a
+// previously published, immutable file and replace the *staged* file only.
+// Consumers may already be reading the first file. Never scan input trees,
+// permanent cache entries or paths reached through symlinks.
+#[derive(Default)]
+pub struct IntermediateFiles {
+    candidates: HashMap<(u64, u32, u32, u32), PathBuf>,
+    pub saved: u64,
+}
+
+impl IntermediateFiles {
+    pub fn share(&mut self, stage: &Path, published: &Path, scratch: &Path) -> Result<()> {
+        if !stage.symlink_metadata()?.is_dir() {
+            return Ok(());
+        }
+        let mut dirs = vec![stage.to_owned()];
+        while let Some(dir) = dirs.pop() {
+            for path in entries(&dir)? {
+                let m = path.symlink_metadata()?;
+                if m.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                if !m.is_file() || m.nlink() != 1 || m.size() < 65536 || m.mode() & 0o7000 != 0 {
+                    continue;
+                }
+                // One candidate per size and permissions bounds the cost of
+                // collisions. A missing candidate has lost its last consumer.
+                let key = (m.size(), m.mode(), m.uid(), m.gid());
+                let dest = published.join(path.strip_prefix(stage)?);
+                if let Some(other) = self.candidates.insert(key, dest) {
+                    // Two outputs of the current action are both still staged.
+                    let other = match other.strip_prefix(published) {
+                        Ok(relative) => stage.join(relative),
+                        Err(_) => other,
+                    };
+                    if identical(&other, &path).unwrap_or(false)
+                        && fs::hard_link(&other, scratch).is_ok()
+                    {
+                        if fs::rename(scratch, &path).is_ok() {
+                            self.saved += m.size();
+                        } else {
+                            fs::remove_file(scratch)?;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn identical(a: &Path, b: &Path) -> std::io::Result<bool> {
+    use std::io::Read;
+    let ma = a.symlink_metadata()?;
+    let mb = b.symlink_metadata()?;
+    if !ma.is_file() || (ma.mode(), ma.uid(), ma.gid()) != (mb.mode(), mb.uid(), mb.gid()) {
+        return Ok(false);
+    }
+    let mut a = fs::File::open(a)?;
+    let mut b = fs::File::open(b)?;
+    #[cfg(target_os = "linux")]
+    for f in [&a, &b] {
+        use std::os::fd::AsRawFd;
+        // SAFETY: a zero-size query only returns the attribute list length.
+        if unsafe { libc::flistxattr(f.as_raw_fd(), std::ptr::null_mut(), 0) } != 0 {
+            return Ok(false);
+        }
+    }
+    let mut left = [0; 32768];
+    let mut right = [0; 32768];
+    loop {
+        let n = a.read(&mut left)?;
+        if n == 0 {
+            return Ok(b.read(&mut right)? == 0);
+        }
+        b.read_exact(&mut right[..n])?;
+        if left[..n] != right[..n] {
+            return Ok(false);
+        }
+    }
+}
+
 pub struct Index {
     path: PathBuf,
     entries: J,
@@ -296,6 +379,41 @@ pub fn graph(cfg: &mut Config) -> Result<J> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn share_only_identical_private_intermediates() -> Result<()> {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let root = tempfile::tempdir()?;
+        let stage = root.path().join("stage");
+        let scratch = root.path().join("link");
+        let published = root.path().join("published");
+        let mut pool = IntermediateFiles::default();
+        let data = vec![42; 65536];
+        fs::create_dir(&stage)?;
+        fs::write(stage.join("a"), &data)?;
+        fs::write(stage.join("b"), &data)?;
+        pool.share(&stage, &published, &scratch)?;
+        fs::rename(&stage, &published)?;
+        let inode = |p: &Path| p.symlink_metadata().unwrap().ino();
+        let first = inode(&published.join("a"));
+        assert_eq!(first, inode(&published.join("b")));
+        fs::create_dir(&stage)?;
+        fs::write(stage.join("copy"), &data)?;
+        fs::write(stage.join("different"), vec![43; 65536])?;
+        fs::write(stage.join("executable"), &data)?;
+        fs::set_permissions(stage.join("executable"), fs::Permissions::from_mode(0o755))?;
+        symlink(published.join("a"), stage.join("symlink"))?;
+        pool.share(&stage, &root.path().join("second"), &scratch)?;
+        assert_eq!(first, inode(&stage.join("copy")));
+        for name in ["different", "executable", "symlink"] {
+            assert_ne!(first, inode(&stage.join(name)));
+        }
+        assert_eq!(pool.saved, 2 * 65536);
+        fs::remove_dir_all(&published)?;
+        assert_eq!(fs::read(stage.join("copy"))?, data);
+        Ok(())
+    }
 
     #[test]
     fn graph_validates_metadata_before_loading_actions() -> Result<()> {

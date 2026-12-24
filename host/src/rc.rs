@@ -34,6 +34,7 @@ impl OptionWord {
                             | "--keep_going"
                             | "--nokeep_going"
                             | "--discard_intermediates"
+                            | "--deduplicate_intermediates"
                             | "--ignore_dev_dependency"
                             | "--prepared-go"
                             | "--offline"
