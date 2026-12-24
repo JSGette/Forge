@@ -1,6 +1,7 @@
 """Module extensions, repository rules and verified archive overrides."""
 import base64
 import hashlib
+import json
 from pathlib import Path
 import subprocess
 import tarfile
@@ -65,7 +66,11 @@ genrule(name="out",srcs=["@dep//:value","@local//:value","@renamed//:value","@di
     replacement = tmp / "replacement"
     replacement.mkdir()
     (replacement / "BUILD").write_text('genrule(name="copy", srcs=["@renamed//:value"], outs=["value"], cmd="cat $< > $@")')
-    overridden = subprocess.check_output([*command, "--override_repository=direct=" + str(replacement)], text=True)
+    graph = tmp / "graph.json"
+    overridden = subprocess.check_output([*command, "--dump", graph, "--override_repository=direct=" + str(replacement)], text=True)
+    for action in json.loads(graph.read_text())["actions"].values():
+        repos = {p.split("/")[1] for p in action["sources"] if p.startswith("_forge_external/")}
+        assert set(action.get("repository_roots", {})) == repos
     assert (Path(overridden.strip()) / "result").read_text() == "archive\narchive\nhello root\nhello root\n"
     ext = src / "ext.bzl"
     ext.write_text(ext.read_text().replace('tag.text + " "', 'tag.text + " from "'))
@@ -334,7 +339,6 @@ print("Module extension tool and path tests passed")
 # Extension facts belong to the canonical extension ID. A deferred download
 # goes to the private module directory and is available to ctx.execute.
 with tempfile.TemporaryDirectory() as work:
-    import json
     src = Path(work)
     payload = src / "payload"
     payload.write_text("verified")

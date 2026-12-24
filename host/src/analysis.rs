@@ -513,9 +513,8 @@ fn analyze_loaded(
         }
         Ok(())
     })?;
-    Ok((
-        json!({"root":root,"toolchains":bindings,"packages":l.packages,"modules":l.modules.keys().collect::<Vec<_>>(),"targets":targets,"actions":actions}),
-        std::mem::take(&mut l.watches),
-        sources,
-    ))
+    let mut graph = json!({"root":root,"toolchains":bindings,"packages":l.packages,"modules":l.modules.keys().collect::<Vec<_>>()});
+    graph["targets"] = targets;
+    graph["actions"] = actions;
+    Ok((graph, std::mem::take(&mut l.watches), sources))
 }

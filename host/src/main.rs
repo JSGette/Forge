@@ -1121,11 +1121,18 @@ fn build_target(cfg: &mut Config) -> Result<()> {
         graph["bzlmod"] = cfg.resolved.data.clone();
         if !cfg.resolved.roots.is_empty() {
             for a in graph["actions"].as_object_mut().unwrap().values_mut() {
-                if list(&a["sources"])
-                    .iter()
-                    .any(|f| bzlmod::external_path(s(f)).is_some())
-                {
-                    a["repository_roots"] = json!(cfg.resolved.roots)
+                // Only stage the repositories used by this action. Copying the
+                // entire resolution into each action scales quadratically.
+                let mut roots = std::collections::BTreeMap::new();
+                for source in list(&a["sources"]) {
+                    if let Some((repo, _)) = bzlmod::external_path(s(source))
+                        && let Some(root) = cfg.resolved.roots.get(repo)
+                    {
+                        roots.insert(repo, root);
+                    }
+                }
+                if !roots.is_empty() {
+                    a["repository_roots"] = json!(roots);
                 }
             }
         }

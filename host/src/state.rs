@@ -218,10 +218,11 @@ pub fn graph(cfg: &mut Config) -> Result<J> {
     for k in watches {
         watch[&k] = snapshot(&cfg.resolved.path(&cfg.src, &k))?
     }
-    publish(
-        file,
-        &json!({"profile":profile,"watches":watch,"sources":sources,"graph":g}),
-    )?;
+    // Avoid cloning the full action graph while publishing the cache entry.
+    let mut record = json!({"profile":profile,"sources":sources});
+    record["watches"] = watch;
+    record["graph"] = g;
+    publish(file, &record)?;
     telemetry::report("analysis", format_args!("analysis: rebuilt"));
-    Ok(g)
+    Ok(record["graph"].take())
 }
