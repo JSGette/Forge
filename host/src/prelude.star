@@ -314,8 +314,18 @@ def _owner_package(pkg):
         return repo, local
     return "", pkg
 
+def _output_root(path):
+    base = "bazel-out/forge/bin"
+    if not path.startswith(base + "/"):
+        return ""
+    if path.startswith(base + "/_forge_cfg/"):
+        config = path.split("/")[4]
+        if len(config) == 64 and not config.strip("0123456789abcdef"):
+            return base + "/_forge_cfg/" + config
+    return base
+
 def _short_path(path):
-    relative = path.removeprefix("bazel-out/forge/bin/")
+    relative = path.removeprefix(_output_root(path) + "/")
     if relative.startswith("_forge_external/"):
         return "../" + relative.removeprefix("_forge_external/")
     return relative
@@ -324,9 +334,9 @@ def file(p, owner, directory = False):
     repo, package = _owner_package(owner)
     short = _short_path(p)
     base = p.split("/")[-1]
-    root = "bazel-out/forge/bin" if p.startswith("bazel-out/forge/bin/") else ""
+    root = _output_root(p)
     if root and p.startswith(root + "/_forge_external/"):
-        root += "/_forge_external/" + p.split("/")[4]
+        root += "/_forge_external/" + p.removeprefix(root + "/_forge_external/").partition("/")[0]
     return struct(
         _forge_file = True,
         root = struct(path = root),
@@ -577,16 +587,16 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
     attrs = {"name": target.name, "deprecation": values.get("deprecation", ""), "features": values.get("features", []), "tags": values.get("tags", []), "testonly": values.get("testonly", False)}
     outputs = {}
     declared = {}
-    bin_dir = "bazel-out/forge/bin"
+    bin_dir = variables["BINDIR"]
     shared = {}
     def declare_output(name, sibling, tree, shareable = False):
         if any([part in ["", ".", ".."] for part in name.split("/")]):
             fail("invalid output name " + name)
-        parent = bin_dir if shareable else directory
+        parent = "bazel-out/forge/bin" if shareable else directory
         if sibling != None:
             if sibling.owner.package != package or sibling.owner.workspace_name != repo:
                 fail("sibling must belong to the same package")
-            relative = sibling.path.removeprefix(bin_dir + "/").rpartition("/")[0]
+            relative = sibling.path.removeprefix(_output_root(sibling.path) + "/").rpartition("/")[0]
             parent = bin_dir + ("/" + relative if relative else "")
         result = file((parent + "/" if parent else "") + name, pkg, tree)
         if shareable and result.path in shared:

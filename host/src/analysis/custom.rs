@@ -45,7 +45,11 @@ impl Mapping<'_> {
                 let (provider, files) = if self.loader.outputs.contains_key(&requested) {
                     (
                         requested.as_str(),
-                        vec![format!("{BIN}{}", filename(&requested))],
+                        vec![format!(
+                            "{}{}",
+                            bin_for(&self.loader.nodes[key]),
+                            filename(&requested)
+                        )],
                     )
                 } else {
                     (self.provider_key(key), self.files(key))
@@ -248,15 +252,6 @@ impl Mapping<'_> {
                 step["inputs"] = json!([input]);
             }
         }
-        ensure!(
-            n.attrs["_forge_original_label"].is_null()
-                || (declared
-                    .iter()
-                    .all(|path| list(&result["shared"]).iter().any(|p| p == path))
-                    && commands.iter().all(|step| step["link"].is_string())),
-            "multiple configurations required for action-producing rule {}",
-            n.attrs["_forge_original_label"]
-        );
         // A provider can publish a File that was not in DefaultInfo.
         // Validate that the file belongs to this rule's actual dependency
         // closure. stage_forwarded_inputs promotes it only on demand.
@@ -350,7 +345,7 @@ impl Mapping<'_> {
             .flat_map(dependency_paths)
             .collect();
         let mut producers = HashMap::new();
-        let mut prefix = format!("{BIN}{}", pkg(&n.key));
+        let mut prefix = format!("{}{}", bin_for(n), pkg(&n.key));
         if !prefix.ends_with('/') {
             prefix.push('/');
         }

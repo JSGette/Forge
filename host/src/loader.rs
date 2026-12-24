@@ -1755,7 +1755,7 @@ impl Loader {
                 let mut variables = json!(self.resolution.settings.defines);
                 variables["TARGET_CPU"] = platform::TARGET_CPU.into();
                 variables["COMPILATION_MODE"] = self.resolution.settings.mode().into();
-                variables["BINDIR"] = analysis::BIN.trim_end_matches('/').into();
+                variables["BINDIR"] = analysis::bin_for(r).trim_end_matches('/').into();
                 variables["GENDIR"] = variables["BINDIR"].clone();
                 variables
             });

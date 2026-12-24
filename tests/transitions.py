@@ -48,6 +48,15 @@ show = rule(implementation=_show, cfg=shift, attrs={
     "branch": attr.string(), "tags_input":attr.label(default="//:tags"),
     "out":attr.output(),"extra":attr.string_list(),
 })
+def _pair(ctx):
+    left = ctx.file.left
+    right = ctx.file.right
+    if left.short_path != "base" or right.short_path != "base" or left.root.path == right.root.path:
+        fail("configured files need distinct roots and the same logical name")
+    ctx.actions.run_shell(inputs=[left,right], outputs=[ctx.outputs.out],
+                          arguments=[right,left,ctx.outputs.out], command='cat "$1" "$2" > "$3"')
+pair = rule(implementation=_pair, attrs={"left":attr.label(allow_single_file=True),
+                                        "right":attr.label(allow_single_file=True), "out":attr.output()})
 def _link(ctx):
     linked = ctx.actions.declare_shareable_artifact("_solib/" + ctx.label.name)
     ctx.actions.symlink(output=linked, target_file=ctx.file.src)
@@ -80,7 +89,7 @@ config_setting(name="v2", flag_values={":major":"2"})
 alias(name="current", actual=select({":v3":":v3","//conditions:default":":v2"}))
 """)
     (src / "BUILD").write_text('''
-load(":rules.bzl","setting","show","outer","pass_through","link")
+load(":rules.bzl","setting","show","outer","pass_through","link","pair")
 link(name="same",src="a")
 link(name="different",src=select({":has_fast":"b","//conditions:default":"a"}))
 pass_through(name="same_fast", extra=["fast"], dep=":same")
@@ -99,7 +108,8 @@ show(name="off", extra=[], branch=select({":has_fast":"fast", "//conditions:defa
 outer(name="cleared", extra=["fast"], dep=":off")
 filegroup(name="shared",srcs=[":on",":off"])
 pass_through(name="again", extra=["fast"], dep=":off")
-filegroup(name="conflict",srcs=[":off",":again"])
+filegroup(name="variants",srcs=[":off",":again"])
+pair(name="both",left=":off",right=":again",out="joined")
 ''')
     (src / "a").write_text("a")
     (src / "b").write_text("b")
@@ -108,7 +118,7 @@ filegroup(name="conflict",srcs=[":off",":again"])
                     "--cache", src / "cache", "--offline", "--adapters=none"],
                     text=True, capture_output=True)
         if fail:
-            expected = "conflicting shared output" if target == "conflicting_links" else "multiple configurations required"
+            expected = "conflicting shared output"
             assert result.returncode and expected in result.stderr, result
         else:
             assert result.returncode == 0, result
@@ -118,7 +128,10 @@ filegroup(name="conflict",srcs=[":off",":again"])
     assert (build("on")/"result").read_text() == "fast:fast,log"
     assert (build("off")/"base").read_text() == "slow:"
     assert (build("cleared")/"base").read_text() == "slow:"
-    build("conflict", fail=True)
+    variants = build("variants")
+    assert (variants / "base").read_text() == "slow:"
+    assert [p.read_text() for p in (variants / "_forge_cfg").rglob("base")] == ["fast:fast"]
+    assert (build("both")/"joined").read_text() == "fast:fastslow:"
     links = build("identical_links")
     assert [p.read_text() for p in links.rglob("*") if p.is_file()] == ["a"]
     build("conflicting_links", fail=True)

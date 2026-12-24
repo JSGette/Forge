@@ -4,8 +4,26 @@ mod custom;
 pub use custom::select_groups;
 pub const BIN: &str = "bazel-out/forge/bin/";
 
+// Keep configured outputs under BIN for staging and publication. Only
+// the execution path carries the configuration, never the logical label.
+pub(crate) fn bin_for(rule: &Rule) -> std::borrow::Cow<'static, str> {
+    if rule.attrs["_forge_original_label"].is_string()
+        && let Some((_, id)) = rule.key.rsplit_once("~cfg-")
+    {
+        return format!("{BIN}_forge_cfg/{id}/").into();
+    }
+    BIN.into()
+}
+
 pub(crate) fn runfile_name(path: &str) -> Result<String> {
     let relative = path.strip_prefix(BIN).unwrap_or(path);
+    let relative = relative
+        .strip_prefix("_forge_cfg/")
+        .and_then(|suffix| suffix.split_once('/'))
+        .filter(|(id, _)| {
+            path.starts_with(BIN) && id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+        .map_or(relative, |(_, file)| file);
     ensure!(
         relative.split('/').all(|c| !matches!(c, "" | "." | "..")),
         "invalid runfile {path}"
@@ -113,7 +131,11 @@ impl Mapping<'_> {
             for (raw, dep) in refs.iter().zip(n.edge(&attr)) {
                 let key = self.loader.resolution.remap(pkg(&n.key), raw)?;
                 locations[raw] = if self.loader.outputs.contains_key(&key) {
-                    json!([format!("{BIN}{}", filename(&key))])
+                    json!([format!(
+                        "{}{}",
+                        bin_for(&self.loader.nodes[dep]),
+                        filename(&key)
+                    )])
                 } else {
                     json!(self.files(dep))
                 };
@@ -164,7 +186,11 @@ impl Mapping<'_> {
                 if let Ok(label) = self.loader.resolution.remap(pkg(&r.key), raw)
                     && self.loader.outputs.contains_key(&label)
                 {
-                    return vec![format!("{BIN}{}", filename(&label))];
+                    return vec![format!(
+                        "{}{}",
+                        bin_for(&self.loader.nodes[key]),
+                        filename(&label)
+                    )];
                 }
                 let mut files = self.files(key);
                 if include_runfiles && let Some(runtime) = self.runfiles.get(self.provider_key(key))
@@ -401,7 +427,7 @@ fn analyze_loaded(
                         map.runfiles.insert(member.key.clone(), files);
                     }
                 }
-                let directory = format!("{BIN}{}", pkg(&n.key));
+                let directory = format!("{}{}", bin_for(n), pkg(&n.key));
                 if module.heap().allocated_bytes() >= next_gc {
                     // Starlark collects at top-level statement boundaries,
                     // never inside eval_function. Provide a safe point between
