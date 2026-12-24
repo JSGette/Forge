@@ -350,6 +350,15 @@ pub fn resolve(cfg: &Config) -> Result<Resolution> {
             .entry(name.clone())
             .or_insert_with(|| name.clone())
             .clone();
+        // An overridden use_repo_rule skips materialization, but still sees
+        // repositories by the names used in its declaring module.
+        if let Some(extension::Recipe::Direct { owner, .. }) =
+            result.pending.get(&canonical).map(|recipe| recipe.as_ref())
+        {
+            result
+                .maps
+                .insert(canonical.clone(), result.maps[owner].clone());
+        }
         result.roots.insert(canonical, path.clone());
     }
     result.key = sha(serde_json::to_vec(&(

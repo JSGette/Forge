@@ -62,6 +62,11 @@ genrule(name="out",srcs=["@dep//:value","@local//:value","@renamed//:value","@di
         return (path / "result").read_text()
 
     assert result() == "archive\narchive\nhello root\ndirect\n"
+    replacement = tmp / "replacement"
+    replacement.mkdir()
+    (replacement / "BUILD").write_text('genrule(name="copy", srcs=["@renamed//:value"], outs=["value"], cmd="cat $< > $@")')
+    overridden = subprocess.check_output([*command, "--override_repository=direct=" + str(replacement)], text=True)
+    assert (Path(overridden.strip()) / "result").read_text() == "archive\narchive\nhello root\nhello root\n"
     ext = src / "ext.bzl"
     ext.write_text(ext.read_text().replace('tag.text + " "', 'tag.text + " from "'))
     assert "hello from root" in result()

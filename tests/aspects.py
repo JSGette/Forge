@@ -15,8 +15,9 @@ def _tool(ctx):
     return [platform_common.ToolchainInfo(text="ready")]
 tool = rule(implementation=_tool)
 def _node(ctx):
-    ctx.actions.write(ctx.actions.declare_file(ctx.label.name + ".meta"), ctx.attr.text)
-    return [Tag(text=ctx.attr.text)]
+    out = ctx.actions.declare_file(ctx.label.name + ".meta")
+    ctx.actions.write(out, ctx.attr.text)
+    return [Tag(text=ctx.attr.text), OutputGroupInfo(first=depset([out]))]
 node = rule(implementation=_node, attrs={"text":attr.string(), "deps":attr.label_list(), "other":attr.label()})
 
 def _visit(target, ctx):
@@ -35,7 +36,7 @@ def _visit(target, ctx):
         for dep in (attr if type(attr) == "list" else [attr]):
             if type(dep) == "Target" and Collected in dep:
                 transitive.append(dep[Collected].tags)
-    return [Collected(tags=depset(direct, transitive=transitive))]
+    return [Collected(tags=depset(direct, transitive=transitive)), OutputGroupInfo(second=target.actions[0].outputs.to_list())]
 collect = aspect(implementation=_visit, fragments=["cpp"], attrs={"_input":attr.label(default=":input.txt",allow_single_file=True)}, toolchains=["//:kind"], required_providers=[[Tag]], attr_aspects=["deps"], provides=[Collected])
 
 def _report(ctx):
@@ -43,6 +44,9 @@ def _report(ctx):
         fail("aspect attribute leaked")
     if "//:kind" in ctx.toolchains:
         fail("aspect toolchain leaked to rule")
+    groups = ctx.attr.target[OutputGroupInfo]
+    if groups.first.to_list() != groups.second.to_list() or hasattr(ctx.attr.unrelated[OutputGroupInfo], "second"):
+        fail("bad aspect output groups")
     if Collected in ctx.attr.unrelated:
         fail("leaked provider")
     ctx.actions.write(ctx.outputs.out, ",".join(ctx.attr.target[Collected].tags.to_list()))

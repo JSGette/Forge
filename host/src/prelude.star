@@ -470,6 +470,19 @@ def _toolchain_providers(group, providers):
         selected[canonical] = selected[key]
     return selected | {forge_label_value(k): v for k, v in selected.items()}
 
+def _merge_aspect_providers(info, extra, label):
+    for key, value in extra.items():
+        if key == OutputGroupInfo:
+            groups = dict(info[key]._forge_groups) if key in info else {}
+            for name, files in value._forge_groups.items():
+                if name in groups:
+                    fail("duplicate output group " + name + " on " + label)
+                groups[name] = files if type(files) == "depset" else depset(files)
+            value = forge_groups(groups, OutputGroupInfo)
+        elif key in info:
+            fail("duplicate aspect provider " + str(key) + " on " + label)
+        info[key] = value
+
 def apply_aspect(spec, nodes, providers, owners, previous, bindings, recorded, directory, variables, bzlmod_enabled, parameters):
     results = {}
     for node in nodes:
@@ -481,7 +494,7 @@ def apply_aspect(spec, nodes, providers, owners, previous, bindings, recorded, d
             for prior in previous:
                 extra = prior.get(label, {})
                 if _matches_providers(extra, spec.previous):
-                    base.update(extra)
+                    _merge_aspect_providers(base, extra, label)
         attrs = dict(node["attrs"])
         rule_files = {name: [] for name, kind in node["schema"].items() if kind in ["label", "label_list", "label_keyed_string_dict", "string_keyed_label_dict"]}
         if node["kind"] == "filegroup":
@@ -491,7 +504,7 @@ def apply_aspect(spec, nodes, providers, owners, previous, bindings, recorded, d
             for edge in edges:
                 info = _edge_info(edge, providers, owners)
                 if name in node["propagate"]:
-                    info.update(results.get(edge["key"], {}))
+                    _merge_aspect_providers(info, results.get(edge["key"], {}), edge["key"])
                 targets.append(_edge_target(edge["label"], info))
             rule_files[name] = [f for target in targets for f in target[DefaultInfo].files.to_list()]
             kind = node["schema"].get(name)
@@ -506,7 +519,7 @@ def apply_aspect(spec, nodes, providers, owners, previous, bindings, recorded, d
         toolchains = {}
         for ty, key in node["tools"].items():
             info = _edge_info(dict(key = key, files = []), providers, owners)
-            info.update(results.get(key, {}))
+            _merge_aspect_providers(info, results.get(key, {}), key)
             toolchains[ty] = _edge_target(key, info)
         attrs["name"] = label.rsplit(":", 1)[1]
         rule = struct(kind = node["kind"], files = struct(**rule_files), attr = struct(**attrs), toolchains = forge_groups(dict(toolchains, toolchain_types = lambda: toolchains.keys()), None))
@@ -526,8 +539,8 @@ def apply_aspect(spec, nodes, providers, owners, previous, bindings, recorded, d
         provided = {}
         for value in _provider_list(result):
             key = value._forge_provider
-            if key in provided or key in base:
-                fail("duplicate aspect provider on " + label)
+            if key in provided or (key in base and key != OutputGroupInfo):
+                fail("duplicate aspect provider " + str(key) + " on " + label)
             provided[key] = value
         results[label] = provided
     return results
@@ -584,10 +597,7 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
             for edge in edges.get(k, []):
                 info = _edge_info(edge, providers, owners)
                 for results in aspects.get(k, []):
-                    for key, value in results.get(edge["key"], {}).items():
-                        if key in info:
-                            fail("duplicate provider on " + edge["key"])
-                        info[key] = value
+                    _merge_aspect_providers(info, results.get(edge["key"], {}), edge["key"])
                 targets.append(_edge_target(edge["label"], info))
                 for f in info[DefaultInfo].files.to_list():
                     if f.is_directory:
