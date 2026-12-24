@@ -188,6 +188,17 @@ impl Settings {
                 "compilation_mode" if value == self.mode() => {
                     matched.insert(format!("mode:{value}"));
                 }
+                // Native proto settings exposed to config_setting alongside
+                // ctx.fragments.proto. Public imports are opt-in.
+                "strict_public_imports" if value == "off" => {
+                    matched.insert(format!("{k}:{value}"));
+                }
+                "strict_proto_deps" if value == "error" => {
+                    matched.insert(format!("{k}:{value}"));
+                }
+                "experimental_proto_descriptor_sets_include_source_info" if value == "false" => {
+                    matched.insert(format!("{k}:{value}"));
+                }
                 "define" => {
                     let (key, expected) = value.split_once('=')?;
                     if self.defines.get(key)? != expected {

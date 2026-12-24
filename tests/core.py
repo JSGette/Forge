@@ -89,6 +89,15 @@ test_suite(name="explicit",tests=[":hidden"],tags=["manual"])
 
     with (src / "BUILD").open("a") as out:
         out.write("""
+config_setting(name="proto_defaults", values={
+    "strict_public_imports":"off", "strict_proto_deps":"error",
+    "experimental_proto_descriptor_sets_include_source_info":"false",
+})
+config_setting(name="strict_imports", values={"strict_public_imports":"error"})
+genrule(name="proto_config", outs=["proto_flags"], cmd=select({
+    ":proto_defaults":"echo defaults > $@",
+    ":strict_imports":"echo strict > $@",
+}))
 config_setting(name="debug", values={"compilation_mode":"dbg"})
 config_setting(name="special", values={"compilation_mode":"dbg"},define_values={"kind":"new"})
 genrule(name="choose",outs=["config"],cmd=select({
@@ -97,6 +106,7 @@ genrule(name="choose",outs=["config"],cmd=select({
     "//conditions:default":"echo default > $@",
 }))
 """)
+    assert (Path(cli("build", "//:proto_config")) / "proto_flags").read_text().strip() == "defaults"
     def configured(*args):
         return (Path(cli("build", "//:choose", *args)) / "config").read_text().strip()
     assert configured() == "default"
