@@ -98,6 +98,8 @@ def attribute(kind):
         spec = (kind, default, kwargs.get("mandatory", False), kwargs.get("aspects", []), getattr(kwargs.get("cfg"), "_setting_transition", None))
         if kind == "label" and str(default).lstrip("@") == "bazel_tools//tools/jdk:java_plugins_flag_alias" and kwargs.get("providers"):
             return spec + (kwargs["providers"][0],)
+        if kind == "label" and kwargs.get("allow_single_file"):
+            return spec + (None, True)
         return spec
     return make
 
@@ -149,7 +151,7 @@ def rule(implementation, attrs = {}, **kwargs):
     # The plugin flag alias exposes an empty JavaPluginInfo when no
     # processors are configured. Preserve the declaring module's provider
     # identity instead of constructing a separate builtin provider.
-    plugin_flags = {k: a[5] for k, a in attrs.items() if len(a) > 5}
+    plugin_flags = {k: a[5] for k, a in attrs.items() if len(a) > 5 and a[5] != None}
     if plugin_flags:
         origin, func = forge_aspect_definition(struct(impl = implementation, plugin_flags = plugin_flags))
     schema = {k: a[0] for k, a in attrs.items()}
@@ -231,6 +233,9 @@ def rule(implementation, attrs = {}, **kwargs):
                 values[key] = None
             if spec[2] and values.get(key) == None:
                 fail("missing mandatory attribute " + key + " for " + kw["name"])
+        single_files = [k for k, spec in attrs.items() if len(spec) > 6 and spec[6] and values.get(k) != None]
+        if single_files:
+            values["_forge_single_files"] = single_files
         if aspects:
             values["_forge_aspects"] = aspects
         if setting != None:

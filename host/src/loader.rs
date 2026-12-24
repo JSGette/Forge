@@ -784,6 +784,7 @@ fn bindings(builder: &mut GlobalsBuilder) {
                     && matches!(
                         k,
                         "_forge_test"
+                            | "_forge_single_files"
                             | "_forge_optional_toolchains"
                             | "_forge_toolchain_owner"
                             | "_forge_exec_groups"
@@ -1642,6 +1643,37 @@ impl Loader {
                 self.active_flags = self
                     .transition_flags(&rule, &rule.attrs["_forge_attr_transitions"][&field])
                     .with_context(|| format!("configuration transition on {k}.{field}"))?;
+            }
+            // A file-valued label may only be inspected as a label. For
+            // same-package implicit inputs, check existence when staging
+            // the file rather than while constructing the Target.
+            if list(&self.nodes[&k].attrs["_forge_single_files"])
+                .iter()
+                .any(|v| v == &field)
+            {
+                for key in &labels {
+                    if pkg(key) == p
+                        && key.starts_with("//")
+                        && !self.rules.contains_key(key)
+                        && !self.nodes.contains_key(key)
+                        && !self.outputs.contains_key(key)
+                    {
+                        validate(key)?;
+                        let path = filename(key);
+                        if !self.path(&path).try_exists()? {
+                            self.watches.insert(path);
+                            self.nodes.insert(
+                                key.clone(),
+                                Rule {
+                                    key: key.clone(),
+                                    kind: "source".into(),
+                                    attrs: json!({"_forge_implicit_input":true}),
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                    }
+                }
             }
             let deps = labels
                 .iter()

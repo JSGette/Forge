@@ -459,3 +459,33 @@ options(name="opts",src="src",exclude="exclude",out="args",javacopts=["-source 1
         "--offline", "--adapters=none", "-c", "opt"], text=True).strip())
     assert (out / "args").read_text() == "-source|11|-Dname=two words|opt"
 print("Java configuration tests passed")
+
+# A rule can use an implicit file label to select an input from srcs
+# supplied by another package. Reading a missing input must still fail.
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    (src / "other").mkdir()
+    (src / "other/BUILD").write_text('exports_files(["entry.py"])')
+    (src / "other/entry.py").write_text("foreign")
+    (src / "rule.bzl").write_text("""
+def _select(ctx):
+    f = ctx.file.main if ctx.attr.direct else [x for x in ctx.files.srcs if x.basename == ctx.attr.main.label.name][0]
+    ctx.actions.run_shell(inputs=[f], outputs=[ctx.outputs.out], arguments=[f.path, ctx.outputs.out.path], command="cat $1 > $2")
+pick = rule(implementation=_select, attrs={
+    "main":attr.label(allow_single_file=True), "direct":attr.bool(),
+    "srcs":attr.label_list(allow_files=True), "out":attr.output(),
+})
+""")
+    (src / "BUILD").write_text("""load(":rule.bzl","pick")
+pick(name="indirect", main="entry.py", srcs=["//other:entry.py"], out="value")
+pick(name="direct", main="entry.py", direct=True, out="local")
+""")
+    cmd = [forge, "build", "--src", src, "--cache", src / "cache", "--offline", "--adapters=none"]
+    indirect = Path(subprocess.check_output([*cmd, "//:indirect"], text=True).strip())
+    assert (indirect / "value").read_text() == "foreign"
+    missing = subprocess.run([*cmd, "//:direct"], capture_output=True, text=True)
+    assert missing.returncode and "entry.py" in missing.stderr, missing
+    (src / "entry.py").write_text("local")
+    direct = Path(subprocess.check_output([*cmd, "//:direct"], text=True).strip())
+    assert (direct / "local").read_text() == "local"
+print("Implicit file labels tested")

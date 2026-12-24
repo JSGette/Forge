@@ -310,7 +310,9 @@ fn analyze_loaded(
         targets[k] = json!({"kind":r.kind,"edges":r.edges});
         if kind == "source" {
             owners[filename(k)] = pkg(k).into();
-            sources.push(filename(k));
+            if r.attrs["_forge_implicit_input"] != true {
+                sources.push(filename(k));
+            }
         }
     }
     let mut actions = json!({});
@@ -533,6 +535,16 @@ fn analyze_loaded(
             a["tools"] = json!(tools);
             if let Some(selected) = bindings.get(&n.key) {
                 a["toolchains"] = selected.clone();
+            }
+            if n.implementation.is_some() {
+                let implicit: Vec<_> = group
+                    .iter()
+                    .filter(|r| r.kind == "source" && r.attrs["_forge_implicit_input"] == true)
+                    .map(|r| filename(&r.key))
+                    .collect();
+                if !implicit.is_empty() {
+                    a["implicit_inputs"] = json!(implicit);
+                }
             }
             a["sources"] = json!(srcs);
             if a["runfiles"].is_array() {

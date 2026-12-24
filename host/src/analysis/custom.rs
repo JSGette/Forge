@@ -927,6 +927,15 @@ fn select_dependencies(
         // requested artifacts are execution dependencies. Forwarded files
         // have already been connected to the consumer by this point.
         if prune {
+            // Keep any requested implicit file on the ordinary input
+            // path so a missing file still fails before execution.
+            if action["implicit_inputs"].is_array() {
+                let implicit = action["implicit_inputs"].take();
+                action["sources"]
+                    .as_array_mut()
+                    .unwrap()
+                    .retain(|p| !list(&implicit).contains(p) || files.contains(s(p)));
+            }
             action["deps"].as_object_mut().unwrap().retain(|_, paths| {
                 dependency_paths(paths).any(|p| files.contains(p) || runtime.contains(p))
             });
