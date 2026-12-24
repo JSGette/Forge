@@ -1719,6 +1719,20 @@ impl Loader {
                             .get_any_visibility(func)?
                             .0;
                         let nodes = aspect_nodes(field, spec)?;
+                        let mut params = json!({"schema":{},"values":{},"files":{},"edges":{}});
+                        for (name, spec_key) in spec["inputs"].as_object().into_iter().flatten() {
+                            let key = s(spec_key);
+                            params["schema"][name] = json!(r.schema[key]);
+                            if let Some(value) = r.attrs.get(key) {
+                                params["values"][name] = value.clone();
+                            }
+                            if let Some(value) = inputs.get(key) {
+                                params["files"][name] = value.clone();
+                            }
+                            if let Some(value) = edges.get(key) {
+                                params["edges"][name] = value.clone();
+                            }
+                        }
                         let args = [
                             h.access_owned_frozen_value(&aspect),
                             h.alloc(nodes),
@@ -1733,6 +1747,7 @@ impl Loader {
                             )),
                             variables,
                             Value::new_bool(!self.resolution.maps.is_empty()),
+                            h.alloc(params),
                         ];
                         let result = ev
                             .eval_function(h.access_owned_frozen_value(&apply), &args, &[])

@@ -7,6 +7,7 @@ forge = Path(__file__).resolve().parents[1] / "forge"
 with tempfile.TemporaryDirectory() as work:
     src = Path(work)
     (src / "MODULE.bazel").write_text('module(name="example")\nregister_toolchains("//:registered")')
+    (src / "input.txt").write_text("data")
     (src / "metadata.bzl").write_text('''
 Tag = provider(fields=["text"])
 Collected = provider(fields=["tags"])
@@ -19,6 +20,8 @@ def _node(ctx):
 node = rule(implementation=_node, attrs={"text":attr.string(), "deps":attr.label_list(), "other":attr.label()})
 
 def _visit(target, ctx):
+    if ctx.attr._input.label.name != "input.txt" or ctx.file._input.basename != "input.txt":
+        fail("bad private aspect dependency")
     if len(target.actions) != 1 or target.actions[0].mnemonic != "Write":
         fail("bad aspect action list")
     if [f.basename for f in target.actions[0].outputs.to_list()] != [ctx.label.name + ".meta"]:
@@ -33,9 +36,11 @@ def _visit(target, ctx):
             if type(dep) == "Target" and Collected in dep:
                 transitive.append(dep[Collected].tags)
     return [Collected(tags=depset(direct, transitive=transitive))]
-collect = aspect(implementation=_visit, toolchains=["//:kind"], required_providers=[[Tag]], attr_aspects=["deps"], provides=[Collected])
+collect = aspect(implementation=_visit, fragments=["cpp"], attrs={"_input":attr.label(default=":input.txt",allow_single_file=True)}, toolchains=["//:kind"], required_providers=[[Tag]], attr_aspects=["deps"], provides=[Collected])
 
 def _report(ctx):
+    if hasattr(ctx.attr, "_input") or any([k.startswith("_forge_aspect_input_") for k in dir(ctx.attr)]):
+        fail("aspect attribute leaked")
     if "//:kind" in ctx.toolchains:
         fail("aspect toolchain leaked to rule")
     if Collected in ctx.attr.unrelated:

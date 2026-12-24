@@ -85,13 +85,14 @@ def builtin(kind):
         forge_record(kind, kwargs, {}, None)
     return register
 
-def aspect(implementation, attr_aspects = [], required_providers = [], required_aspect_providers = [], toolchains_aspects = [], toolchains = [], **kwargs):
+def aspect(implementation, attr_aspects = [], required_providers = [], required_aspect_providers = [], toolchains_aspects = [], toolchains = [], attrs = {}, fragments = [], **kwargs):
     origin, func = forge_aspect_definition(struct(impl = implementation, required = required_providers, previous = required_aspect_providers))
     unsupported = [k for k in kwargs if kwargs[k] and k not in ["doc", "provides", "apply_to_generating_rules"]]
+    unsupported.extend(["fragment " + name for name in fragments if name not in ["cpp", "proto"]])
     requirements = _requirements(toolchains) if toolchains else None
     if requirements:
         requirements["owner"] = forge_label(":_")
-    return dict(origin = origin, func = func, requirements = requirements, propagate = attr_aspects, toolchains = [str(x) for x in toolchains_aspects], unsupported = unsupported)
+    return dict(origin = origin, func = func, attrs = attrs, requirements = requirements, propagate = attr_aspects, toolchains = [str(x) for x in toolchains_aspects], unsupported = unsupported)
 
 def attribute(kind):
     def make(default = None, **kwargs):
@@ -132,6 +133,24 @@ def rule(implementation, attrs = {}, **kwargs):
             if not name.startswith("_") or "_forge_sr" + name in attrs:
                 fail("invalid or duplicate subrule dependency " + name)
             attrs["_forge_sr" + name] = spec
+    # Resolve each aspect's private defaults in the dependency graph
+    # without sharing names with the consuming rule or another aspect.
+    aspects = {}
+    for field, attr_spec in list(attrs.items()):
+        for spec in attr_spec[3]:
+            aspect = dict(spec)
+            names = {}
+            for name, value in aspect.pop("attrs", {}).items():
+                if not name.startswith("_") and name in attrs:
+                    names[name] = name
+                    continue
+                internal = "_forge_aspect_input_" + str(len(attrs))
+                if internal in attrs:
+                    fail("reserved aspect input " + internal)
+                names[name] = internal
+                attrs[internal] = value
+            aspect["inputs"] = names
+            aspects.setdefault(field, []).append(aspect)
     schema = {k: a[0] for k, a in attrs.items()}
     implicit = kwargs.get("outputs") or {}
     if type(implicit) == "dict":
@@ -141,7 +160,6 @@ def rule(implementation, attrs = {}, **kwargs):
             schema[key] = "output"
     defaults = {k: a[1] for k, a in attrs.items() if a[1] != None}
     computed = {k: forge_default_parameters(v) for k, v in defaults.items() if type(v) == "function"}
-    aspects = {k: a[3] for k, a in attrs.items() if a[3]}
     transitions = {k: a[4] for k, a in attrs.items() if len(a) > 4 and a[4] != None}
     setting = kwargs.get("build_setting")
     if setting != None:
@@ -452,7 +470,7 @@ def _toolchain_providers(group, providers):
         selected[canonical] = selected[key]
     return selected | {forge_label_value(k): v for k, v in selected.items()}
 
-def apply_aspect(spec, nodes, providers, owners, previous, bindings, recorded, directory, variables, bzlmod_enabled):
+def apply_aspect(spec, nodes, providers, owners, previous, bindings, recorded, directory, variables, bzlmod_enabled, parameters):
     results = {}
     for node in nodes:
         label = node["label"]
@@ -500,8 +518,9 @@ def apply_aspect(spec, nodes, providers, owners, previous, bindings, recorded, d
             for step in node["actions"]
         ]
         result = record_commands(
-            spec.impl, {}, {}, {}, directory + "/" + str(len(recorded)), node["package"], owners,
-            bindings, {}, label, providers, dict(variables), {}, bzlmod_enabled, node["kind"], recorded, node["build_file"] or "",
+            spec.impl, parameters["schema"], parameters["values"], parameters["files"],
+            directory + "/" + str(len(recorded)), node["package"], owners,
+            bindings, parameters["edges"], label, providers, dict(variables), {}, bzlmod_enabled, node["kind"], recorded, node["build_file"] or "",
             aspect_target = _edge_target(label, base, actions), aspect_rule = rule,
         )
         provided = {}
@@ -556,6 +575,8 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
     def declare_directory(name, sibling = None):
         return declare_output(name, sibling, True)
     for k, kind in schema.items():
+        if k.startswith("_forge_aspect_input_"):
+            continue
         if kind in ["label", "label_list", "label_keyed_string_dict", "string_keyed_label_dict"]:
             files[k] = [file(p, owners.get(p, "")) for p in inputs.get(k, [])]
             targets = []

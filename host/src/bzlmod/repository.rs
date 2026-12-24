@@ -501,9 +501,10 @@ pub fn op(
             snapshot(&root, path, root.file_name().and_then(|v| v.to_str()))
         }
         "extract_archive"
-            if [".tar.zst", ".tar.xz", ".tar.gz", ".tar"]
-                .iter()
-                .any(|suffix| path.ends_with(suffix)) =>
+            if s(&spec["type"]).is_empty()
+                && [".tar.zst", ".tar.xz", ".tar.gz", ".tar"]
+                    .iter()
+                    .any(|suffix| path.ends_with(suffix)) =>
         {
             ensure!(
                 spec["rename_files"]
@@ -526,7 +527,9 @@ pub fn op(
                 "strip_prefix is unsupported for ZIP archives"
             );
             ensure!(
-                path.ends_with(".zip") || path.ends_with(".whl"),
+                matches!(s(&spec["type"]), "zip" | ".zip")
+                    || (s(&spec["type"]).is_empty()
+                        && (path.ends_with(".zip") || path.ends_with(".whl"))),
                 "ctx.extract requires a ZIP archive"
             );
             let mut prefix = s(&spec["output"]).to_owned();

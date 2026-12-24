@@ -200,7 +200,7 @@ def _unpack(ctx):
     ctx.file("tmp.zip", content[content.index("\n") + 1:], legacy_utf8=False)
     out = ctx.path("site-packages")
     ctx.file("tmp.whl", content[content.index("\n") + 1:], legacy_utf8=False)
-    ctx.extract("tmp.whl", output=out)
+    ctx.extract("tmp.whl", output=out, type="zip")
     if [(item.basename, item.is_dir) for item in out.readdir()] != [("lib", True), ("notice", False)]:
         fail("bad directory entries")
     if not out.get_child("lib", "data").exists or out.get_child("missing").exists:
