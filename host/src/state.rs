@@ -11,17 +11,37 @@ pub fn load<T: serde::de::DeserializeOwned>(p: impl AsRef<Path>) -> Option<T> {
     if buf.get(64) != Some(&b'\n') || sha(&buf[65..]).as_bytes() != &buf[..64] {
         return None;
     }
-    serde_json::from_slice(&buf[65..]).ok()
+    let body = &buf[65..];
+    if body.starts_with(&[0x1f, 0x8b]) {
+        let json = flate2::read::GzDecoder::new(body);
+        return serde_json::from_reader(std::io::BufReader::new(json)).ok();
+    }
+    serde_json::from_slice(body).ok()
 }
 pub fn publish(p: impl AsRef<Path>, v: &J) -> Result<()> {
     save(p, v)
 }
 pub fn save<T: serde::Serialize>(p: impl AsRef<Path>, v: &T) -> Result<()> {
-    let path = p.as_ref();
+    write_entry(p.as_ref(), &serde_json::to_vec(v)?)
+}
+
+// A large graph repeats command arguments, paths and labels across targets.
+// Serialize directly into the compressor so publication doesn't need a
+// second graph-sized buffer. Existing uncompressed entries stay readable.
+fn save_graph(path: &Path, record: &J) -> Result<()> {
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    {
+        let mut writer = std::io::BufWriter::with_capacity(64 * 1024, &mut gzip);
+        serde_json::to_writer(&mut writer, record)?;
+        writer.flush()?;
+    }
+    write_entry(path, &gzip.finish()?)
+}
+
+fn write_entry(path: &Path, data: &[u8]) -> Result<()> {
     let mut temp = NamedTempFile::new_in(path.parent().unwrap())?;
-    let data = serde_json::to_vec(v)?;
-    writeln!(temp, "{}", sha(&data))?;
-    temp.write_all(&data)?;
+    writeln!(temp, "{}", sha(data))?;
+    temp.write_all(data)?;
     temp.persist(path)?;
     Ok(())
 }
@@ -222,7 +242,30 @@ pub fn graph(cfg: &mut Config) -> Result<J> {
     let mut record = json!({"profile":profile,"sources":sources});
     record["watches"] = watch;
     record["graph"] = g;
-    publish(file, &record)?;
+    save_graph(&file, &record)?;
     telemetry::report("analysis", format_args!("analysis: rebuilt"));
     Ok(record["graph"].take())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn graph_cache_reads_legacy_json_and_detects_corruption() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("graph");
+        let graph = json!({"actions":vec!["path/to/compiled/file"; 20_000]});
+        publish(&path, &graph)?;
+        let plain_size = path.metadata()?.len();
+        assert_eq!(read(&path), graph);
+        save_graph(&path, &graph)?;
+        assert!(path.metadata()?.len() < plain_size / 10);
+        assert_eq!(read(&path), graph);
+        let mut bad = fs::read(&path)?;
+        bad.pop();
+        fs::write(&path, bad)?;
+        assert!(read(&path).is_null());
+        Ok(())
+    }
 }
