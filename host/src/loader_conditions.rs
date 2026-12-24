@@ -14,6 +14,14 @@ pub(super) fn host_key(label: &str) -> String {
     label.to_owned()
 }
 
+// One evaluation resolves every alias in a package. Keep only the most
+// recent configuration per package and discard unrelated declarations.
+pub(super) struct ConfiguredAliases {
+    flags: Flags,
+    retry: Vec<String>,
+    rules: HashMap<String, Rule>,
+}
+
 impl Loader {
     pub(super) fn configured_rule(&mut self, r: Rule, flags: Flags) -> Result<Rule> {
         let p = pkg(&r.key);
@@ -21,6 +29,14 @@ impl Loader {
             && (flags.is_empty() || r.kind == "source" || !self.conditional.contains(p))
         {
             return Ok(r);
+        }
+        if r.kind == "alias"
+            && let Some(cache) = self.configured_aliases.get(p)
+            && cache.flags == flags
+            && cache.retry == r.retry_conditions
+            && let Some(alias) = cache.rules.get(&r.key)
+        {
+            return Ok(alias.clone());
         }
         let path = self
             .packages
@@ -32,10 +48,25 @@ impl Loader {
             "configuration cycle through {}",
             r.key
         );
-        let result = self.evaluate_rules(&path, p, flags, &r.retry_conditions);
+        let result = self.evaluate_rules(&path, p, flags.clone(), &r.retry_conditions);
         self.loading.remove(&r.key);
-        result?
-            .1
+        let rules = result?.1;
+        if r.kind == "alias" {
+            let aliases = rules
+                .iter()
+                .filter(|v| v.kind == "alias")
+                .map(|v| (v.key.clone(), v.clone()))
+                .collect();
+            self.configured_aliases.insert(
+                p.to_owned(),
+                ConfiguredAliases {
+                    flags,
+                    retry: r.retry_conditions,
+                    rules: aliases,
+                },
+            );
+        }
+        rules
             .into_iter()
             .find(|candidate| candidate.key == r.key)
             .with_context(|| format!("missing configured rule {}", r.key))
