@@ -184,8 +184,39 @@ fn matches(l: &mut Loader, r: &Rule, field: &str, values: &Constraints) -> Resul
     }
     Ok(true)
 }
+// Registrations belong to one loaded workspace. Expand each pattern only
+// when reached, preserving declaration order and lazy repository loading.
+// Compatibility and target_settings still depend on the requesting rule.
+#[derive(Default)]
+struct SelectionCache {
+    selections: HashMap<Vec<u8>, J>,
+    registrations: HashMap<String, Vec<(String, Rule)>>,
+}
+
+impl SelectionCache {
+    fn registrations(&mut self, l: &mut Loader, pattern: &str) -> Result<&[(String, Rule)]> {
+        if !self.registrations.contains_key(pattern) {
+            let mut rules = Vec::new();
+            for rule in expand(l, pattern, "toolchain")? {
+                let ty = toolchain_type(l, &rule.key, s(&rule.attrs["toolchain_type"]))?;
+                rules.push((ty, rule));
+            }
+            self.registrations.insert(pattern.to_owned(), rules);
+        }
+        Ok(&self.registrations[pattern])
+    }
+}
+
 fn select(l: &mut Loader, from: &str, types: &[String]) -> Result<J> {
-    select_group(l, from, None, types, &[], &[], &mut HashMap::new())
+    select_group(
+        l,
+        from,
+        None,
+        types,
+        &[],
+        &[],
+        &mut SelectionCache::default(),
+    )
 }
 
 fn select_group(
@@ -195,7 +226,7 @@ fn select_group(
     types: &[String],
     optional: &[String],
     required: &[String],
-    cache: &mut HashMap<Vec<u8>, J>,
+    cache: &mut SelectionCache,
 ) -> Result<J> {
     let target = l
         .nodes
@@ -226,7 +257,7 @@ fn select_group(
         required,
         l.flags_for(from),
     ))?;
-    if let Some(selected) = cache.get(&cache_key) {
+    if let Some(selected) = cache.selections.get(&cache_key) {
         return Ok(selected.clone());
     }
     let t = if target == HOST {
@@ -271,10 +302,9 @@ fn select_group(
                     || pattern.starts_with("//bazel/toolchains/llvm_bpf:")
                     || l.resolution.extra.contains(pattern)
                 {
-                    for rule in expand(l, pattern, "toolchain")? {
-                        let ty = toolchain_type(l, &rule.key, s(&rule.attrs["toolchain_type"]))?;
-                        if !requested.iter().any(|(_, k)| *k == ty)
-                            || !matches(l, &rule, "target_compatible_with", &constraints)?
+                    for (ty, rule) in cache.registrations(l, pattern)? {
+                        if !requested.iter().any(|(_, k)| k == ty)
+                            || !matches(l, rule, "target_compatible_with", &constraints)?
                         {
                             continue;
                         }
@@ -296,7 +326,7 @@ fn select_group(
                             }
                         }
                         if compatible {
-                            candidates.push((ty, rule));
+                            candidates.push((ty.clone(), rule.clone()));
                         }
                     }
                 }
@@ -349,7 +379,7 @@ fn select_group(
                 canonical.insert(name, ty.as_str());
             }
             let result = json!({"execution_platform":execution,"target_platform":target,"types":chosen,"canonical_types":canonical});
-            cache.insert(cache_key, result.clone());
+            cache.selections.insert(cache_key, result.clone());
             return Ok(result);
         }
     }
@@ -400,7 +430,7 @@ fn bind_providers(
 
 pub fn bind(l: &mut Loader) -> Result<J> {
     let mut result = json!({});
-    let mut selections = HashMap::new();
+    let mut selections = SelectionCache::default();
     // Visiting an implementation can append targets with their own requests.
     let mut index = 0;
     while let Some((_, n)) = l.nodes.get_index(index) {
