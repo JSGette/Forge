@@ -38,6 +38,10 @@ pub struct Options {
     pub target: Option<String>,
 }
 
+// All repositories emitted by an extension see the same aliases. Cloning
+// the entire map for every package and callback can be quadratic.
+pub type RepoMapping = std::sync::Arc<BTreeMap<String, String>>;
+
 #[derive(Default, Clone)]
 pub struct Resolution {
     pub(crate) pending: BTreeMap<String, std::sync::Arc<extension::Recipe>>,
@@ -47,7 +51,7 @@ pub struct Resolution {
     pub data: J,
     pub key: String,
     pub roots: BTreeMap<String, PathBuf>,
-    pub maps: BTreeMap<String, BTreeMap<String, String>>,
+    pub maps: BTreeMap<String, RepoMapping>,
     pub registrations: Vec<String>,
     pub platforms: Vec<String>,
     pub prepared: bool,
@@ -133,7 +137,7 @@ namespace runfiles = ::rules_cc::cc::runfiles;
     r.roots.insert(CC_RUNFILES.into(), dir);
     r.maps.insert(
         CC_RUNFILES.into(),
-        BTreeMap::from([("rules_cc".into(), cc)]),
+        BTreeMap::from([("rules_cc".into(), cc)]).into(),
     );
     Ok(())
 }
@@ -424,10 +428,7 @@ pub fn resolve(cfg: &Config) -> Result<Resolution> {
     result.platforms.splice(..0, opts.exec.clone());
     for (name, path) in &opts.repos {
         valid_name(name)?;
-        let canonical = result
-            .maps
-            .entry(String::new())
-            .or_default()
+        let canonical = std::sync::Arc::make_mut(result.maps.entry(String::new()).or_default())
             .entry(name.clone())
             .or_insert_with(|| name.clone())
             .clone();
@@ -454,8 +455,13 @@ pub fn resolve(cfg: &Config) -> Result<Resolution> {
         &opts.target,
     ))?);
     result.data = json!({"mode":if opts.native_agent{"native-agent"}else if prepared{"prepared"}else{"native"},"discovery":if prepared && !opts.native_agent && opts.registry.is_empty() && opts.command.as_deref()!=Some("graph") && opts.lock!="error" {"root"}else{"transitive"},"modules":graph,
-        "repositories":result.roots,"mappings":result.maps,"toolchains":result.registrations,
+        "repositories":result.roots,"toolchains":result.registrations,
         "execution_platforms":result.platforms,"directives":events,"digest":result.key,
         "lock_file_version":locked["lockFileVersion"],"inputs":inputs});
+    // Mappings may be shared across thousands of sibling repositories.
+    // Materialize the expanded JSON only for callers that expose it.
+    if opts.command.is_some() || cfg.dump.is_some() || !cfg.query.command.is_empty() {
+        result.data["mappings"] = json!(result.maps);
+    }
     Ok(result)
 }

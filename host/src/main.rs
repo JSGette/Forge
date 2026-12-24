@@ -226,6 +226,14 @@ impl Config {
                     );
                     cfg.settings.mode = Some(mode);
                 }
+                "--strip" => {
+                    let strip = value()?;
+                    ensure!(
+                        matches!(strip.as_str(), "always" | "sometimes" | "never"),
+                        "expected --strip=always, sometimes or never"
+                    );
+                    cfg.settings.strip = (strip != "sometimes").then_some(strip);
+                }
                 "--output" => cfg.query.output = value()?,
                 "--output_groups" => {
                     let groups = value()?;
@@ -436,7 +444,7 @@ impl Config {
                         std::process::exit(0)
                     }
                     println!(
-                        "forge build //:forge | //:forge-standalone | //:forge-tests (from the Forge checkout)\nforge test //pkg:rust_test [--src DIR] [--offline]\nforge mod graph|resolve|show_repo [@name] --src DIR [--registry URL] [--lockfile_mode read|error|off] [--offline]\nforge toolchains --src DIR [--extra_toolchains LABELS] [--extra_execution_platforms LABELS] [--platforms LABEL]\nforge inspect //pkg:target --src DIR > targets.json\nforge [build] [//pkg:target] [-j N] [--src DIR] [--tools DIR] [--prepared-go] [--cache DIR] [--graph] [--fast-link] [--go-linker auto|system|lld] [--dump FILE] [--verify] [--discard_intermediates] [--action_env NAME[=VALUE]] [--worker | --stop-worker] [--plan FILE]\nTelemetry: [--trace FILE] [--log-json FILE] [--profile FILE] [--otel-endpoint URL]\n           [--build_event_json_file FILE] [--build_event_binary_file FILE] [--bes_backend URL] [--bes_project_id ID]"
+                        "forge build //:forge | //:forge-standalone | //:forge-tests (from the Forge checkout)\nforge test //pkg:rust_test [--src DIR] [--offline]\nforge mod graph|resolve|show_repo [@name] --src DIR [--registry URL] [--lockfile_mode read|error|off] [--offline]\nforge toolchains --src DIR [--extra_toolchains LABELS] [--extra_execution_platforms LABELS] [--platforms LABEL]\nforge inspect //pkg:target --src DIR > targets.json\nforge [build] [//pkg:target] [-j N] [--src DIR] [--tools DIR] [--prepared-go] [--cache DIR] [--graph] [--fast-link] [--go-linker auto|system|lld] [--dump FILE] [--verify] [--discard_intermediates] [--action_env NAME[=VALUE]] [--strip always|sometimes|never] [--worker | --stop-worker] [--plan FILE]\nTelemetry: [--trace FILE] [--log-json FILE] [--profile FILE] [--otel-endpoint URL]\n           [--build_event_json_file FILE] [--build_event_binary_file FILE] [--bes_backend URL] [--bes_project_id ID]"
                     );
                     std::process::exit(0)
                 }
@@ -673,6 +681,7 @@ struct Job {
     key: String,
     paths: Vec<PathBuf>,
     record: String,
+    action_start: usize,
     deps: IndexMap<String, String>,
     package: Option<bazel::history::Package>,
     system: String,
@@ -690,7 +699,47 @@ struct Intermediate {
     consumers: usize,
     directory: Option<tempfile::TempDir>,
 }
+// Local builds with --discard_intermediates need each action only while
+// it runs. Keep waiting actions compressed instead of retaining the entire
+// JSON tree alongside the compilers. The scheduler already owns the edges.
+fn pack_actions(actions: &mut J, jobs: usize) -> Result<HashMap<String, Vec<u8>>> {
+    let mut work: Vec<_> = actions
+        .as_object_mut()
+        .context("missing actions")?
+        .iter_mut()
+        .collect();
+    let workers = jobs.min(std::thread::available_parallelism().map_or(1, usize::from));
+    let chunk = work.len().div_ceil(workers).max(1);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = work
+            .chunks_mut(chunk)
+            .map(|batch| {
+                scope.spawn(move || -> Result<Vec<_>> {
+                    let mut packed = Vec::with_capacity(batch.len());
+                    for (key, action) in batch {
+                        let bytes = serde_json::to_vec(action)?;
+                        let mut encoder = flate2::write::ZlibEncoder::new(
+                            Vec::new(),
+                            flate2::Compression::fast(),
+                        );
+                        encoder.write_all(&bytes)?;
+                        packed.push((key.to_string(), encoder.finish()?));
+                        action.take();
+                    }
+                    Ok(packed)
+                })
+            })
+            .collect();
+        let mut packed = HashMap::new();
+        for handle in handles {
+            packed.extend(handle.join().expect("action compression worker panicked")?);
+        }
+        Ok(packed)
+    })
+}
+
 struct Store<'a> {
+    packed: HashMap<String, Vec<u8>>,
     intermediates: HashMap<String, Intermediate>,
     cfg: &'a Config,
     index: Index,
@@ -703,7 +752,10 @@ struct Store<'a> {
     running: HashMap<String, Running>,
 }
 impl Store<'_> {
-    fn release_inputs(&mut self, task: &scheduler::Task) {
+    fn release_inputs(&mut self, name: &str, task: &scheduler::Task) {
+        if self.cfg.discard_intermediates {
+            self.actions[name].take();
+        }
         if self.intermediates.is_empty() {
             return;
         }
@@ -737,6 +789,12 @@ impl Store<'_> {
             record.push(' ');
             record += input;
         }
+        let mut unpacked = String::new();
+        if let Some(bytes) = self.packed.remove(name) {
+            use std::io::Read;
+            flate2::read::ZlibDecoder::new(bytes.as_slice()).read_to_string(&mut unpacked)?;
+            self.actions[name] = serde_json::from_str(&unpacked)?;
+        }
         let mut paths = if self.actions[name]["adapter"] == "rules_rs" {
             // Cache rustc actions across bootstrap generations by executor implementation.
             record += &sha(include_str!("rules_rs/rustc.rs"));
@@ -745,6 +803,7 @@ impl Store<'_> {
             vec![cfg.host.clone()]
         };
         let mut package = None;
+        let mut action_start = 0;
         if let Some(plan) = &cfg.plan {
             let dir = plan.parent().unwrap();
             paths.push(dir.join("rules").join(name));
@@ -771,7 +830,12 @@ impl Store<'_> {
             if cfg.adapters.bazel {
                 package = bazel::inputs(cfg, a, &self.actions, &mut paths);
             }
-            record += &a.to_string();
+            action_start = record.len();
+            if unpacked.is_empty() {
+                record += &a.to_string();
+            } else {
+                record += &unpacked;
+            }
         }
         let key = self.index.digest(&paths, &record)?;
         let entry = cfg.cache.join(&key);
@@ -781,6 +845,7 @@ impl Store<'_> {
                 key,
                 paths,
                 record,
+                action_start,
                 deps,
                 package,
                 system: self.system.clone(),
@@ -843,16 +908,21 @@ impl Store<'_> {
                 .env("PLAN", plan.parent().unwrap());
             cmd
         } else {
-            let mut a = self.actions[name].clone();
+            let a = &self.actions[name];
             telemetry::report(
                 "scheduler",
                 format_args!("run {} {}", s(&a["label"]), &job.key[..12]),
             );
+            let path = tmp.join("action.json");
             if cfg.adapters.bazel {
+                let mut a = a.clone();
                 history =
                     bazel::Incremental::prepare(cfg, &mut self.index, &job, &self.results, &mut a)?;
+                fs::write(path, serde_json::to_vec(&a)?)?;
+            } else {
+                // Execute exactly the bytes already serialized for the cache key.
+                fs::write(path, &job.record.as_bytes()[job.action_start..])?;
             }
-            fs::write(tmp.join("action.json"), serde_json::to_vec(&a)?)?;
             let mut cmd = Command::new(&cfg.host);
             cmd.arg(if cfg.remote_executor.is_some() {
                 "__remote"
@@ -1014,7 +1084,10 @@ fn build(mut cfg: Config) -> Result<()> {
         telemetry::phase("forge.bzlmod");
         cfg.resolved = bzlmod::resolve(&cfg)?;
         cfg.resolved.settings = cfg.settings.clone();
-        if !cfg.settings.defines.is_empty() || cfg.settings.mode.is_some() {
+        if !cfg.settings.defines.is_empty()
+            || cfg.settings.mode.is_some()
+            || cfg.settings.strip.is_some()
+        {
             cfg.resolved.key = sha(serde_json::to_vec(&(&cfg.resolved.key, &cfg.settings))?);
             cfg.resolved.data["digest"] = json!(cfg.resolved.key);
         }
@@ -1180,7 +1253,9 @@ fn build_target(cfg: &mut Config) -> Result<()> {
             bzlmod::with_repositories(cfg, state::graph)?
         };
         analysis::select_groups(&mut graph, cfg)?;
-        graph["bzlmod"] = cfg.resolved.data.clone();
+        if cfg.dump.is_some() || !cfg.query.command.is_empty() {
+            graph["bzlmod"] = cfg.resolved.data.clone();
+        }
         if !cfg.resolved.roots.is_empty() {
             for a in graph["actions"].as_object_mut().unwrap().values_mut() {
                 // Only stage the repositories used by this action. Copying the
@@ -1283,6 +1358,11 @@ fn build_target(cfg: &mut Config) -> Result<()> {
         }
         return Ok(());
     }
+    let packed = if cfg.discard_intermediates {
+        pack_actions(&mut actions, cfg.jobs)?
+    } else {
+        HashMap::new()
+    };
     // Large analyses can leave gigabytes of free pages in the allocator
     // while compilers compete for the same memory limit.
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -1340,6 +1420,7 @@ fn build_target(cfg: &mut Config) -> Result<()> {
         }
     }
     let mut store = Store {
+        packed,
         intermediates,
         cfg,
         index,
@@ -1361,7 +1442,7 @@ fn build_target(cfg: &mut Config) -> Result<()> {
                 };
                 let name = queue.name(i);
                 if let Some(hash) = store.probe(name, queue.inputs(i), &queue.tasks[i].inputs)? {
-                    store.release_inputs(&queue.tasks[i]);
+                    store.release_inputs(name, &queue.tasks[i]);
                     queue.complete(i, hash);
                     continue;
                 }
@@ -1386,13 +1467,13 @@ fn build_target(cfg: &mut Config) -> Result<()> {
             {
                 telemetry::complete(name, Some(format!("{error:#}")));
                 store.running.remove(name);
-                store.release_inputs(&queue.tasks[i]);
+                store.release_inputs(name, &queue.tasks[i]);
                 eprintln!("failed {name}: {error:#}");
                 failed.push(name.to_owned());
                 continue;
             }
             let status = outcome.and_then(|_| store.finish(name));
-            store.release_inputs(&queue.tasks[i]);
+            store.release_inputs(name, &queue.tasks[i]);
             telemetry::complete(name, status.as_ref().err().map(|e| format!("{e:#}")));
             queue.complete(i, status.with_context(|| format!("failed {name}"))?);
         }

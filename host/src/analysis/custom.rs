@@ -103,7 +103,7 @@ impl Mapping<'_> {
                 }
                 entries.push(entry);
             }
-            info[attr] = json!(entries);
+            info[attr] = J::Array(entries);
         }
         Ok(info)
     }
@@ -191,7 +191,7 @@ impl Mapping<'_> {
         &mut self,
         n: &Rule,
         mut result: J,
-        owners: &mut J,
+        owners: &mut HashMap<String, String>,
         action: &mut J,
         actions: &J,
         is_root: bool,
@@ -569,7 +569,7 @@ impl Mapping<'_> {
         }
         for path in &published {
             if producers.contains_key(path) {
-                owners[path] = pkg(&n.key).into();
+                owners.insert(path.clone(), pkg(&n.key).to_owned());
             }
         }
         if let Some(first) = published.first() {

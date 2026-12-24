@@ -286,12 +286,7 @@ impl Loader {
             };
             deps[field] = v;
         }
-        let m = self
-            .modules
-            .iter()
-            .find(|(k, _)| filename(k) == *path)
-            .context("setting module")?
-            .1;
+        let m = self.module_by_path(path).context("setting module")?;
         let imp = m.get_any_visibility(func)?.0;
         let apply = self.base.get("setting_value")?;
         Module::with_temp_heap(|m| -> Result<Option<J>> {

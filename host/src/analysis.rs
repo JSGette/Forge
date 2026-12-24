@@ -342,14 +342,14 @@ fn analyze_loaded(
     l.attach_metadata()?;
     let bindings = toolchains::bind(l)?;
     let resolved = &l.resolution;
-    let mut owners = json!({});
+    let mut owners = HashMap::new();
     let mut targets = json!({});
     let mut sources = vec![];
     for (k, r) in &l.nodes {
         let kind = r.kind.as_str();
         targets[k] = json!({"kind":r.kind,"edges":r.edges});
         if kind == "source" {
-            owners[source_path(k)] = pkg(k).into();
+            owners.insert(source_path(k), pkg(k).to_owned());
             if r.attrs["_forge_implicit_input"] != true {
                 sources.push(source_path(k));
             }
@@ -390,7 +390,7 @@ fn analyze_loaded(
             let deps = &action.deps;
             let out = output(n)?;
             map.outputs.insert(n.key.clone(), out.clone());
-            owners[&out] = pkg(&n.key).into();
+            owners.insert(out.clone(), pkg(&n.key).to_owned());
             if n.kind == "genrule" && n.implementation.is_none() {
                 let outs = strings(&n.attrs["outs"]);
                 ensure!(!outs.is_empty(), "{} requires outs", n.key);
@@ -408,7 +408,7 @@ fn analyze_loaded(
                             "invalid genrule output {output}"
                         );
                         let path = exec_path(BIN, &filename(&label(pkg(&n.key), &output)));
-                        owners[&path] = pkg(&n.key).into();
+                        owners.insert(path.clone(), pkg(&n.key).to_owned());
                         paths.push(path);
                     }
                     map.multi.insert(n.key.clone(), paths);
@@ -438,7 +438,9 @@ fn analyze_loaded(
                 .collect();
             ext.sort();
             let mut tools: BTreeSet<_> = ext.iter().filter_map(|x| external(l, x)).collect();
-            let mut a = json!({"label":n.key,"kind":n.kind,"out":out,"deps":depmap,"inputs":inputs,"attrs":n.attrs,"externals":ext});
+            let mut a = json!({"label":n.key,"kind":n.kind,"out":out,"deps":null,"inputs":null,"attrs":n.attrs,"externals":ext});
+            a["deps"] = depmap;
+            a["inputs"] = inputs;
             if n.implementation.is_some() {
                 // These members have no action of their own. Assemble their
                 // DefaultInfo runfiles in postorder, including nested groups.
@@ -461,7 +463,7 @@ fn analyze_loaded(
                         &module,
                         &mut next_gc,
                         n,
-                        &inputs,
+                        &a["inputs"],
                         directory.trim_end_matches('/'),
                         &map.target_inputs(n)?,
                         &owners,
@@ -488,9 +490,9 @@ fn analyze_loaded(
                     let files = if n.kind == "source" {
                         vec![source_path(&n.key)]
                     } else if n.kind == "test_suite" {
-                        strings(&inputs["tests"])
+                        strings(&a["inputs"]["tests"])
                     } else {
-                        strings(&inputs["srcs"])
+                        strings(&a["inputs"]["srcs"])
                     };
                     let mut paths = IndexSet::new();
                     for file in &files {
@@ -588,7 +590,7 @@ fn analyze_loaded(
                     a["implicit_inputs"] = json!(implicit);
                 }
             }
-            a["sources"] = json!(srcs);
+            a["sources"] = J::Array(srcs.into_iter().map(J::String).collect());
             if a["runfiles"].is_array() {
                 map.runfiles.insert(n.key.clone(), strings(&a["runfiles"]));
             }

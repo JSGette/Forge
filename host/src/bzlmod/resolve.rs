@@ -330,7 +330,7 @@ pub fn select(
             }
         }
         if !map.is_empty() {
-            r.maps.insert(canonical.clone(), map);
+            r.maps.insert(canonical.clone(), map.into());
         }
         graph[if canonical.is_empty() {
             "_main"

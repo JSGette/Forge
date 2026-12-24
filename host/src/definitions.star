@@ -99,25 +99,13 @@ def depset(direct = [], order = "default", transitive = []):
         if order != "default" and dep.order not in ["default", order]:
             fail("incompatible depset orders")
         children.append(dep.to_list())
-    values = []
-    seen = {}
-    unhashable = []
     if order == "topological":
         groups = [reversed(group) for group in reversed(children)] + [reversed(direct)]
     elif order == "preorder":
         groups = [direct] + children
     else:
         groups = children + [direct]
-    for group in groups:
-        for value in group:
-            key = value.path if hasattr(value, "path") else value
-            if type(key) == "struct" and not forge_hashable(key):
-                if key not in unhashable:
-                    unhashable.append(key)
-                    values.append(value)
-            elif key not in seen:
-                seen[key] = True
-                values.append(value)
+    values = forge_depset_values(groups)
     if order == "topological":
         values = list(reversed(values))
     def to_list():

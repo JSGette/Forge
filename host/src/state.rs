@@ -7,10 +7,7 @@ pub fn read(p: impl AsRef<Path>) -> J {
     load(p).unwrap_or_default()
 }
 pub fn load<T: serde::de::DeserializeOwned>(p: impl AsRef<Path>) -> Option<T> {
-    let buf = fs::read(p).ok()?;
-    if buf.get(64) != Some(&b'\n') || sha(&buf[65..]).as_bytes() != &buf[..64] {
-        return None;
-    }
+    let buf = checked_entry(p)?;
     let body = &buf[65..];
     if body.starts_with(&[0x1f, 0x8b]) {
         let json = flate2::read::GzDecoder::new(body);
@@ -18,6 +15,64 @@ pub fn load<T: serde::de::DeserializeOwned>(p: impl AsRef<Path>) -> Option<T> {
     }
     serde_json::from_slice(body).ok()
 }
+fn checked_entry(p: impl AsRef<Path>) -> Option<Vec<u8>> {
+    let buf = fs::read(p).ok()?;
+    if buf.get(64) != Some(&b'\n') || sha(&buf[65..]).as_bytes() != &buf[..64] {
+        return None;
+    }
+    Some(buf)
+}
+
+// save_graph writes the validation fields before the potentially multi-GB
+// payload. Stop deserializing on the first miss, including a changed driver.
+fn cached_graph(path: &Path, profile: &J, cfg: &Config) -> Option<J> {
+    use serde::de::{Deserializer, Error, MapAccess, Visitor};
+    struct Snapshot<'a>(&'a J, &'a Config);
+    impl<'de> Visitor<'de> for Snapshot<'_> {
+        type Value = J;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("analysis snapshot")
+        }
+        fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<J, M::Error> {
+            let Self(profile, cfg) = self;
+            let path = |p: &str| cfg.resolved.path(&cfg.src, p);
+            for field in ["profile", "sources", "watches", "graph"] {
+                if map.next_key::<String>()?.as_deref() != Some(field) {
+                    return Err(M::Error::missing_field(field));
+                }
+                let value = map.next_value::<J>()?;
+                let valid = match field {
+                    "profile" => value == *profile,
+                    "sources" => value.as_array().is_some_and(|sources| {
+                        sources
+                            .iter()
+                            .all(|p| p.as_str().is_some_and(|p| path(p).is_file()))
+                    }),
+                    "watches" => value
+                        .as_object()
+                        .is_some_and(|w| w.iter().all(|(p, rec)| unchanged(&path(p), rec))),
+                    _ => return Ok(value),
+                };
+                if !valid {
+                    return Err(M::Error::custom("stale analysis snapshot"));
+                }
+            }
+            unreachable!()
+        }
+    }
+    let buf = checked_entry(path)?;
+    let body = &buf[65..];
+    let reader: Box<dyn std::io::Read + '_> = if body.starts_with(&[0x1f, 0x8b]) {
+        Box::new(flate2::read::GzDecoder::new(body))
+    } else {
+        Box::new(body)
+    };
+    let mut de = serde_json::Deserializer::from_reader(std::io::BufReader::new(reader));
+    let graph = de.deserialize_map(Snapshot(profile, cfg)).ok()?;
+    de.end().ok()?;
+    Some(graph)
+}
+
 pub fn publish(p: impl AsRef<Path>, v: &J) -> Result<()> {
     save(p, v)
 }
@@ -217,20 +272,11 @@ pub fn graph(cfg: &mut Config) -> Result<J> {
         sha(format!("{}\0{}", cfg.src.display(), cfg.target))
     ));
     let mut profile = json!([cfg.resolved.key, version, stamp(&cfg.host.metadata()?)]);
-    if !cfg.verify {
-        let mut old = read(&file);
-        if old["profile"] == profile
-            && old["watches"].as_object().is_some_and(|w| {
-                w.iter()
-                    .all(|(p, rec)| unchanged(&cfg.resolved.path(&cfg.src, p), rec))
-            })
-            && list(&old["sources"])
-                .iter()
-                .all(|p| cfg.resolved.path(&cfg.src, s(p)).is_file())
-        {
-            telemetry::report("analysis", format_args!("analysis: hit"));
-            return Ok(old["graph"].take());
-        }
+    if !cfg.verify
+        && let Some(graph) = cached_graph(&file, &profile, cfg)
+    {
+        telemetry::report("analysis", format_args!("analysis: hit"));
+        return Ok(graph);
     }
     let (g, watches, sources) = analysis::analyze(cfg, &version)?;
     profile[0] = json!(cfg.resolved.key);
@@ -250,6 +296,28 @@ pub fn graph(cfg: &mut Config) -> Result<J> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn graph_validates_metadata_before_loading_actions() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("graph");
+        let cfg = Config {
+            src: dir.path().to_owned(),
+            ..Default::default()
+        };
+        let profile = json!(["source", "version"]);
+        let graph = json!({"actions": {"compile": {}}});
+        let record = json!({"profile":profile, "sources":["input"], "watches":{}, "graph":graph});
+        fs::write(dir.path().join("input"), "")?;
+        publish(&path, &record)?;
+        assert_eq!(cached_graph(&path, &profile, &cfg).as_ref(), Some(&graph));
+        save_graph(&path, &record)?;
+        assert_eq!(cached_graph(&path, &profile, &cfg).as_ref(), Some(&graph));
+        assert!(cached_graph(&path, &json!(["other"]), &cfg).is_none());
+        fs::remove_file(dir.path().join("input"))?;
+        assert!(cached_graph(&path, &profile, &cfg).is_none());
+        Ok(())
+    }
 
     #[test]
     fn graph_cache_reads_legacy_json_and_detects_corruption() -> Result<()> {

@@ -32,6 +32,17 @@ def _flags(ctx):
         fail("bad depset truth value")
     if depset(direct=None, transitive=[shared]).to_list() != ["shared"]:
         fail("None should be treated as an omitted depset argument")
+    first = struct(name="shared", values=[1])
+    same = struct(values=[1], name="shared")
+    other = struct(name="shared", values=[2])
+    left = depset([first, struct(x=1)])
+    right = depset([first, same, other, struct(x=1), struct(x=2)])
+    merged = depset(transitive=[left, right]).to_list()
+    if merged != [first, struct(x=1), other, struct(x=2)]:
+        fail("bad structural equality or ordering", merged)
+    path = struct(path="x", tag="first")
+    if depset([path, struct(path="x", tag="second"), "x"]).to_list() != [path]:
+        fail("file identity should use paths")
     words = depset(["first"], transitive=[
         depset(["left"], transitive=[shared], order="topological"),
         depset(["right"], transitive=[shared], order="topological"),

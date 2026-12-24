@@ -63,9 +63,14 @@ read_env(name="observe")
 genrule(name="capture", srcs=[":observe"], outs=["env.txt"],
     cmd='cat $< > $@ && echo "$$VALUE/$$FIXED" >> $@')
 ''')
+    packed = Path(cli("build", "//:capture", "--discard_intermediates",
+                      "--action_env=VALUE=one", "--action_env=FIXED=flag"))
+    assert (packed / "env.txt").read_text().splitlines() == ["one/rule", "one/flag"]
     for value in ("one", "two=words", "one"):
         out = Path(cli("build", "//:capture", "--action_env=VALUE=old",
                        "--action_env", "VALUE=" + value, "--action_env=FIXED=flag"))
+        if value == "one":
+            assert packed == out, "compression must not change the cache key"
         assert (out / "env.txt").read_text().splitlines() == [value + "/rule", value + "/flag"]
     assert "missing environment variable" in cli("build", "//:capture", "--action_env==bad", ok=False)
     (src / "BUILD").unlink()
@@ -164,6 +169,30 @@ genrule(name="choose",outs=["config"],cmd=select({
 }))
 """)
     assert (Path(cli("build", "//:proto_config")) / "proto_flags").read_text().strip() == "defaults"
+    # rules_go selects its linker mode using two cross-package conditions.
+    (src / "private").mkdir()
+    (src / "private/BUILD").write_text("""
+config_setting(name="always", values={"strip":"always"})
+config_setting(name="fast", values={"strip":"sometimes", "compilation_mode":"fastbuild"})
+""")
+    with (src / "BUILD").open("a") as out:
+        out.write("""
+genrule(name="link_mode", outs=["mode"], cmd=select({
+    "//private:always":"echo strip > $@",
+    "//private:fast":"echo strip > $@",
+    "//conditions:default":"echo keep > $@",
+}))
+""")
+    def link_mode(*args):
+        return (Path(cli("build", "//:link_mode", *args)) / "mode").read_text().strip()
+    assert link_mode() == "strip"
+    assert link_mode("--strip=never") == "keep"
+    assert link_mode("--strip", "sometimes") == "strip"
+    assert link_mode("-c", "dbg") == "keep"
+    assert link_mode("-c", "opt") == "keep"
+    assert link_mode("-c", "dbg", "--strip=always") == "strip"
+    assert "expected --strip" in cli("build", "//:link_mode", "--strip=bad", ok=False)
+
     def configured(*args):
         return (Path(cli("build", "//:choose", *args)) / "config").read_text().strip()
     assert configured() == "default"

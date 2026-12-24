@@ -250,7 +250,7 @@ pub fn analyze(cfg: &Config, index: &mut Index, cache: &go_cache::Cache) -> Resu
                         &json!({"src":[input]}),
                         "",
                         &json!({"src":[{"key":dep.key,"label":dep.key,"files":[input]}]}),
-                        &json!({(input):pkg(&dep.key)}),
+                        &HashMap::from([(input, pkg(&dep.key).to_owned())]),
                         &selected,
                         |_, _, _| bail!("aspects unsupported on adapter rules"),
                     )

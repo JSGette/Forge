@@ -55,11 +55,8 @@ impl Loader {
         }
         let origin = s(&spec["origin"]);
         let module = self
-            .modules
-            .iter()
-            .find(|(k, _)| filename(k) == origin)
+            .module_by_path(origin)
             .context("transition module")?
-            .1
             .clone();
         let package = origin.rsplit_once('/').map_or("", |v| v.0);
         let imp = module.get_any_visibility(s(&spec["func"]))?.0;

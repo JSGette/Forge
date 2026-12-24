@@ -164,6 +164,7 @@ impl Rule {
 #[derive(Default, Clone, serde::Serialize, ProvidesStaticType)]
 pub struct Settings {
     pub mode: Option<String>,
+    pub strip: Option<String>,
     pub defines: std::collections::BTreeMap<String, String>,
 }
 
@@ -187,6 +188,9 @@ impl Settings {
             match k.as_str() {
                 "compilation_mode" if value == self.mode() => {
                     matched.insert(format!("mode:{value}"));
+                }
+                "strip" if value == self.strip.as_deref().unwrap_or("sometimes") => {
+                    matched.insert(format!("strip:{value}"));
                 }
                 // Native proto settings exposed to config_setting alongside
                 // ctx.fragments.proto. Public imports are opt-in.
@@ -227,7 +231,7 @@ struct ContextData {
     metadata: RefCell<Vec<String>>,
     settings: Settings,
     flags: Flags,
-    aliases: std::collections::BTreeMap<String, String>,
+    aliases: bzlmod::RepoMapping,
     pending: RefCell<HashSet<String>>,
     retry_conditions: HashSet<String>,
     late: Option<HashMap<String, Option<BTreeSet<String>>>>,
@@ -275,11 +279,12 @@ pub(crate) fn is_package_dir(
 }
 
 #[derive(ProvidesStaticType)]
-struct RuleMappings<'a>(
-    &'a std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
-    &'a str,
-    bool,
-);
+struct RuleMappings<'a> {
+    repositories: &'a std::collections::BTreeMap<String, bzlmod::RepoMapping>,
+    package: &'a str,
+    cc_runfiles: bool,
+    owners: &'a HashMap<String, String>,
+}
 
 // Bazel sorts object keys recursively. Extensions compare encoded declarations
 // to lockfile entries that may have been constructed in a different order.
@@ -394,18 +399,27 @@ pub(crate) fn shared_bindings(builder: &mut GlobalsBuilder) {
             .filter(|v| !v.is_none())
             .context("subrule outside rule analysis")
     }
+    // Look up owners on demand. A propagating aspect can see the full
+    // workspace, but each batch only requests a small subset of its files.
+    fn forge_file_owner(path: &str, eval: &mut Evaluator) -> anyhow::Result<String> {
+        let mappings = eval
+            .extra
+            .and_then(|v| v.downcast_ref::<RuleMappings>())
+            .context("file owner outside rule analysis")?;
+        Ok(mappings.owners.get(path).cloned().unwrap_or_default())
+    }
     fn forge_repo_manifest(repositories: Value, eval: &mut Evaluator) -> anyhow::Result<String> {
         let maps = eval
             .extra
             .and_then(|v| v.downcast_ref::<RuleMappings>())
             .context("no repository mappings")?
-            .0;
+            .repositories;
         let mut repos: BTreeSet<String> = serde_json::from_value(repositories.to_json_value()?)?;
         repos.insert(String::new());
         let mut text = String::new();
         for src in &repos {
             if let Some(mapping) = maps.get(src) {
-                for (name, dest) in mapping {
+                for (name, dest) in mapping.iter() {
                     if !name.is_empty() && repos.contains(dest) {
                         let dest = if dest.is_empty() { "_main" } else { dest };
                         text.push_str(&format!("{src},{name},{dest}\n"));
@@ -427,8 +441,49 @@ pub(crate) fn shared_bindings(builder: &mut GlobalsBuilder) {
         ensure!(short.len() <= 255, "file extension too long");
         Ok(short)
     }
-    fn forge_hashable(value: Value) -> anyhow::Result<bool> {
-        Ok(value.get_hashed().is_ok())
+    fn forge_depset_values<'v>(
+        groups: Value<'v>,
+        heap: starlark::values::Heap<'v>,
+    ) -> starlark::Result<Vec<Value<'v>>> {
+        use starlark::values::{dict::Dict, structs::StructRef};
+        let mut values = Vec::new();
+        let mut seen = Dict::new(Default::default());
+        let mut identities = HashSet::new();
+        let mut structs: HashMap<_, Vec<Value<'v>>> = HashMap::new();
+        for group in groups.iterate(heap)? {
+            'items: for value in group.iterate(heap)? {
+                let key = value.get_attr("path", heap)?.unwrap_or(value);
+                if let Some(fields) = StructRef::from_value(key) {
+                    // Providers are shared across diamonds. They may also
+                    // contain lists or entire source trees, making a deep
+                    // hash invalid or disproportionately expensive.
+                    if !identities.insert(key.identity()) {
+                        continue;
+                    }
+                    // Select a string field independent of declaration order.
+                    // This only narrows the search. Starlark equality decides
+                    // membership even on collisions and absent string fields.
+                    let bucket = fields
+                        .iter()
+                        .filter_map(|(name, v)| v.unpack_str().map(|s| (s.len(), name.as_str(), s)))
+                        .max();
+                    let candidates = structs.entry(bucket).or_default();
+                    for other in candidates.iter() {
+                        if key.equals(*other)? {
+                            continue 'items;
+                        }
+                    }
+                    candidates.push(key);
+                } else if seen
+                    .insert_hashed(key.get_hashed()?, Value::new_bool(true))
+                    .is_some()
+                {
+                    continue;
+                }
+                values.push(value);
+            }
+        }
+        Ok(values)
     }
     fn forge_shell_quote(value: &str) -> anyhow::Result<String> {
         // Response file readers can consume safe path arguments verbatim.
@@ -711,7 +766,7 @@ fn bindings(builder: &mut GlobalsBuilder) {
     ) -> anyhow::Result<String> {
         let analysis = eval.extra.and_then(|e| e.downcast_ref::<RuleMappings>());
         let package = match analysis {
-            Some(m) => m.1,
+            Some(m) => m.package,
             None => &context(eval)?.pkg,
         };
         let caller = definition
@@ -724,14 +779,14 @@ fn bindings(builder: &mut GlobalsBuilder) {
             .map(|f| f.rsplit_once('/').map_or("", |t| t.0))
             .unwrap_or(package);
         let aliases = match analysis {
-            Some(m) => {
-                m.0.get(bzlmod::external_path(pkg).map_or("", |(repo, _)| repo))
-            }
+            Some(m) => m
+                .repositories
+                .get(bzlmod::external_path(pkg).map_or("", |(repo, _)| repo)),
             None => Some(&context(eval)?.aliases),
         };
         if let Some(label) = bzlmod::legacy_runfiles(value)
             && match analysis {
-                Some(m) => m.2,
+                Some(m) => m.cc_runfiles,
                 None => context(eval)?.cc_runfiles,
             }
         {
@@ -1151,6 +1206,7 @@ pub struct Loader {
     pub outputs: HashMap<String, String>,
     pub packages: IndexMap<String, String>,
     pub modules: IndexMap<String, FrozenModule>,
+    module_paths: HashMap<String, usize>,
     loading: HashSet<String>,
     templates: HashMap<String, Rule>,
     configured_aliases: HashMap<String, conditions::ConfiguredAliases>,
@@ -1247,6 +1303,7 @@ impl Loader {
             outputs: Default::default(),
             packages: Default::default(),
             modules: Default::default(),
+            module_paths: Default::default(),
             loading: Default::default(),
             templates: Default::default(),
             configured_aliases: Default::default(),
@@ -1257,6 +1314,17 @@ impl Loader {
             watches: BTreeSet::from([".bazelversion".into()]),
             go_inputs: Default::default(),
         })
+    }
+    // Implementation origins are filenames, while loads are keyed by label.
+    // Preserve first-match semantics when two labels resolve to the same file.
+    fn insert_module(&mut self, label: &str, module: FrozenModule) {
+        let (index, _) = self.modules.insert_full(label.to_owned(), module);
+        self.module_paths.entry(filename(label)).or_insert(index);
+    }
+    fn module_by_path(&self, path: &str) -> Option<&FrozenModule> {
+        self.modules
+            .get_index(*self.module_paths.get(path)?)
+            .map(|(_, m)| m)
     }
     pub fn path(&self, file: &str) -> PathBuf {
         if let Some(dir) = &self.external_dir {
@@ -1300,8 +1368,8 @@ impl Loader {
                         )?;
                         rules.insert(path, module);
                     }
-                    self.modules.insert(
-                        k.clone(),
+                    self.insert_module(
+                        &k,
                         rules
                             .remove(&k)
                             .with_context(|| format!("unsupported rules_rs module {k}"))?,
@@ -1324,7 +1392,7 @@ impl Loader {
             if !self.modules.contains_key(&k) {
                 ensure!(self.loading.insert(k.clone()), "load cycle through {k}");
                 let module = self.load(&filename(&k), pkg(&k))?;
-                self.modules.insert(k.clone(), module);
+                self.insert_module(&k, module);
                 self.loading.remove(&k);
             }
             imports.insert(spec.into(), self.modules[&k].clone());
@@ -1774,26 +1842,22 @@ impl Loader {
         inputs: &J,
         directory: &str,
         edges: &J,
-        owners: &J,
+        owners: &HashMap<String, String>,
         selected: &J,
         aspect_nodes: impl Fn(&str, &J, &mut dyn FnMut(J) -> Result<()>) -> Result<()>,
     ) -> Result<J> {
         let (path, func) = r.implementation.as_ref().unwrap();
-        let m = self
-            .modules
-            .iter()
-            .find(|(k, _)| filename(k) == *path)
-            .context("rule module")?
-            .1;
+        let m = self.module_by_path(path).context("rule module")?;
         let imp = m.get_any_visibility(func)?.0;
         let run = self.base.get("record_commands")?;
         {
             let h = module.heap();
-            let mappings = RuleMappings(
-                &self.resolution.maps,
-                pkg(&r.key),
-                self.resolution.roots.contains_key(bzlmod::CC_RUNFILES),
-            );
+            let mappings = RuleMappings {
+                repositories: &self.resolution.maps,
+                package: pkg(&r.key),
+                cc_runfiles: self.resolution.roots.contains_key(bzlmod::CC_RUNFILES),
+                owners,
+            };
             let variables = {
                 let mut variables = json!(self.resolution.settings.defines);
                 variables["TARGET_CPU"] = platform::TARGET_CPU.into();
@@ -1809,7 +1873,6 @@ impl Loader {
                 .as_object()
                 .filter(|f| !f.is_empty())
             {
-                module.set("aspect_owners", h.alloc(owners));
                 let apply = self.base.get("apply_aspect")?;
                 for (field, specs) in fields {
                     let mut scope = String::new();
@@ -1817,11 +1880,8 @@ impl Loader {
                         let path = s(&spec["origin"]);
                         let func = s(&spec["func"]);
                         let aspect = self
-                            .modules
-                            .iter()
-                            .find(|(k, _)| filename(k) == path)
+                            .module_by_path(path)
                             .with_context(|| format!("aspect module {path}"))?
-                            .1
                             .get_any_visibility(func)?
                             .0;
                         let mut params = json!({"schema":{},"values":{},"files":{},"edges":{}});
@@ -1856,7 +1916,6 @@ impl Loader {
                                 h.access_owned_frozen_value(&aspect),
                                 h.alloc(nodes),
                                 module.get("providers").context("analysis providers")?,
-                                module.get("aspect_owners").context("aspect owners")?,
                                 module.get("aspect_results").context("aspect results")?,
                                 h.alloc(field.as_str()),
                                 h.alloc(index as i32),
@@ -1877,33 +1936,9 @@ impl Loader {
                         })?;
                     }
                 }
-                module.set("aspect_owners", Value::new_none());
             }
             let mut ev = Evaluator::new(module);
             ev.extra = Some(&mappings);
-            // Only these files can be looked up by record_commands or
-            // _edge_info. Copying all owners per target is quadratic.
-            let mut owners_for_rule = HashMap::new();
-            let paths = inputs
-                .as_object()
-                .into_iter()
-                .flat_map(|m| m.values())
-                .flat_map(list)
-                .chain(
-                    edges
-                        .as_object()
-                        .into_iter()
-                        .flat_map(|m| m.values())
-                        .flat_map(list)
-                        .flat_map(|edge| {
-                            list(&edge["files"]).iter().chain(list(&edge["runfiles"]))
-                        }),
-                );
-            for path in paths {
-                if let Some(owner) = owners.get(s(path)) {
-                    owners_for_rule.insert(s(path), s(owner));
-                }
-            }
             let args = [
                 h.access_owned_frozen_value(&imp),
                 h.alloc(json!(r.schema)),
@@ -1911,7 +1946,6 @@ impl Loader {
                 h.alloc(inputs),
                 h.alloc(directory),
                 h.alloc(pkg(&r.key)),
-                h.alloc(starlark::values::dict::AllocDict(owners_for_rule)),
                 h.alloc(selected),
                 h.alloc(edges),
                 h.alloc(&r.key),

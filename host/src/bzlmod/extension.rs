@@ -330,7 +330,7 @@ impl Runtime<'_> {
         path: &str,
         symbol: &str,
         args: &J,
-        caller: Option<&BTreeMap<String, String>>,
+        caller: Option<&RepoMapping>,
         defer: bool,
     ) -> Result<(Vec<J>, FrozenModule)> {
         let callable = self.load(path)?.get(symbol)?;
@@ -500,11 +500,8 @@ fn pairs(event: &J) -> Vec<(String, String)> {
 }
 fn add(r: &mut Resolution, owner: &str, name: &str, dest: String) -> Result<()> {
     valid_name(name)?;
-    let prev = r
-        .maps
-        .entry(owner.into())
-        .or_default()
-        .insert(name.into(), dest);
+    let prev =
+        std::sync::Arc::make_mut(r.maps.entry(owner.into()).or_default()).insert(name.into(), dest);
     ensure!(
         r.prepared || prev.is_none(),
         "duplicate repository name @{name}"
@@ -696,7 +693,7 @@ pub(crate) enum Recipe {
         record: J,
         module: FrozenModule,
         file: String,
-        mapping: std::sync::Arc<BTreeMap<String, String>>,
+        mapping: RepoMapping,
     },
     Direct {
         owner: String,
@@ -755,7 +752,7 @@ impl Recipe {
                     inputs,
                 )?;
                 r.roots.insert(requested.into(), root);
-                r.maps.insert(requested.into(), mapping.as_ref().clone());
+                r.maps.insert(requested.into(), mapping.clone());
             }
             Self::Direct { owner, event } => {
                 let file = path(r, owner, s(&event["file"]))?;
@@ -792,7 +789,11 @@ impl Recipe {
                     !requested.is_empty(),
                 )?;
                 let mut generated = BTreeMap::new();
-                let mut mapping = r.maps.get(origin).cloned().unwrap_or_default();
+                let mut mapping = r
+                    .maps
+                    .get(origin)
+                    .map(|m| m.as_ref().clone())
+                    .unwrap_or_default();
                 for record in records {
                     let name = s(&record["attrs"]["name"]).to_owned();
                     valid_name(&name)?;
@@ -821,9 +822,7 @@ impl Recipe {
                         } else {
                             // A caller-supplied root replaces the files only.
                             // The extension still defines sibling visibility.
-                            r.maps
-                                .entry(dest)
-                                .or_insert_with(|| mapping.as_ref().clone());
+                            r.maps.entry(dest).or_insert_with(|| mapping.clone());
                         }
                     } else {
                         let root = materialize(r, origin, reg, &record, inputs)?;
@@ -831,7 +830,7 @@ impl Recipe {
                             r.roots.insert(dest.clone(), root).is_none(),
                             "duplicate generated repository {dest}"
                         );
-                        r.maps.insert(dest, mapping.as_ref().clone());
+                        r.maps.insert(dest, mapping.clone());
                     }
                 }
                 ensure!(
@@ -907,7 +906,9 @@ impl Resolution {
     pub(crate) fn refresh_repositories(&mut self) {
         self.data["digest"] = json!(self.key);
         self.data["repositories"] = json!(self.roots);
-        self.data["mappings"] = json!(self.maps);
+        if self.data.get("mappings").is_some() {
+            self.data["mappings"] = json!(self.maps);
+        }
     }
 
     fn provide_next(&mut self, cfg: &Config, name: &str) -> Result<()> {
