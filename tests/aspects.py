@@ -14,10 +14,15 @@ def _tool(ctx):
     return [platform_common.ToolchainInfo(text="ready")]
 tool = rule(implementation=_tool)
 def _node(ctx):
+    ctx.actions.write(ctx.actions.declare_file(ctx.label.name + ".meta"), ctx.attr.text)
     return [Tag(text=ctx.attr.text)]
 node = rule(implementation=_node, attrs={"text":attr.string(), "deps":attr.label_list(), "other":attr.label()})
 
 def _visit(target, ctx):
+    if len(target.actions) != 1 or target.actions[0].mnemonic != "Write":
+        fail("bad aspect action list")
+    if [f.basename for f in target.actions[0].outputs.to_list()] != [ctx.label.name + ".meta"]:
+        fail("bad aspect action outputs")
     if ctx.toolchains["//:kind"].text != "ready" or ctx.toolchains[Label("//:kind")].text != "ready":
         fail("missing aspect toolchain")
     direct = [target[Tag].text]
@@ -113,7 +118,7 @@ def _notes(target, ctx):
     return [Notes(files=depset([marker], transitive=[d[Notes].files for d in ctx.rule.attr.srcs]))]
 notes = aspect(implementation=_notes, attr_aspects=["srcs"])
 def _summary(ctx):
-    if ctx.build_file_path != "BUILD":
+    if ctx.build_file_path != "BUILD" or ctx.fragments.proto.experimental_protoc_opts != []:
         fail("bad build file", ctx.build_file_path)
     files = ctx.attr.target[Notes].files.to_list()
     ctx.actions.run_shell(inputs=files, outputs=[ctx.outputs.out],

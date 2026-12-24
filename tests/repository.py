@@ -17,6 +17,11 @@ with tempfile.TemporaryDirectory() as tmp:
         alias.type = tarfile.SYMTYPE
         alias.linkname = "nested"
         archive.addfile(alias)
+        archive.add(data, arcname="root/sub/file")
+        directory = tarfile.TarInfo("root/other")
+        directory.type = tarfile.SYMTYPE
+        directory.linkname = "sub"
+        archive.addfile(directory)
     def pin(file):
         return hashlib.sha256(file.read_bytes()).hexdigest()
 
@@ -49,6 +54,27 @@ repo = repository_rule(implementation=_make)
         (src / "template").write_text(prefix + "@VALUE@")
         out = Path(subprocess.check_output(cmd, text=True).strip())
         assert (out / "result").read_text() == prefix + "datadata"
+    original = definition.read_text()
+    flag = "--download_sha256=" + tar.as_uri() + "="
+    mismatch = subprocess.run(cmd + [flag + "0"*64], text=True, capture_output=True)
+    assert mismatch.returncode and "conflicting download pins" in mismatch.stderr, mismatch
+    definition.write_text(original.replace(f'sha256="{pin(tar)}", ', ""))
+    missing = subprocess.run(cmd, text=True, capture_output=True)
+    assert missing.returncode and "integrity pin" in missing.stderr, missing
+    mismatch = subprocess.run(cmd + [flag + "0"*64], text=True, capture_output=True)
+    assert mismatch.returncode and "checksum mismatch" in mismatch.stderr, mismatch
+    out = Path(subprocess.check_output(cmd + [flag + pin(tar)], text=True).strip())
+    assert (out / "result").read_text() == "twodatadata"
+    definition.write_text(original.replace(f', sha256="{pin(data)}"', ""))
+    out = Path(subprocess.check_output(cmd + ["--download_sha256=" + data.as_uri() + "=" + pin(data)], text=True).strip())
+    assert (out / "result").read_text() == "twodatadata"
+    definition.write_text(original.split('    ctx.symlink("dest/alias"')[0] +
+        """    ctx.file("BUILD", 'filegroup(name="value",srcs=["dest/other/file"])')
+repo = repository_rule(implementation=_make)
+""")
+    out = Path(subprocess.check_output(cmd, text=True).strip())
+    assert (out / "result").read_text() == "data"
+    definition.write_text(original)
     outside = src / "outside.tar.gz"
     with tarfile.open(outside, "w:gz") as archive:
         archive.add(data, arcname="other")

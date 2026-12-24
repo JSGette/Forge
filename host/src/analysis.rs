@@ -422,7 +422,7 @@ fn analyze_loaded(
                         &map.target_inputs(n)?,
                         &owners,
                         &bindings[&n.key],
-                        |field, spec| map.aspect_nodes(n, field, spec, &bindings),
+                        |field, spec| map.aspect_nodes(n, field, spec, &bindings, &actions),
                     )
                     .with_context(|| n.key.clone())?;
                 map.record(n, recorded, &mut owners, &mut a, &actions, n.key == root)

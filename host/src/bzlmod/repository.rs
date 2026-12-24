@@ -190,6 +190,13 @@ fn snapshot(root: &Path, prefix: &str, archive: Option<&str>) -> Result<J> {
                 .path()
                 .canonicalize()
                 .with_context(|| format!("invalid archive symlink {}", path.display()))?;
+            if source.is_dir() && source.starts_with(root) && !e.path().starts_with(&source) {
+                // Preserve internal directory aliases without traversing
+                // them. write() creates links only after all regular files.
+                let target = prefix.join(source.strip_prefix(root)?);
+                files[path.to_str().context("repository path")?] = json!({"link":target});
+                continue;
+            }
             ensure!(
                 source.starts_with(root) && source.is_file(),
                 "invalid archive symlink {}",
@@ -446,28 +453,14 @@ pub fn op(
             Err(last)
         }
         "download" => {
-            let digest;
-            let hash = if let Some(pin) = spec["integrity"].as_str().filter(|s| !s.is_empty()) {
-                digest = registry::integrity(pin)?;
-                ensure!(
-                    s(&spec["sha256"]).is_empty() || spec["sha256"] == digest,
-                    "conflicting download checksums"
-                );
-                digest.as_str()
-            } else {
-                s(&spec["sha256"])
-            };
-            ensure!(
-                hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
-                "download requires sha256"
-            );
+            let (urls, hash) = reg.download_inputs(spec)?;
             let mut last = anyhow!("no download URLs");
-            for url in strings(&spec["urls"]) {
-                match reg.read(&url, Some(hash)) {
+            for url in urls {
+                match reg.read(&url, Some(&hash)) {
                     Ok(file) => {
                         let data = fs::read(file)?;
                         ensure!(sha(&data) == hash, "download changed during read");
-                        inputs.insert(url.into(), hash.into());
+                        inputs.insert(url.into(), hash.clone());
                         return Ok(
                             json!({"base64":STANDARD.encode(data),"sha256":hash,"executable":spec["executable"]}),
                         );

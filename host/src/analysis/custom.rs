@@ -92,7 +92,14 @@ impl Mapping<'_> {
 
     // Build the view for each annotated dependency separately from ordinary
     // action inputs. Only the requested attributes propagate the aspect.
-    pub(super) fn aspect_nodes(&self, n: &Rule, attr: &str, spec: &J, bindings: &J) -> Result<J> {
+    pub(super) fn aspect_nodes(
+        &self,
+        n: &Rule,
+        attr: &str,
+        spec: &J,
+        bindings: &J,
+        actions: &J,
+    ) -> Result<J> {
         ensure!(
             list(&spec["unsupported"]).is_empty(),
             "unsupported aspect options {}",
@@ -140,8 +147,15 @@ impl Mapping<'_> {
                     }
                 }
             } else {
+                // Keep action metadata small: arguments and contents need
+                // not be duplicated for every propagating aspect.
+                let action = &actions[id(rule)];
+                let steps: Vec<_> = list(&action["commands"])
+                    .iter()
+                    .map(|step| json!({"mnemonic":step["mnemonic"],"outputs":step["outputs"]}))
+                    .collect();
                 result.push(
-                    json!({"label":key,"package":pkg(key),"build_file":self.loader.packages.get(pkg(key)),"kind":rule.kind,"attrs":rule.attrs,"schema":rule.schema,
+                    json!({"actions":steps,"directories":action["directories"],"label":key,"package":pkg(key),"build_file":self.loader.packages.get(pkg(key)),"kind":rule.kind,"attrs":rule.attrs,"schema":rule.schema,
                     "files":self.files(key),"edges":self.target_inputs(rule)?,"propagate":attrs,"tools":tools}),
                 );
             }

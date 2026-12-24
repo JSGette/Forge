@@ -423,8 +423,8 @@ def _edge_info(edge, providers, owners):
         info[DefaultInfo] = DefaultInfo(files = depset(target_files), executable = target_files[0] if edge.get("source") and len(target_files) == 1 else None, default_runfiles = _runfiles(runtime), data_runfiles = _runfiles(runtime))
     return info
 
-def _edge_target(label, info):
-    return forge_target(label, info, getattr(info[DefaultInfo], "files", depset()), info[DefaultInfo].files_to_run)
+def _edge_target(label, info, actions = None):
+    return forge_target(label, info, getattr(info[DefaultInfo], "files", depset()), info[DefaultInfo].files_to_run, actions)
 
 def _is_tool_configuration():
     return False
@@ -492,10 +492,17 @@ def apply_aspect(spec, nodes, providers, owners, previous, bindings, recorded, d
             toolchains[ty] = _edge_target(key, info)
         attrs["name"] = label.rsplit(":", 1)[1]
         rule = struct(kind = node["kind"], files = struct(**rule_files), attr = struct(**attrs), toolchains = forge_groups(dict(toolchains, toolchain_types = lambda: toolchains.keys()), None))
+        actions = [
+            struct(
+                mnemonic = step["mnemonic"],
+                outputs = depset([file(p, node["package"], p in (node["directories"] or [])) for p in step["outputs"]]),
+            )
+            for step in node["actions"]
+        ]
         result = record_commands(
             spec.impl, {}, {}, {}, directory + "/" + str(len(recorded)), node["package"], owners,
             bindings, {}, label, providers, dict(variables), {}, bzlmod_enabled, node["kind"], recorded, node["build_file"] or "",
-            aspect_target = _edge_target(label, base), aspect_rule = rule,
+            aspect_target = _edge_target(label, base, actions), aspect_rule = rule,
         )
         provided = {}
         for value in _provider_list(result):
@@ -793,7 +800,7 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
         version_file = file("bazel-out/volatile-status.txt", ""),
         info_file = file("bazel-out/stable-status.txt", ""),
         configuration = struct(host_path_separator = ":", default_shell_env = {}, has_separate_genfiles_directory = lambda: False, coverage_enabled = False, is_tool_configuration = _is_tool_configuration, runfiles_enabled = lambda: True, is_sibling_repository_layout = lambda: False, stamp_binaries = lambda: False),
-        fragments = struct(cpp = _cpp_fragment(variables["COMPILATION_MODE"])),
+        fragments = struct(cpp = _cpp_fragment(variables["COMPILATION_MODE"]), proto = struct(experimental_protoc_opts = [])),
         tokenize = forge_tokenize,
         coverage_instrumented = lambda target = None: False,
         features = [f for f in attrs["features"] if not f.startswith("-")],

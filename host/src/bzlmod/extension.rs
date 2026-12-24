@@ -375,6 +375,11 @@ impl Runtime<'_> {
         emitted
             .cfg
             .modules
+            .download_pins
+            .clone_from(&self.cfg.modules.download_pins);
+        emitted
+            .cfg
+            .modules
             .repos
             .clone_from(&self.cfg.modules.repos);
         emitted.cfg.modules.lock.clone_from(&self.cfg.modules.lock);

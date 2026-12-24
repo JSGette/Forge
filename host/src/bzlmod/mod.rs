@@ -23,6 +23,7 @@ mod resolve;
 #[derive(Default)]
 pub struct Options {
     pub repo_env: BTreeMap<String, String>,
+    pub download_pins: BTreeMap<String, String>,
     pub registry: Vec<String>,
     pub overrides: BTreeMap<String, PathBuf>,
     pub repos: BTreeMap<String, PathBuf>,

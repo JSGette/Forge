@@ -22,6 +22,7 @@ The [Rust evaluator](../host/src/bzlmod/mod.rs) runs each included file through 
 | `--registry URL` | Repeat for ordered registries. Accepts directories, file URLs and HTTP(S). Defaults to the Bazel Central Registry. |
 | `--credential_helper [scope=]PATH` | Select a [credential helper](credentials.md) for registry, bootstrap and repository HTTP requests. External Git processes use their own configuration. |
 | `--repo_env=NAME[=VALUE]` | Expose a variable to trusted repository rules. Omit the value to inherit it from the caller if set. Rules can write values to generated files. |
+| `--download_sha256=URL=SHA256` | Pin a repository download or archive to a verified SHA-256 digest. Repeat for additional URLs. An exact URL match pins the bytes for all mirrors of that download. Conflicts with existing checksums fail resolution. |
 | `--offline` | Prevent registry, archive and Git network fetches from the resolver. See [action isolation](execution.md#local-isolation) for separate network controls. |
 | `--lockfile_mode read` | Default outside native Agent builds and resolution. Verify available `registryFileHashes` in `MODULE.bazel.lock`. |
 | `--lockfile_mode error` | Require pins for all registry metadata fetched. Missing or changed content fails resolution. |

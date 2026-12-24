@@ -467,6 +467,7 @@ fn bindings(builder: &mut GlobalsBuilder) {
         providers: Value<'v>,
         files: Value<'v>,
         files_to_run: Value<'v>,
+        actions: Value<'v>,
         heap: starlark::values::Heap<'v>,
     ) -> anyhow::Result<Value<'v>> {
         Ok(heap.alloc_complex_no_freeze(target::Target {
@@ -474,6 +475,7 @@ fn bindings(builder: &mut GlobalsBuilder) {
             providers,
             files,
             files_to_run,
+            actions,
         }))
     }
     fn forge_default_parameters(callback: Value) -> anyhow::Result<Vec<String>> {

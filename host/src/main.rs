@@ -316,6 +316,23 @@ impl Config {
                         cfg.modules.repo_env.remove(key);
                     }
                 }
+                "--download_sha256" => {
+                    let pair = value()?;
+                    let (url, digest) = pair.rsplit_once('=').context("expected URL=SHA256")?;
+                    ensure!(
+                        !url.is_empty()
+                            && digest.len() == 64
+                            && digest.bytes().all(|b| b.is_ascii_hexdigit()),
+                        "expected URL=SHA256"
+                    );
+                    let hash = digest.to_ascii_lowercase();
+                    let previous = cfg
+                        .modules
+                        .download_pins
+                        .entry(url.to_owned())
+                        .or_insert_with(|| hash.clone());
+                    ensure!(previous == &hash, "conflicting download pins for {url}");
+                }
                 "--registry" => cfg.modules.registry.push(value()?),
                 "--override_module" | "--override_repository" => {
                     let pair = value()?;

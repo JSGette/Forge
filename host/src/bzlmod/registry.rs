@@ -217,24 +217,44 @@ impl Registry<'_> {
         inputs.insert(url.into(), sha(&bytes));
         Ok(String::from_utf8(bytes)?)
     }
+    pub fn download_inputs(&self, spec: &J) -> Result<(Vec<String>, String)> {
+        let mut urls = strings(&spec["urls"]);
+        if let Some(url) = spec["url"].as_str() {
+            urls.push(url.into())
+        }
+        let mut hash = if let Some(h) = spec["integrity"].as_str().filter(|x| !x.is_empty()) {
+            let digest = integrity(h)?;
+            ensure!(
+                s(&spec["sha256"]).is_empty() || spec["sha256"] == digest,
+                "conflicting download checksums"
+            );
+            digest
+        } else {
+            s(&spec["sha256"]).to_owned()
+        };
+        // All mirrors represent the same bytes. An explicit URL pin
+        // supplements a missing checksum but cannot replace one.
+        for url in &urls {
+            if let Some(pin) = self.cfg.modules.download_pins.get(url) {
+                ensure!(
+                    hash.is_empty() || hash.eq_ignore_ascii_case(pin),
+                    "conflicting download pins for {url}"
+                );
+                hash.clone_from(pin);
+            }
+        }
+        ensure!(
+            hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
+            "download needs a sha256 integrity pin"
+        );
+        Ok((urls, hash))
+    }
     pub fn download(
         &self,
         spec: &J,
         inputs: &mut BTreeMap<PathBuf, String>,
     ) -> Result<(PathBuf, String)> {
-        let mut urls = strings(&spec["urls"]);
-        if let Some(url) = spec["url"].as_str() {
-            urls.push(url.into())
-        }
-        let hash = if let Some(h) = spec["integrity"].as_str().filter(|x| !x.is_empty()) {
-            integrity(h)?
-        } else {
-            s(&spec["sha256"]).to_owned()
-        };
-        ensure!(
-            hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
-            "download needs a sha256 integrity pin"
-        );
+        let (urls, hash) = self.download_inputs(spec)?;
         let mut error = anyhow!("no archive URLs");
         for url in urls {
             match self.read(&url, Some(&hash)) {
