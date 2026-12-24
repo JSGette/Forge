@@ -815,12 +815,15 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
             result["tool_runfiles"] = trees
         return result
     def run(executable, arguments = [], outputs = [], mnemonic = "Run", env = {}, inputs = [], tools = [], **kwargs):
-        if executable == None:
-            fail("missing executable for " + mnemonic)
+        # Optional output groups can register tools unavailable on this platform.
+        # Keep their dependency edges and diagnose only a selected action.
         argv, params = flatten(arguments, outputs)
-        recorded = action_inputs(inputs, [executable] + list(_as_list(tools)), params)
+        program = [] if executable == None else [executable]
+        recorded = action_inputs(inputs, program + list(_as_list(tools)), params)
         recorded.update(execution(kwargs))
-        commands.append(dict(mnemonic = mnemonic, argv = [tool_path(executable)] + argv, env = env, outputs = [path(p) for p in outputs], **recorded))
+        if not program:
+            recorded["missing_executable"] = True
+        commands.append(dict(mnemonic = mnemonic, argv = [tool_path(t) for t in program] + argv, env = env, outputs = [path(p) for p in outputs], **recorded))
     def run_shell(command, outputs, env = {}, mnemonic = "RunShell", arguments = [], inputs = [], tools = [], **kwargs):
         argv, params = flatten(arguments, outputs)
         recorded = action_inputs(inputs, _as_list(tools), params)

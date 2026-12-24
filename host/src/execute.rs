@@ -446,6 +446,12 @@ pub fn run_steps(a: &J) -> Result<()> {
         }
     }
     for step in list(&a["commands"]) {
+        ensure!(
+            step["missing_executable"] != true,
+            "missing executable for {} on {}",
+            s(&step["mnemonic"]),
+            s(&a["label"])
+        );
         stage_tool_runfiles(step, &mut staged)?;
         eprintln!("{} {}", s(&step["mnemonic"]), s(&a["label"]));
         for output in strings(&step["outputs"]) {

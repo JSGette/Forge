@@ -45,11 +45,13 @@ def _generate(ctx):
     ctx.actions.write(tmp, ",".join(ctx.attr.opts[Flags].words.to_list()))
     ctx.actions.run_shell(inputs=[tmp], outputs=[detail], arguments=[tmp, detail], command='cp "$1" "$2"')
     ctx.actions.write(meta, "meta")
+    unavailable = ctx.actions.declare_file("unavailable")
+    ctx.actions.run(executable=None, arguments=["true"], outputs=[unavailable], mnemonic="OptionalTool")
     unused = ctx.actions.declare_file("unused")
     ctx.actions.run_shell(outputs=[unused], command="exit 9", mnemonic="Unused")
     return [
         DefaultInfo(files=depset([primary])),
-        OutputGroupInfo(report=depset([detail]), debug=depset([detail, meta]), broken=depset([unused])),
+        OutputGroupInfo(report=depset([detail]), debug=depset([detail, meta]), broken=depset([unused]), unavailable=depset([unavailable])),
     ]
 generate = rule(implementation=_generate, attrs={"opts":attr.label(), "report":attr.output()})
 
@@ -180,6 +182,7 @@ collect(name="collect", src=":relay")
         "//:collect", "//:gen", "//:relay"]
     assert "Unused" in invoke("build", "//:collect", "--output_groups=extra", ok=False)
     assert "Unused" in invoke("build", "//:gen", "--output_groups=broken", ok=False)
+    assert "missing executable for OptionalTool" in invoke("build", "//:gen", "--output_groups=unavailable", ok=False)
     assert "unknown output group" in invoke("build", "//:gen", "--output_groups=bogus", ok=False)
     graph, = json.loads(invoke("aquery", "//:gen", "--output_groups=report"))
     assert [a["mnemonic"] for a in graph["commands"]] == ["Write", "RunShell"]
