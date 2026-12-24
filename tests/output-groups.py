@@ -244,3 +244,36 @@ check(name="reader", src=":forwarded")
                                       "--src", src, "--cache", src / "cache"], text=True)
     assert (Path(result.strip()) / "result").read_text() == "value\n"
 print("Forwarded tree artifact tests passed")
+
+# Analysis still needs the provider when no command requests its artifact.
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    (src / "rules.bzl").write_text('''
+Data = provider(fields=["text", "artifact"])
+def _produce(ctx):
+    f = ctx.actions.declare_file("optional")
+    ctx.actions.run_shell(outputs=[f], command="echo requested >&2; exit 17", mnemonic="OptionalArtifact")
+    return [Data(text="ready", artifact=f), DefaultInfo(files=depset([f]))]
+produce = rule(implementation=_produce)
+def _consume(ctx):
+    data = ctx.attr.dep[Data]
+    out = ctx.actions.declare_file(ctx.label.name + ".txt")
+    if ctx.attr.copy_file:
+        ctx.actions.run_shell(inputs=[data.artifact], outputs=[out], arguments=[data.artifact.path, out.path], command='cp "$1" "$2"')
+    else:
+        ctx.actions.write(out, data.text)
+    return [DefaultInfo(files=depset([out]))]
+consume = rule(implementation=_consume, attrs={"dep":attr.label(), "copy_file":attr.bool()})
+''')
+    (src / "BUILD").write_text('''
+load(":rules.bzl", "produce", "consume")
+produce(name="dep")
+consume(name="metadata", dep=":dep")
+consume(name="artifact", dep=":dep", copy_file=True)
+''')
+    cmd = [forge, "build", "--adapters=none", "--offline", "--src", src, "--cache", src / "cache"]
+    path = subprocess.check_output([*cmd, "//:metadata"], text=True).strip()
+    assert (Path(path) / "metadata.txt").read_text() == "ready"
+    result = subprocess.run([*cmd, "//:artifact"], capture_output=True, text=True)
+    assert result.returncode and "OptionalArtifact" in result.stderr, result
+print("Provider-only execution dependency tests passed")

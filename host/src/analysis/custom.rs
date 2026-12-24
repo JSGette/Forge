@@ -564,7 +564,7 @@ pub fn select_groups(graph: &mut J, cfg: &Config) -> Result<()> {
     } else {
         HashSet::new()
     };
-    select_dependencies(actions, &runtime)?;
+    select_dependencies(actions, &runtime, cfg.query.command.is_empty())?;
     // Preserve the real location of source executables (in particular,
     // runtimes which find their standard library relative to argv[0]).
     let mut links = HashMap::new();
@@ -674,7 +674,11 @@ fn select_root(action: &mut J, root: &str, cfg: &Config) -> Result<()> {
 
 // A provider can pass File objects through rules that have no outputs.
 // Resolve only inputs of live commands, and only inside this rule's closure.
-fn stage_forwarded_inputs(actions: &mut serde_json::Map<String, J>, key: &str) -> Result<()> {
+fn stage_forwarded_inputs(
+    actions: &mut serde_json::Map<String, J>,
+    key: &str,
+    runtime: &HashSet<String>,
+) -> Result<()> {
     let action = &actions[key];
     let steps = list(&action["commands"]);
     let mut missing: HashSet<_> = steps
@@ -690,6 +694,14 @@ fn stage_forwarded_inputs(actions: &mut serde_json::Map<String, J>, key: &str) -
                 .flat_map(|(_, v)| dependency_paths(v)),
         );
     }
+    // A provider can supply a generated runfile without a command reading it.
+    // Connect that file directly to its consumer before dropping metadata edges.
+    missing.extend(
+        list(&action["runfiles"])
+            .iter()
+            .map(s)
+            .filter(|path| runtime.contains(*path)),
+    );
     missing.extend(list(&action["collect"]).iter().map(s));
     missing.extend(
         action["copies"]
@@ -803,6 +815,7 @@ fn stage_forwarded_inputs(actions: &mut serde_json::Map<String, J>, key: &str) -
 fn select_dependencies(
     actions: &mut serde_json::Map<String, J>,
     runtime: &HashSet<String>,
+    executing: bool,
 ) -> Result<()> {
     let grouped: HashSet<_> = actions
         .iter()
@@ -842,17 +855,16 @@ fn select_dependencies(
             retain_commands(action, selected)?;
         }
         if custom(action) || forwarding {
-            stage_forwarded_inputs(actions, &key)?;
-        }
-        if grouped.is_empty() {
-            continue;
+            stage_forwarded_inputs(actions, &key, runtime)?;
         }
         let action = &mut actions[&key];
-        if !action["deps"]
-            .as_object()
-            .unwrap()
-            .keys()
-            .any(|key| grouped.contains(key))
+        let prune = executing && custom(action);
+        if !prune
+            && !action["deps"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .any(|key| grouped.contains(key))
         {
             continue;
         }
@@ -872,6 +884,14 @@ fn select_dependencies(
             }
         } else if let Some(inputs) = action["inputs"].as_object() {
             files.extend(inputs.values().flat_map(strings));
+        }
+        // Label dependencies expose providers during analysis. Only their
+        // requested artifacts are execution dependencies. Forwarded files
+        // have already been connected to the consumer by this point.
+        if prune {
+            action["deps"].as_object_mut().unwrap().retain(|_, paths| {
+                dependency_paths(paths).any(|p| files.contains(p) || runtime.contains(p))
+            });
         }
         for (dep, paths) in action["deps"].as_object_mut().unwrap() {
             if grouped.contains(dep) {
