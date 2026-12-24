@@ -322,6 +322,17 @@ pub(crate) fn bazel_json(builder: &mut GlobalsBuilder) {
 
 #[starlark_module]
 pub(crate) fn shared_bindings(builder: &mut GlobalsBuilder) {
+    // Provider identity is Forge metadata. Reflection-based copies such as
+    // Info(**structs.to_dict(info)) must contain only the public fields.
+    #[starlark(speculative_exec_safe)]
+    fn dir(#[starlark(require = pos)] value: Value) -> anyhow::Result<Vec<String>> {
+        let mut fields = value.dir_attr();
+        if fields.iter().any(|key| key == "_forge_provider") {
+            fields.retain(|key| !matches!(key.as_str(), "_forge_provider" | "_forge_groups"));
+        }
+        Ok(fields)
+    }
+
     fn forge_depset<'v>(
         order: Value<'v>,
         to_list: Value<'v>,

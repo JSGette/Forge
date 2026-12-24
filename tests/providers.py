@@ -12,7 +12,11 @@ with tempfile.TemporaryDirectory() as work:
 Text = provider(fields=["value"])
 def _make(ctx):
     ctx.actions.write(ctx.outputs.out, "source")
-    return [Text(value="hello")]
+    original = Text(value="hello")
+    fields = {k: getattr(original, k) for k in dir(original)}
+    if fields != {"value": "hello"} or dir(struct(_private=1)) != ["_private"]:
+        fail("bad reflected fields", fields)
+    return [Text(**fields)]
 make = rule(implementation=_make,attrs={"out":attr.output()})
 ''')
     (src / "consumer.bzl").write_text('''

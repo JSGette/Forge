@@ -371,8 +371,21 @@ fn analyze_loaded(
         module.set("providers", module.heap().alloc(json!({})));
         const GC_INTERVAL: usize = 64 << 20;
         let mut next_gc = GC_INTERVAL;
-        for action in groups(&l, false)? {
+        let planned = groups(&l, false)?;
+        let total = planned.len();
+        let mut last_report = std::time::Instant::now();
+        for (index, action) in planned.into_iter().enumerate() {
             let n = action.root;
+            if last_report.elapsed().as_secs() >= 60 {
+                telemetry::report(
+                    "analysis",
+                    format_args!(
+                        "analysis: {index}/{total} rules complete, analyzing {}",
+                        n.key
+                    ),
+                );
+                last_report = std::time::Instant::now();
+            }
             let group = &action.members;
             let deps = &action.deps;
             let out = output(n)?;
