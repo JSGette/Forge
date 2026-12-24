@@ -174,7 +174,20 @@ impl Action {
         run_steps(&self.a)
     }
     fn genrule(&self) -> Result<()> {
-        run(&mut shell(&genrule_script(&self.a)?))
+        let mut staged = HashMap::new();
+        stage_tool_runfiles(&self.a, &mut staged)?;
+        let mut cmd = shell(&genrule_script(&self.a)?);
+        if staged.len() == 1 {
+            let exe = staged.keys().next().unwrap();
+            cmd.env(
+                "RUNFILES_DIR",
+                env::current_dir()?.join(format!("{exe}.runfiles")),
+            );
+        } else if !staged.is_empty() {
+            // Each launcher discovers its own adjacent tree.
+            cmd.env_remove("RUNFILES_DIR");
+        }
+        run(&mut cmd)
     }
 }
 pub fn execute() -> Result<()> {
@@ -377,6 +390,45 @@ pub fn genrule_script(a: &J) -> Result<String> {
     Ok(expanded)
 }
 
+fn stage_tool_runfiles<'a>(
+    step: &'a J,
+    staged: &mut HashMap<&'a String, (&'a J, &'a J)>,
+) -> Result<()> {
+    for (exe, inputs) in step["tool_runfiles"].as_object().into_iter().flatten() {
+        let empty = &step["tool_empty_runfiles"][exe];
+        if let Some(previous) = staged.insert(exe, (inputs, empty)) {
+            ensure!(
+                previous == (inputs, empty),
+                "conflicting runfiles for {exe}"
+            );
+            continue;
+        }
+        ensure!(
+            Path::new(exe)
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+                && Path::new(exe).is_file(),
+            "invalid runfiles executable {exe}"
+        );
+        let tree = PathBuf::from(format!("{exe}.runfiles"));
+        ensure_parent(&tree)?;
+        fs::create_dir(&tree)?;
+        let cwd = env::current_dir()?;
+        let mut files = IndexMap::new();
+        for path in strings(inputs) {
+            let name = analysis::runfile_name(&path)?;
+            let target = cwd.join(&path);
+            ensure!(target.is_file(), "missing runfile {path} for {exe}");
+            ensure!(
+                files.insert(name, target).is_none(),
+                "conflicting runfile {path}"
+            );
+        }
+        program::link_runfiles(&files, &tree, empty)?;
+    }
+    Ok(())
+}
+
 pub fn run_steps(a: &J) -> Result<()> {
     let mut staged = HashMap::new();
     // Unstamped builds have no workspace status entries. Provide the two
@@ -394,38 +446,7 @@ pub fn run_steps(a: &J) -> Result<()> {
         }
     }
     for step in list(&a["commands"]) {
-        for (exe, inputs) in step["tool_runfiles"].as_object().into_iter().flatten() {
-            let empty = &step["tool_empty_runfiles"][exe];
-            if let Some(previous) = staged.insert(exe, (inputs, empty)) {
-                ensure!(
-                    previous == (inputs, empty),
-                    "conflicting runfiles for {exe}"
-                );
-                continue;
-            }
-            ensure!(
-                Path::new(exe)
-                    .components()
-                    .all(|c| matches!(c, std::path::Component::Normal(_)))
-                    && Path::new(exe).is_file(),
-                "invalid runfiles executable {exe}"
-            );
-            let tree = PathBuf::from(format!("{exe}.runfiles"));
-            ensure_parent(&tree)?;
-            fs::create_dir(&tree)?;
-            let cwd = env::current_dir()?;
-            let mut files = IndexMap::new();
-            for path in strings(inputs) {
-                let name = analysis::runfile_name(&path)?;
-                let target = cwd.join(&path);
-                ensure!(target.is_file(), "missing runfile {path} for {exe}");
-                ensure!(
-                    files.insert(name, target).is_none(),
-                    "conflicting runfile {path}"
-                );
-            }
-            program::link_runfiles(&files, &tree, empty)?;
-        }
+        stage_tool_runfiles(step, &mut staged)?;
         eprintln!("{} {}", s(&step["mnemonic"]), s(&a["label"]));
         for output in strings(&step["outputs"]) {
             ensure_parent(Path::new(&output))?;

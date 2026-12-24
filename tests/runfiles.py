@@ -111,6 +111,7 @@ if [ "$#" -gt 0 ]; then
     test -f "$(dirname "$0")/tool.marker"
     exec > "$1"
 fi
+RUNFILES_DIR=${RUNFILES_DIR:-$0.runfiles}
 test -f "$RUNFILES_DIR/_main/lib/sub/__init__.py"
 test ! -s "$RUNFILES_DIR/_main/lib/sub/__init__.py"
 test ! -e "$RUNFILES_DIR/_main/__init__.py"
@@ -135,12 +136,15 @@ make_tool(name="tool",src="seed",dest="../seed")
 make_tool(name="escape",src="seed",dest="../../../seed")
 make_tool(name="missing",src="seed",dest="../missing")
 use(name="render",tool=":tool",out="result")
+genrule(name="via_shell",tools=[":tool"],outs=["rendered"],cmd="$(execpath :tool) $@")
 ''')
     opts = ["--src", src, "--cache", src / "cache", "--offline", "--adapters=none", "--sandbox"]
     for word in ["first", "next"]:
         (src / "seed").write_text(word + "\n")
         out = Path(subprocess.check_output([forge, "build", "//:render", *opts], text=True).strip())
         assert (out / "result").read_text() == word + "\n"
+        shell = Path(subprocess.check_output([forge, "build", "//:via_shell", *opts], text=True).strip())
+        assert (shell / "rendered").read_text() == word + "\n"
         assert subprocess.check_output([forge, "run", "//:tool", *opts], text=True).strip() == word
     for target, error in [("escape", "escapes runfiles"), ("missing", "undeclared runfile link")]:
         result = subprocess.run([forge, "build", "//:" + target, *opts], capture_output=True, text=True)

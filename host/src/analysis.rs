@@ -465,6 +465,33 @@ fn analyze_loaded(
                 }
                 "genrule" | "sh_binary" | "sh_test" => {
                     let mut loc = map.locations(n)?;
+                    if n.kind == "genrule" && !n.edge("tools").is_empty() {
+                        // An executable tool can publish companion files alongside
+                        // its launcher. Locations reference the launcher, while
+                        // its runtime tree still has to enter the sandbox.
+                        let mut inputs: IndexSet<_> =
+                            strings(&a["inputs"]["tools"]).into_iter().collect();
+                        for (raw, dep) in n.refs()["tools"].iter().zip(n.edge("tools")) {
+                            let key = resolved.remap(pkg(&n.key), raw)?;
+                            if l.outputs.contains_key(&key) {
+                                continue;
+                            }
+                            let producer = &actions[id(&l.nodes[map.provider_key(dep)])];
+                            let Some(exe) = producer["executable"].as_str() else {
+                                continue;
+                            };
+                            loc[raw] = json!([exe]);
+                            inputs.insert(exe.to_owned());
+                            if !list(&producer["runfiles"]).is_empty()
+                                || !list(&producer["empty_runfiles"]).is_empty()
+                            {
+                                a["tool_runfiles"][exe] = producer["runfiles"].clone();
+                                a["tool_empty_runfiles"][exe] = producer["empty_runfiles"].clone();
+                                inputs.extend(strings(&producer["runfiles"]));
+                            }
+                        }
+                        a["inputs"]["tools"] = json!(inputs);
+                    }
                     if let Some(paths) = map.multi.get(&n.key) {
                         a["outputs"] = json!(paths);
                     }

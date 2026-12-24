@@ -853,7 +853,9 @@ fn select_dependencies(
     let order: Vec<_> = actions
         .iter()
         .rev()
-        .filter(|(_, a)| !grouped.is_empty() || custom(a) || forwarding)
+        .filter(|(_, a)| {
+            !grouped.is_empty() || custom(a) || a["tool_runfiles"].is_object() || forwarding
+        })
         .map(|(key, _)| key.clone())
         .collect();
     let mut needed: HashMap<String, IndexSet<String>> = HashMap::new();
@@ -887,7 +889,7 @@ fn select_dependencies(
             selected.extend(strings(&action["output_groups"]["_validation"]));
             retain_commands(action, selected)?;
         }
-        if custom(action) || forwarding {
+        if custom(action) || action["tool_runfiles"].is_object() || forwarding {
             stage_forwarded_inputs(actions, &key, runtime)?;
         }
         let action = &mut actions[&key];
