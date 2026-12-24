@@ -380,4 +380,22 @@ repo = repository_rule(implementation=_impl)
     (src / "MODULE.bazel.lock").write_text(json.dumps({"registryFileHashes": {url: digest}}))
     out = Path(subprocess.check_output(cmd, text=True).strip())
     assert (out / "value").read_text() == "registry"
+    (src / "MODULE.bazel.lock").write_text(json.dumps({"registryFileHashes": {url: digest.upper()}}))
+    out = Path(subprocess.check_output(cmd, text=True).strip())
+    assert (out / "value").read_text() == "registry"
+    # Repository rules can supply uppercase pins for an already cached
+    # executable, regardless of the casing used by the original download.
+    store = downloads / "sha256"
+    store.mkdir(exist_ok=True)
+    (store / digest).write_bytes(payload)
+    rule = src / "demo.bzl"
+    rule.write_text(rule.read_text().replace(
+        f'ctx.download("{url}", "config.json", headers={{}})',
+        f'ctx.download("https://example.invalid/program", "config.json", executable=True, sha256="{digest.upper()}")',
+    ))
+    out = Path(subprocess.check_output(cmd, text=True).strip())
+    assert (out / "value").read_text() == "registry"
+    (store / digest).write_bytes(b"corrupt")
+    result = subprocess.run(cmd, text=True, capture_output=True)
+    assert result.returncode and "checksum mismatch" in result.stderr, result
 print("Repository JSON metadata tests passed")

@@ -451,7 +451,8 @@ pub fn op(
         }
         "metadata_download" => {
             relative(path)?;
-            let hash = s(&spec["sha256"]);
+            let digest = s(&spec["sha256"]).to_ascii_lowercase();
+            let hash = digest.as_str();
             let lock_path = cfg.src.join("MODULE.bazel.lock");
             let lock = if hash.is_empty() && cfg.modules.lock != "off" && lock_path.try_exists()? {
                 let bytes = fs::read(&lock_path)?;

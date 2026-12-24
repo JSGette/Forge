@@ -153,6 +153,9 @@ impl Registry<'_> {
 
     pub(super) fn read(&self, url: &str, hash: Option<&str>) -> Result<PathBuf> {
         ensure!(!url.starts_with('-'), "invalid URL");
+        // Both the content-addressed and URL caches use lowercase hex.
+        let normalized = hash.map(str::to_ascii_lowercase);
+        let hash = normalized.as_deref();
         let local = url.strip_prefix("file://").unwrap_or(url);
         let remote = url.starts_with("https://") || url.starts_with("http://");
         let p = if !remote {
@@ -225,7 +228,7 @@ impl Registry<'_> {
         let mut hash = if let Some(h) = spec["integrity"].as_str().filter(|x| !x.is_empty()) {
             let digest = integrity(h)?;
             ensure!(
-                s(&spec["sha256"]).is_empty() || spec["sha256"] == digest,
+                s(&spec["sha256"]).is_empty() || s(&spec["sha256"]).eq_ignore_ascii_case(&digest),
                 "conflicting download checksums"
             );
             digest
@@ -247,6 +250,7 @@ impl Registry<'_> {
             hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
             "download needs a sha256 integrity pin"
         );
+        hash.make_ascii_lowercase();
         Ok((urls, hash))
     }
     pub fn download(
