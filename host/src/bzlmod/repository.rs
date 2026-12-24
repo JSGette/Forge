@@ -815,6 +815,17 @@ fn extract_tar(cfg: &Config, name: &str, archive: &[u8], output: &str, strip: &s
     fs::create_dir_all(&store)?;
     let id = sha(serde_json::to_vec(&(name, strip, sha(archive)))?);
     let root = store.join(&id);
+    // The extracted files are immutable, but the tree on disk doesn't
+    // preserve executable bits or virtual links. Cache the original entries
+    // as well, including the output prefix used by paths and link targets.
+    let index = cfg.cache.join("bzlmod/tar-index");
+    let manifest = index.join(sha(serde_json::to_vec(&(&id, &prefix))?));
+    if root.is_dir() && !cfg.verify {
+        let files = crate::state::read(&manifest);
+        if files.is_object() {
+            return Ok(files);
+        }
+    }
     let temp = tempfile::tempdir_in(&store)?;
     let stream: Box<dyn std::io::Read + '_> = if name.ends_with(".tar.xz") {
         Box::new(lzma_rust2::XzReader::new(archive, false))
@@ -874,5 +885,7 @@ fn extract_tar(cfg: &Config, name: &str, archive: &[u8], output: &str, strip: &s
     {
         return Err(e.into());
     }
+    fs::create_dir_all(&index)?;
+    crate::state::publish(manifest, &files)?;
     Ok(files)
 }

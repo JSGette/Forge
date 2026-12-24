@@ -319,6 +319,20 @@ pkg(name="headers")
         package(target, kind, compression)
         path = Path(subprocess.check_output(cmd, text=True).strip())
         assert (path / "value").read_bytes() == b"demo"
+    # Reuse the virtual symlink on a warm extraction. A damaged private
+    # index is a miss, and is replaced after successful extraction.
+    index = src / "cache/bzlmod/tar-index"
+    manifests = list(index.iterdir())
+    assert len(manifests) == 4
+    cached = {p: p.stat().st_ino for p in manifests}
+    path = Path(subprocess.check_output(cmd, text=True).strip())
+    assert (path / "value").read_bytes() == b"demo"
+    assert all(p.stat().st_ino == ino for p, ino in cached.items())
+    for p in manifests:
+        p.write_bytes(b"invalid")
+    path = Path(subprocess.check_output(cmd, text=True).strip())
+    assert (path / "value").read_bytes() == b"demo"
+    assert sum(p.read_bytes() != b"invalid" for p in manifests) == 1
     definition = src / "repo.bzl"
     original = definition.read_text()
     definition.write_text(original.replace('type="deb"', 'type=".deb"').replace(
