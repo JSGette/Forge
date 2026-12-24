@@ -120,6 +120,7 @@ struct Config {
     more_targets: Vec<String>,
     output_groups: Vec<String>,
     keep_going: Option<bool>,
+    discard_intermediates: bool,
     test_tags: Vec<String>,
     runs: Option<u32>,
     attempts: Option<u32>,
@@ -207,6 +208,7 @@ impl Config {
                 }
                 "-k" | "--keep_going" => cfg.keep_going = Some(true),
                 "--nokeep_going" => cfg.keep_going = Some(false),
+                "--discard_intermediates" => cfg.discard_intermediates = true,
                 "--define" => {
                     let pair = value()?;
                     let (name, v) = pair
@@ -427,7 +429,7 @@ impl Config {
                         std::process::exit(0)
                     }
                     println!(
-                        "forge build //:forge | //:forge-standalone | //:forge-tests (from the Forge checkout)\nforge test //pkg:rust_test [--src DIR] [--offline]\nforge mod graph|resolve|show_repo [@name] --src DIR [--registry URL] [--lockfile_mode read|error|off] [--offline]\nforge toolchains --src DIR [--extra_toolchains LABELS] [--extra_execution_platforms LABELS] [--platforms LABEL]\nforge inspect //pkg:target --src DIR > targets.json\nforge [build] [//pkg:target] [-j N] [--src DIR] [--tools DIR] [--prepared-go] [--cache DIR] [--graph] [--fast-link] [--go-linker auto|system|lld] [--dump FILE] [--verify] [--worker | --stop-worker] [--plan FILE]\nTelemetry: [--trace FILE] [--log-json FILE] [--profile FILE] [--otel-endpoint URL]\n           [--build_event_json_file FILE] [--build_event_binary_file FILE] [--bes_backend URL] [--bes_project_id ID]"
+                        "forge build //:forge | //:forge-standalone | //:forge-tests (from the Forge checkout)\nforge test //pkg:rust_test [--src DIR] [--offline]\nforge mod graph|resolve|show_repo [@name] --src DIR [--registry URL] [--lockfile_mode read|error|off] [--offline]\nforge toolchains --src DIR [--extra_toolchains LABELS] [--extra_execution_platforms LABELS] [--platforms LABEL]\nforge inspect //pkg:target --src DIR > targets.json\nforge [build] [//pkg:target] [-j N] [--src DIR] [--tools DIR] [--prepared-go] [--cache DIR] [--graph] [--fast-link] [--go-linker auto|system|lld] [--dump FILE] [--verify] [--discard_intermediates] [--worker | --stop-worker] [--plan FILE]\nTelemetry: [--trace FILE] [--log-json FILE] [--profile FILE] [--otel-endpoint URL]\n           [--build_event_json_file FILE] [--build_event_binary_file FILE] [--bes_backend URL] [--bes_project_id ID]"
                     );
                     std::process::exit(0)
                 }
@@ -543,6 +545,17 @@ impl Config {
         );
         ensure!(cfg.jobs > 0, "jobs must be positive");
         ensure!(
+            !cfg.discard_intermediates
+                || (!cfg.adapters.datadog
+                    && !cfg.adapters.bazel
+                    && !cfg.test
+                    && !cfg.run
+                    && cfg.plan.is_none()
+                    && cfg.remote_executor.is_none()
+                    && cfg.remote_cache.is_none()),
+            "--discard_intermediates requires local BUILD actions with --adapters=none"
+        );
+        ensure!(
             cfg.adapters.datadog
                 || (!cfg.modules.prepared_go
                     && !cfg.fast_link
@@ -654,7 +667,15 @@ struct Running {
     work: tempfile::TempDir,
     history: bazel::Incremental,
 }
+// Only newly built intermediates are temporary. A cache hit may be a
+// previously requested target, so never take ownership of its directory.
+#[derive(Default)]
+struct Intermediate {
+    consumers: usize,
+    directory: Option<tempfile::TempDir>,
+}
 struct Store<'a> {
+    intermediates: HashMap<String, Intermediate>,
     cfg: &'a Config,
     index: Index,
     system: String,
@@ -666,6 +687,20 @@ struct Store<'a> {
     running: HashMap<String, Running>,
 }
 impl Store<'_> {
+    fn release_inputs(&mut self, task: &scheduler::Task) {
+        if self.intermediates.is_empty() {
+            return;
+        }
+        for dep in &task.deps {
+            if let Some(input) = self.intermediates.get_mut(dep) {
+                input.consumers -= 1;
+                if input.consumers == 0 {
+                    self.intermediates.remove(dep);
+                }
+            }
+        }
+    }
+
     fn probe(
         &mut self,
         name: &str,
@@ -881,7 +916,14 @@ impl Store<'_> {
             history,
         } = self.running.remove(name).unwrap();
         let tmp = work.path();
-        let entry = self.cfg.cache.join(&job.key);
+        let entry = if let Some(output) = self.intermediates.get_mut(name) {
+            let dir = tempfile::tempdir_in(&self.cfg.cache)?;
+            let entry = dir.path().join("entry");
+            output.directory = Some(dir);
+            entry
+        } else {
+            self.cfg.cache.join(&job.key)
+        };
         let stage = tmp.join("stage");
         let reuse = history.reuse(&mut self.index, tmp, &stage)?;
         let out = reuse.as_ref().unwrap_or(&stage).join("out");
@@ -904,7 +946,7 @@ impl Store<'_> {
                 "{k} changed during {name}"
             )
         }
-        let result = if self.index.watches.is_some() {
+        let result = if self.index.watches.is_some() || self.intermediates.contains_key(name) {
             self.index.output(&out, &entry)?
         } else {
             self.index.digest(&[out], "")?
@@ -1254,7 +1296,16 @@ fn build_target(cfg: &mut Config) -> Result<()> {
     } else {
         system
     };
+    let mut intermediates = HashMap::<String, Intermediate>::new();
+    if cfg.discard_intermediates {
+        for &i in &queue.order {
+            for dep in &queue.tasks[i].deps {
+                intermediates.entry(dep.clone()).or_default().consumers += 1;
+            }
+        }
+    }
     let mut store = Store {
+        intermediates,
         cfg,
         index,
         system,
@@ -1275,6 +1326,7 @@ fn build_target(cfg: &mut Config) -> Result<()> {
                 };
                 let name = queue.name(i);
                 if let Some(hash) = store.probe(name, queue.inputs(i), &queue.tasks[i].inputs)? {
+                    store.release_inputs(&queue.tasks[i]);
                     queue.complete(i, hash);
                     continue;
                 }
@@ -1299,11 +1351,13 @@ fn build_target(cfg: &mut Config) -> Result<()> {
             {
                 telemetry::complete(name, Some(format!("{error:#}")));
                 store.running.remove(name);
+                store.release_inputs(&queue.tasks[i]);
                 eprintln!("failed {name}: {error:#}");
                 failed.push(name.to_owned());
                 continue;
             }
             let status = outcome.and_then(|_| store.finish(name));
+            store.release_inputs(&queue.tasks[i]);
             telemetry::complete(name, status.as_ref().err().map(|e| format!("{e:#}")));
             queue.complete(i, status.with_context(|| format!("failed {name}"))?);
         }

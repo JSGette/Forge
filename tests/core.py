@@ -25,6 +25,26 @@ filegroup(name="all_branches", srcs=[":blocked",":broken_two",":independent"])
     assert "MUST_NOT_RUN" not in errors
     errors = cli("build", "//:all_branches", "-j1", "--nokeep_going", ok=False)
     assert ("FAIL_ONE" in errors) != ("FAIL_TWO" in errors), errors
+    # The shared output must survive both consumers, including a cache hit.
+    (src / "BUILD").write_text('''
+genrule(name="base", outs=["seed"], cmd="echo seed > $@")
+genrule(name="shared", srcs=[":base"], outs=["common"], cmd="cat $< > $@")
+genrule(name="left", srcs=[":shared"], outs=["l"], cmd="cat $< > $@")
+genrule(name="right", srcs=[":shared"], outs=["r"], cmd="cat $< > $@")
+genrule(name="result", srcs=[":left",":right"], outs=["joined"], cmd="cat $(SRCS) > $@")
+genrule(name="fail", srcs=[":shared"], outs=["oops"], cmd="exit 1")
+''')
+    cache = src / ".cache"
+    base = Path(cli("build", "//:base"))
+    before = set(cache.glob("*/digest"))
+    for jobs in ("-j1", "-j2"):
+        result = Path(cli("build", "//:result", "--discard_intermediates", jobs))
+        assert (result / "joined").read_text() == "seed\nseed\n"
+        assert set(cache.glob("*/digest")) == before | {result.parent / "digest"}
+    cli("build", "//:fail", "--discard_intermediates", "--keep_going", ok=False)
+    assert (base / "seed").read_text() == "seed\n"
+    assert not list(cache.glob(".tmp*"))
+    assert set(cache.glob("*/digest")) == before | {result.parent / "digest"}
     (src / "BUILD").unlink()
 
     pkg = src / "pkg"

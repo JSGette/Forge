@@ -33,6 +33,7 @@ impl OptionWord {
                             | "--noenable_platform_specific_config"
                             | "--keep_going"
                             | "--nokeep_going"
+                            | "--discard_intermediates"
                             | "--ignore_dev_dependency"
                             | "--prepared-go"
                             | "--offline"
