@@ -94,6 +94,12 @@ fn link_external_view(dest: &Path, staged: &Path) -> Result<()> {
     }
 }
 
+fn action_env(cmd: &mut Command, a: &J) {
+    for (name, value) in a["action_env"].as_object().into_iter().flatten() {
+        cmd.env(name, s(value));
+    }
+}
+
 fn shell(script: &str) -> Command {
     let mut cmd = Command::new("bash");
     cmd.args(["-euo", "pipefail", "-c", script]);
@@ -179,6 +185,7 @@ impl Action {
         let mut staged = HashMap::new();
         stage_tool_runfiles(&self.a, &mut staged)?;
         let mut cmd = shell(&genrule_script(&self.a)?);
+        action_env(&mut cmd, &self.a);
         if staged.len() == 1 {
             let exe = staged.keys().next().unwrap();
             cmd.env(
@@ -502,6 +509,7 @@ pub fn run_steps(a: &J) -> Result<()> {
             }
         } else if let Some(script) = step["shell"].as_str() {
             let mut cmd = shell(script);
+            action_env(&mut cmd, a);
             if step["arguments"].is_array() {
                 cmd.arg("").args(strings(&step["arguments"]));
             }
@@ -528,6 +536,7 @@ pub fn run_steps(a: &J) -> Result<()> {
                 cmd.args(&argv[1..]);
                 cmd
             };
+            action_env(&mut cmd, a);
             if step["tool_runfiles"].get(program).is_some() {
                 cmd.env(
                     "RUNFILES_DIR",

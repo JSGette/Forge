@@ -47,6 +47,29 @@ genrule(name="fail", srcs=[":shared"], outs=["oops"], cmd="exit 1")
     assert set(cache.glob("*/digest")) == before | {result.parent / "digest"}
     (src / "BUILD").unlink()
 
+    # Action environment changes invalidate the action cache even on a
+    # graph hit. An explicit rule environment wins over the CLI default.
+    (src / "env.bzl").write_text('''
+def _env(ctx):
+    f = ctx.actions.declare_file("observed")
+    ctx.actions.run_shell(outputs=[f], arguments=[f.path], env={"FIXED": "rule"},
+        command='echo "$VALUE/$FIXED" > "$1"')
+    return DefaultInfo(files=depset([f]))
+read_env = rule(implementation=_env)
+''')
+    (src / "BUILD").write_text('''
+load(":env.bzl", "read_env")
+read_env(name="observe")
+genrule(name="capture", srcs=[":observe"], outs=["env.txt"],
+    cmd='cat $< > $@ && echo "$$VALUE/$$FIXED" >> $@')
+''')
+    for value in ("one", "two=words", "one"):
+        out = Path(cli("build", "//:capture", "--action_env=VALUE=old",
+                       "--action_env", "VALUE=" + value, "--action_env=FIXED=flag"))
+        assert (out / "env.txt").read_text().splitlines() == [value + "/rule", value + "/flag"]
+    assert "missing environment variable" in cli("build", "//:capture", "--action_env==bad", ok=False)
+    (src / "BUILD").unlink()
+
     pkg = src / "pkg"
     pkg.mkdir()
     (pkg / "input").write_text("first\n")

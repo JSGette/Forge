@@ -125,6 +125,7 @@ struct Config {
     runs: Option<u32>,
     attempts: Option<u32>,
     test_env: IndexMap<String, String>,
+    action_env: std::collections::BTreeMap<String, String>,
     run: bool,
     args: Vec<String>,
     query: query::Query,
@@ -302,7 +303,7 @@ impl Config {
                 | "--experimental_credential_helper_cache_duration" => {
                     cfg.credentials.ttl = Some(credentials::duration(&value()?)?)
                 }
-                "--repo_env" => {
+                "--repo_env" | "--action_env" => {
                     let spec = value()?;
                     let (key, val) = match spec.split_once('=') {
                         Some((k, v)) => (k, Some(v.to_owned())),
@@ -310,9 +311,15 @@ impl Config {
                     };
                     ensure!(
                         !key.is_empty(),
-                        "missing repository environment variable name"
+                        "missing environment variable name for {arg}"
                     );
-                    if let Some(val) = val {
+                    if arg == "--action_env" {
+                        if let Some(val) = val {
+                            cfg.action_env.insert(key.into(), val);
+                        } else {
+                            cfg.action_env.remove(key);
+                        }
+                    } else if let Some(val) = val {
                         cfg.modules.repo_env.insert(key.into(), val);
                     } else {
                         cfg.modules.repo_env.remove(key);
@@ -429,7 +436,7 @@ impl Config {
                         std::process::exit(0)
                     }
                     println!(
-                        "forge build //:forge | //:forge-standalone | //:forge-tests (from the Forge checkout)\nforge test //pkg:rust_test [--src DIR] [--offline]\nforge mod graph|resolve|show_repo [@name] --src DIR [--registry URL] [--lockfile_mode read|error|off] [--offline]\nforge toolchains --src DIR [--extra_toolchains LABELS] [--extra_execution_platforms LABELS] [--platforms LABEL]\nforge inspect //pkg:target --src DIR > targets.json\nforge [build] [//pkg:target] [-j N] [--src DIR] [--tools DIR] [--prepared-go] [--cache DIR] [--graph] [--fast-link] [--go-linker auto|system|lld] [--dump FILE] [--verify] [--discard_intermediates] [--worker | --stop-worker] [--plan FILE]\nTelemetry: [--trace FILE] [--log-json FILE] [--profile FILE] [--otel-endpoint URL]\n           [--build_event_json_file FILE] [--build_event_binary_file FILE] [--bes_backend URL] [--bes_project_id ID]"
+                        "forge build //:forge | //:forge-standalone | //:forge-tests (from the Forge checkout)\nforge test //pkg:rust_test [--src DIR] [--offline]\nforge mod graph|resolve|show_repo [@name] --src DIR [--registry URL] [--lockfile_mode read|error|off] [--offline]\nforge toolchains --src DIR [--extra_toolchains LABELS] [--extra_execution_platforms LABELS] [--platforms LABEL]\nforge inspect //pkg:target --src DIR > targets.json\nforge [build] [//pkg:target] [-j N] [--src DIR] [--tools DIR] [--prepared-go] [--cache DIR] [--graph] [--fast-link] [--go-linker auto|system|lld] [--dump FILE] [--verify] [--discard_intermediates] [--action_env NAME[=VALUE]] [--worker | --stop-worker] [--plan FILE]\nTelemetry: [--trace FILE] [--log-json FILE] [--profile FILE] [--otel-endpoint URL]\n           [--build_event_json_file FILE] [--build_event_binary_file FILE] [--bes_backend URL] [--bes_project_id ID]"
                     );
                     std::process::exit(0)
                 }
@@ -544,6 +551,15 @@ impl Config {
             "the remote worker owns its sandbox policy"
         );
         ensure!(cfg.jobs > 0, "jobs must be positive");
+        ensure!(
+            cfg.action_env.is_empty()
+                || (!cfg.adapters.datadog
+                    && !cfg.adapters.bazel
+                    && cfg.plan.is_none()
+                    && cfg.remote_executor.is_none()
+                    && cfg.remote_cache.is_none()),
+            "--action_env requires local BUILD actions with --adapters=none"
+        );
         ensure!(
             !cfg.discard_intermediates
                 || (!cfg.adapters.datadog
@@ -1201,7 +1217,17 @@ fn build_target(cfg: &mut Config) -> Result<()> {
             fs::write(p, serde_json::to_vec_pretty(&graph)?)?
         }
         actions = graph["actions"].take();
-        for (k, a) in actions.as_object().unwrap() {
+        for (k, a) in actions.as_object_mut().unwrap() {
+            // Apply after analysis and dumping. Store::probe hashes the action,
+            // so changing an inherited value invalidates the execution cache.
+            if !cfg.action_env.is_empty()
+                && (a["kind"] == "genrule"
+                    || list(&a["commands"])
+                        .iter()
+                        .any(|c| c["shell"].is_string() || c["argv"].is_array()))
+            {
+                a["action_env"] = json!(cfg.action_env);
+            }
             if a["outputs"].is_array() {
                 ensure!(
                     cfg.remote_executor.is_none(),
