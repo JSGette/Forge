@@ -13,6 +13,20 @@ with tempfile.TemporaryDirectory() as work:
         assert (p.returncode == 0) == ok, p
         return p.stdout.strip() if ok else p.stderr
 
+    (src / "BUILD").write_text("""
+genrule(name="broken_one", outs=["a"], cmd="echo FAIL_ONE >&2; exit 1")
+genrule(name="broken_two", outs=["b"], cmd="echo FAIL_TWO >&2; exit 2")
+genrule(name="blocked", srcs=[":broken_one"], outs=["c"], cmd="echo MUST_NOT_RUN >&2; exit 3")
+genrule(name="independent", outs=["d"], cmd="echo OK_INDEPENDENT >&2; touch $@")
+filegroup(name="all_branches", srcs=[":blocked",":broken_two",":independent"])
+""")
+    errors = cli("build", "//:all_branches", "-j1", "--keep_going", ok=False)
+    assert all(s in errors for s in ["FAIL_ONE", "FAIL_TWO", "OK_INDEPENDENT", "failed actions:"]), errors
+    assert "MUST_NOT_RUN" not in errors
+    errors = cli("build", "//:all_branches", "-j1", "--nokeep_going", ok=False)
+    assert ("FAIL_ONE" in errors) != ("FAIL_TWO" in errors), errors
+    (src / "BUILD").unlink()
+
     pkg = src / "pkg"
     pkg.mkdir()
     (pkg / "input").write_text("first\n")

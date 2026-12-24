@@ -1266,6 +1266,7 @@ fn build_target(cfg: &mut Config) -> Result<()> {
         running: HashMap::new(),
     };
     let (tx, rx) = std::sync::mpsc::channel();
+    let mut failed = Vec::new();
     std::thread::scope(|scope| -> Result<()> {
         loop {
             while store.running.len() < cfg.jobs {
@@ -1291,6 +1292,17 @@ fn build_target(cfg: &mut Config) -> Result<()> {
             }
             let (i, outcome) = rx.recv()?;
             let name = queue.name(i);
+            // Leave failed actions incomplete so none of their consumers
+            // become ready. Independent branches can still publish results.
+            if cfg.keep_going == Some(true)
+                && let Err(error) = &outcome
+            {
+                telemetry::complete(name, Some(format!("{error:#}")));
+                store.running.remove(name);
+                eprintln!("failed {name}: {error:#}");
+                failed.push(name.to_owned());
+                continue;
+            }
             let status = outcome.and_then(|_| store.finish(name));
             telemetry::complete(name, status.as_ref().err().map(|e| format!("{e:#}")));
             queue.complete(i, status.with_context(|| format!("failed {name}"))?);
@@ -1298,6 +1310,7 @@ fn build_target(cfg: &mut Config) -> Result<()> {
         Ok(())
     })?;
     store.index.save()?;
+    ensure!(failed.is_empty(), "failed actions: {}", failed.join(", "));
     if let Some(cache) = &go
         && !cfg.sandbox
         && cfg.remote_executor.is_none()
