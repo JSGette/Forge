@@ -529,7 +529,8 @@ pub fn bind(l: &mut Loader) -> Result<J> {
                 let constraints = platform(l, &t, &mut HashSet::new())?;
                 let labels = constraints
                     .values()
-                    .map(|k| key(l, "", k))
+                    // Match str(ConstraintValueInfo.label), including @@repo labels.
+                    .map(|k| key(l, "", k).map(|id| bzlmod::label::TagLabel::from_target(&id).0))
                     .collect::<Result<Vec<_>>>()?;
                 platforms.insert(target.clone(), labels);
             }

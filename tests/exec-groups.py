@@ -82,6 +82,21 @@ empty(name="plain",out="simple",constraints=[":one",":two"])
     assert step["execution_platform"] == "//:second" and step["exec_group"] == "link"
     assert (run("plain") / "simple").read_text() == "False,False"
     assert (run("plain", None, "--platforms=//:second") / "simple").read_text() == "False,True"
+    # ConstraintValueInfo exposes canonical Starlark labels for external values.
+    dep = src / "hardware"
+    dep.mkdir()
+    (dep / "MODULE.bazel").write_text('module(name="hardware",version="1.0")')
+    (dep / "BUILD").write_text('constraint_setting(name="chip")\nconstraint_value(name="x",constraint_setting=":chip")')
+    module = src / "MODULE.bazel"
+    module.write_text(module.read_text() + '''
+bazel_dep(name="hardware",version="1.0",repo_name="hw")
+local_path_override(module_name="hardware",path="hardware")
+''')
+    build.write_text(declarations + '''
+platform(name="external",constraint_values=["@hw//:x"])
+empty(name="external_probe",out="detected",constraints=["@hw//:x",":two"])
+''')
+    assert (run("external_probe", None, "--platforms=//:external") / "detected").read_text() == "True,False"
     run("bad", "unknown execution group absent")
     run("wrong", "not declared in execution group link")
     build.write_text(declarations.replace('name="second",constraint_values=[":two"]', 'name="second",constraint_values=[]'))
