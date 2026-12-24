@@ -72,6 +72,15 @@ report(name="licenses",target=":top",unrelated=":top",out="collected")
            "--offline", "--adapters=none"]
     result = Path(subprocess.check_output(cmd, text=True).strip())
     assert (result / "collected").read_text() == "leaf,middle,top"
+    # Propagated providers must survive multiple batches of aspect nodes.
+    with (src / "BUILD").open("a") as out:
+        previous = "leaf"
+        for i in range(135):
+            out.write(f'node(name="more{i}",text="{i}",deps=[":{previous}"])\n')
+            previous = f"more{i}"
+        out.write(f'report(name="large",target=":{previous}",unrelated=":top",out="large.txt")\n')
+    large = Path(subprocess.check_output([*cmd[:2], "//:large", *cmd[3:]], text=True).strip())
+    assert (large / "large.txt").read_text().split(",") == ["leaf", *map(str, range(135))]
     bzl = src / "metadata.bzl"
     bzl.write_text(bzl.read_text().replace('attr_aspects=["deps"]', 'attr_aspects=["*"]'))
     result = Path(subprocess.check_output(cmd, text=True).strip())

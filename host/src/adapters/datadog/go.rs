@@ -241,17 +241,18 @@ pub fn analyze(cfg: &Config, index: &mut Index, cache: &go_cache::Cache) -> Resu
                     json!({"types":{(ty):{"provider":{"zstdinfo":{"binary":"forge-tool:zstd"}}}}});
                 // Interpret the project's rule. Only the toolchain provider is native.
                 let commands = starlark::environment::Module::with_temp_heap(|module| {
-                    let providers = module.heap().alloc(json!({}));
+                    let mut next_gc = crate::loader::GC_INTERVAL;
+                    module.set("providers", module.heap().alloc(json!({})));
                     l.commands(
                         &module,
-                        providers,
+                        &mut next_gc,
                         r,
                         &json!({"src":[input]}),
                         "",
                         &json!({"src":[{"key":dep.key,"label":dep.key,"files":[input]}]}),
                         &json!({(input):pkg(&dep.key)}),
                         &selected,
-                        |_, _| bail!("aspects unsupported on adapter rules"),
+                        |_, _, _| bail!("aspects unsupported on adapter rules"),
                     )
                 })?;
                 a["commands"] = commands["commands"].clone();

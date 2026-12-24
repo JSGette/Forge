@@ -117,7 +117,8 @@ impl Mapping<'_> {
         spec: &J,
         bindings: &J,
         actions: &J,
-    ) -> Result<J> {
+        emit: &mut dyn FnMut(J) -> Result<()>,
+    ) -> Result<()> {
         ensure!(
             list(&spec["unsupported"]).is_empty(),
             "unsupported aspect options {}",
@@ -176,9 +177,14 @@ impl Mapping<'_> {
                     json!({"actions":steps,"directories":action["directories"],"label":key,"package":pkg(key),"build_file":self.loader.packages.get(pkg(key)),"kind":rule.kind,"attrs":rule.attrs,"schema":rule.schema,
                     "files":self.files(key),"edges":self.target_inputs(rule)?,"propagate":attrs,"tools":tools}),
                 );
+                // Emit in dependency order. A whole-repository aspect can
+                // visit many thousands of rules, each with a large file set.
+                if result.len() >= 64 {
+                    emit(J::Array(std::mem::take(&mut result)))?;
+                }
             }
         }
-        Ok(J::Array(result))
+        emit(J::Array(result))
     }
 
     pub(super) fn record(

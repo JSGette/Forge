@@ -369,8 +369,7 @@ fn analyze_loaded(
     // Keep provider objects on the same heap across the topological traversal.
     starlark::environment::Module::with_temp_heap(|module| -> Result<()> {
         module.set("providers", module.heap().alloc(json!({})));
-        const GC_INTERVAL: usize = 64 << 20;
-        let mut next_gc = GC_INTERVAL;
+        let mut next_gc = loader::GC_INTERVAL;
         let planned = groups(&l, false)?;
         let total = planned.len();
         let mut last_report = std::time::Instant::now();
@@ -455,31 +454,20 @@ fn analyze_loaded(
                     }
                 }
                 let directory = exec_path(&bin_for(n), pkg(&n.key));
-                if module.heap().allocated_bytes() >= next_gc {
-                    // Starlark collects at top-level statement boundaries,
-                    // never inside eval_function. Provide a safe point between
-                    // rules, retaining providers as a module root across moves.
-                    let checkpoint = loader::parse("<analysis>", "pass\n".into())?;
-                    starlark::eval::Evaluator::new(&module)
-                        .eval_module(
-                            checkpoint,
-                            &starlark::environment::GlobalsBuilder::new().build(),
-                        )
-                        .map_err(|e| anyhow!("analysis checkpoint: {e}"))?;
-                    let live = module.heap().allocated_bytes();
-                    next_gc = live.saturating_add(GC_INTERVAL.max(live / 2));
-                }
+                loader::checkpoint(&module, &mut next_gc)?;
                 let recorded = l
                     .commands(
                         &module,
-                        module.get("providers").context("analysis providers")?,
+                        &mut next_gc,
                         n,
                         &inputs,
                         directory.trim_end_matches('/'),
                         &map.target_inputs(n)?,
                         &owners,
                         &bindings[&n.key],
-                        |field, spec| map.aspect_nodes(n, field, spec, &bindings, &actions),
+                        |field, spec, emit| {
+                            map.aspect_nodes(n, field, spec, &bindings, &actions, emit)
+                        },
                     )
                     .with_context(|| n.key.clone())?;
                 map.record(n, recorded, &mut owners, &mut a, &actions, n.key == root)

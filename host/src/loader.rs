@@ -1151,6 +1151,25 @@ pub struct Loader {
     pub watches: BTreeSet<String>,
     pub go_inputs: watches::Watches,
 }
+pub(crate) const GC_INTERVAL: usize = 64 << 20;
+
+// Starlark collects at top-level statement boundaries, not in eval_function.
+// Between calls the module must root every live value. Reacquire those values
+// afterwards, since a collection can move them.
+pub(crate) fn checkpoint(module: &Module, next: &mut usize) -> Result<()> {
+    if module.heap().allocated_bytes() >= *next {
+        Evaluator::new(module)
+            .eval_module(
+                parse("<analysis>", "pass\n".into())?,
+                &GlobalsBuilder::new().build(),
+            )
+            .map_err(|e| anyhow!("analysis checkpoint: {e}"))?;
+        let live = module.heap().allocated_bytes();
+        *next = live.saturating_add((live / 2).clamp(GC_INTERVAL, 512 << 20));
+    }
+    Ok(())
+}
+
 impl Loader {
     pub fn new(src: &Path) -> Result<Self> {
         let globals = GlobalsBuilder::extended_by(&[
@@ -1739,14 +1758,14 @@ impl Loader {
     pub fn commands<'v>(
         &self,
         module: &Module<'v>,
-        providers: Value<'v>,
+        next_gc: &mut usize,
         r: &Rule,
         inputs: &J,
         directory: &str,
         edges: &J,
         owners: &J,
         selected: &J,
-        aspect_nodes: impl Fn(&str, &J) -> Result<J>,
+        aspect_nodes: impl Fn(&str, &J, &mut dyn FnMut(J) -> Result<()>) -> Result<()>,
     ) -> Result<J> {
         let (path, func) = r.implementation.as_ref().unwrap();
         let m = self
@@ -1760,22 +1779,23 @@ impl Loader {
         {
             let h = module.heap();
             let mappings = RuleMappings(&self.resolution.maps, pkg(&r.key));
-            let mut ev = Evaluator::new(module);
-            ev.extra = Some(&mappings);
-            let variables = h.alloc({
+            let variables = {
                 let mut variables = json!(self.resolution.settings.defines);
                 variables["TARGET_CPU"] = platform::TARGET_CPU.into();
                 variables["COMPILATION_MODE"] = self.resolution.settings.mode().into();
                 variables["BINDIR"] = analysis::bin_for(r).trim_end_matches('/').into();
                 variables["GENDIR"] = variables["BINDIR"].clone();
                 variables
-            });
-            let aspect_actions = h.alloc(json!([]));
-            let mut aspects = HashMap::new();
-            if let Some(fields) = r.attrs["_forge_aspects"].as_object() {
+            };
+            module.set("aspect_actions", h.alloc(json!([])));
+            module.set("aspect_results", h.alloc(json!({})));
+            if let Some(fields) = r.attrs["_forge_aspects"]
+                .as_object()
+                .filter(|f| !f.is_empty())
+            {
+                module.set("aspect_owners", h.alloc(owners));
                 let apply = self.base.get("apply_aspect")?;
                 for (field, specs) in fields {
-                    let mut results = Vec::new();
                     for (index, spec) in list(specs).iter().enumerate() {
                         let path = s(&spec["origin"]);
                         let func = s(&spec["func"]);
@@ -1787,7 +1807,6 @@ impl Loader {
                             .1
                             .get_any_visibility(func)?
                             .0;
-                        let nodes = aspect_nodes(field, spec)?;
                         let mut params = json!({"schema":{},"values":{},"files":{},"edges":{}});
                         for (name, spec_key) in spec["inputs"].as_object().into_iter().flatten() {
                             let key = s(spec_key);
@@ -1802,30 +1821,39 @@ impl Loader {
                                 params["edges"][name] = value.clone();
                             }
                         }
-                        let args = [
-                            h.access_owned_frozen_value(&aspect),
-                            h.alloc(nodes),
-                            providers,
-                            h.alloc(owners),
-                            h.alloc(results.clone()),
-                            h.alloc(&selected["aspects"][field][index.to_string()]),
-                            aspect_actions,
-                            h.alloc(format!(
-                                "{directory}/_forge_aspects/{}",
-                                sha(serde_json::to_vec(&(&r.key, field, index))?)
-                            )),
-                            variables,
-                            Value::new_bool(!self.resolution.maps.is_empty()),
-                            h.alloc(params),
-                        ];
-                        let result = ev
-                            .eval_function(h.access_owned_frozen_value(&apply), &args, &[])
-                            .map_err(|e| anyhow!("aspect {path}%{func}: {e}"))?;
-                        results.push(result);
+                        let output_dir = format!(
+                            "{directory}/_forge_aspects/{}",
+                            sha(serde_json::to_vec(&(&r.key, field, index))?)
+                        );
+                        aspect_nodes(field, spec, &mut |nodes| {
+                            checkpoint(module, next_gc)?;
+                            let mut ev = Evaluator::new(module);
+                            ev.extra = Some(&mappings);
+                            let args = [
+                                h.access_owned_frozen_value(&aspect),
+                                h.alloc(nodes),
+                                module.get("providers").context("analysis providers")?,
+                                module.get("aspect_owners").context("aspect owners")?,
+                                module.get("aspect_results").context("aspect results")?,
+                                h.alloc(field.as_str()),
+                                h.alloc(index as i32),
+                                h.alloc(&selected["aspects"][field][index.to_string()]),
+                                module.get("aspect_actions").context("aspect actions")?,
+                                h.alloc(output_dir.as_str()),
+                                h.alloc(&variables),
+                                Value::new_bool(!self.resolution.maps.is_empty()),
+                                h.alloc(&params),
+                            ];
+                            ev.eval_function(h.access_owned_frozen_value(&apply), &args, &[])
+                                .map_err(|e| anyhow!("aspect {path}%{func}: {e}"))?;
+                            Ok(())
+                        })?;
                     }
-                    aspects.insert(field.clone(), results);
                 }
+                module.set("aspect_owners", Value::new_none());
             }
+            let mut ev = Evaluator::new(module);
+            ev.extra = Some(&mappings);
             // Only these files can be looked up by record_commands or
             // _edge_info. Copying all owners per target is quadratic.
             let mut owners_for_rule = HashMap::new();
@@ -1860,12 +1888,12 @@ impl Loader {
                 h.alloc(selected),
                 h.alloc(edges),
                 h.alloc(&r.key),
-                providers,
-                variables,
-                h.alloc(starlark::values::dict::AllocDict(aspects)),
+                module.get("providers").context("analysis providers")?,
+                h.alloc(&variables),
+                module.get("aspect_results").context("aspect results")?,
                 Value::new_bool(!self.resolution.maps.is_empty()),
                 h.alloc(r.kind.as_str()),
-                aspect_actions,
+                module.get("aspect_actions").context("aspect actions")?,
                 h.alloc(
                     self.packages
                         .get(pkg(&r.key))
@@ -1873,9 +1901,13 @@ impl Loader {
                         .unwrap_or_default(),
                 ),
             ];
-            ev.eval_function(h.access_owned_frozen_value(&run), &args, &[])
+            let result = ev
+                .eval_function(h.access_owned_frozen_value(&run), &args, &[])
                 .map_err(|e| anyhow!("{e}"))?
-                .to_json_value()
+                .to_json_value();
+            module.set("aspect_results", Value::new_none());
+            module.set("aspect_actions", Value::new_none());
+            result
         }
     }
 }

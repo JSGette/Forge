@@ -511,15 +511,18 @@ def _merge_aspect_providers(info, extra, label):
             fail("duplicate aspect provider " + str(key) + " on " + label)
         info[key] = value
 
-def apply_aspect(spec, nodes, providers, owners, previous, bindings, recorded, directory, variables, bzlmod_enabled, parameters):
-    results = {}
+def apply_aspect(spec, nodes, providers, owners, by_field, field, index, bindings, recorded, directory, variables, bzlmod_enabled, parameters):
+    previous = by_field.setdefault(field, [])
+    if len(previous) == index:
+        previous.append({})
+    results = previous[index]
     for node in nodes:
         label = node["label"]
         base = _edge_info(dict(key = label, files = node["files"], directories = node["directories"] or []), providers, owners)
         if not _matches_providers(base, spec.required):
             continue
         if spec.previous:
-            for prior in previous:
+            for prior in previous[:index]:
                 extra = prior.get(label, {})
                 if _matches_providers(extra, spec.previous):
                     _merge_aspect_providers(base, extra, label)
