@@ -64,6 +64,9 @@ impl Mapping<'_> {
                     .and_then(|r| r.attrs["_forge_original_label"].as_str())
                     .unwrap_or(provider);
                 let mut entry = json!({"key":provider,"label":visible,"spec":raw,"files":files,"source":source});
+                if let Some(rule) = self.loader.nodes.get(provider) {
+                    entry["kind"] = json!(rule.kind);
+                }
                 if !platform::MACOS && provider == "@bazel_tools//tools/osx:current_xcode_config" {
                     entry["xcode_unavailable"] = true.into();
                 }

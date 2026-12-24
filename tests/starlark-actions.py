@@ -417,3 +417,45 @@ configure = rule(implementation=_configure, attrs={"sdk":attr.label(), "src":att
     result = Path(subprocess.check_output(cmd, text=True).strip())
     assert (result / "result").read_text() == "ready\nsource\n"
 print("Canonical source and generated input paths passed")
+
+# rules_java asks for JavaPluginInfo even when no global plugins were
+# configured. The flag provider must match the one from the loaded module.
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    (src / "config.bzl").write_text("""
+Plugin = provider(fields=["runtime_deps"])
+def _options(ctx):
+    env = RunEnvironmentInfo({"LANG":"C"})
+    if env.environment != {"LANG":"C"} or env.inherited_environment:
+        fail("bad run environment")
+    internal = java_common.internal_DO_NOT_USE()
+    plugins = ctx.attr._plugins[Plugin]
+    internal.check_provider_instances([plugins], "plugins", Plugin)
+    if plugins.runtime_deps or ctx.attr._optimizer:
+        fail("unexpected configured compiler extensions")
+    opts = internal.expand_java_opts(ctx, "javacopts", tokenize=True)
+    if internal.target_kind(ctx.attr.src) != "source":
+        fail("missing Java dependency kind")
+    included = depset([ctx.file.src, ctx.file.exclude])
+    filtered = internal.get_runtime_classpath_for_archive(included, depset([ctx.file.exclude]))
+    if filtered.to_list() != [ctx.file.src]:
+        fail("wrong archive classpath")
+    ctx.actions.write(ctx.outputs.out, "|".join(opts))
+options = rule(implementation=_options, fragments=["java"], attrs={
+    "src":attr.label(allow_single_file=True),
+    "exclude":attr.label(allow_single_file=True),
+    "javacopts":attr.string_list(),
+    "out":attr.output(),
+    "_plugins":attr.label(default="@bazel_tools//tools/jdk:java_plugins_flag_alias",providers=[Plugin]),
+    "_optimizer":attr.label(default=configuration_field(fragment="java",name="java_toolchain_bytecode_optimizer")),
+})
+""")
+    (src / "src").write_text("source")
+    (src / "exclude").write_text("dependency")
+    (src / "BUILD").write_text("""load(":config.bzl","options")
+options(name="opts",src="src",exclude="exclude",out="args",javacopts=["-source 11","'-Dname=two words'","$(COMPILATION_MODE)"])
+""")
+    out = Path(subprocess.check_output([forge, "build", "//:opts", "--src", src, "--cache", src / "cache",
+        "--offline", "--adapters=none", "-c", "opt"], text=True).strip())
+    assert (out / "args").read_text() == "-source|11|-Dname=two words|opt"
+print("Java configuration tests passed")

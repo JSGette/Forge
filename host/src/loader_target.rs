@@ -11,6 +11,7 @@ use std::hash::Hash;
 #[derive(Debug, ProvidesStaticType, Trace, Allocative, NoSerialize, StarlarkPagablePanic)]
 pub(super) struct Target<'v> {
     pub label: String,
+    pub kind: String,
     pub providers: Value<'v>,
     pub files: Value<'v>,
     pub files_to_run: Value<'v>,
@@ -40,6 +41,7 @@ impl<'v> StarlarkValue<'v> for Target<'v> {
     }
     fn get_attr(&self, name: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match name {
+            "_forge_kind" => Some(heap.alloc(self.kind.as_str())),
             "files" => Some(self.files),
             "files_to_run" => Some(self.files_to_run),
             "actions" if !self.actions.is_none() => Some(self.actions),

@@ -95,7 +95,10 @@ def attribute(kind):
             default = [forge_label(str(item)) for item in default]
         elif kind == "string_keyed_label_dict" and type(default) == "dict":
             default = {key: forge_label(str(value)) for key, value in default.items()}
-        return (kind, default, kwargs.get("mandatory", False), kwargs.get("aspects", []), getattr(kwargs.get("cfg"), "_setting_transition", None))
+        spec = (kind, default, kwargs.get("mandatory", False), kwargs.get("aspects", []), getattr(kwargs.get("cfg"), "_setting_transition", None))
+        if kind == "label" and str(default).lstrip("@") == "bazel_tools//tools/jdk:java_plugins_flag_alias" and kwargs.get("providers"):
+            return spec + (kwargs["providers"][0],)
+        return spec
     return make
 
 attr = struct(**{k: attribute(k) for k in ["label", "label_list", "label_keyed_string_dict", "string_keyed_label_dict", "output", "output_list", "string", "bool", "int", "string_list", "int_list", "string_dict", "string_list_dict"]})
@@ -143,6 +146,12 @@ def rule(implementation, attrs = {}, **kwargs):
                 attrs[internal] = value
             aspect["inputs"] = names
             aspects.setdefault(field, []).append(aspect)
+    # The plugin flag alias exposes an empty JavaPluginInfo when no
+    # processors are configured. Preserve the declaring module's provider
+    # identity instead of constructing a separate builtin provider.
+    plugin_flags = {k: a[5] for k, a in attrs.items() if len(a) > 5}
+    if plugin_flags:
+        origin, func = forge_aspect_definition(struct(impl = implementation, plugin_flags = plugin_flags))
     schema = {k: a[0] for k, a in attrs.items()}
     implicit = kwargs.get("outputs") or {}
     if type(implicit) == "dict":
@@ -413,6 +422,9 @@ def _package_contains(groups, label):
 
 def _edge_info(edge, providers, owners):
     info = dict(providers.get(edge["key"], {}))
+    # With stamping disabled the workspace contributes no build properties.
+    if edge["key"] == "@bazel_tools//tools/build_defs/build_info:java_build_info":
+        info[OutputGroupInfo] = OutputGroupInfo(redacted_build_info_files = depset())
     # The built-in group contains no packages. The C++ toolchain carries
     # this provider even for targets that never disable header checks.
     if edge["key"] == "@bazel_tools//tools/build_defs/cc/whitelists/parse_headers_and_layering_check:disabling_parse_headers_and_layering_check_allowed":
@@ -438,8 +450,8 @@ def _edge_info(edge, providers, owners):
         info[DefaultInfo] = DefaultInfo(files = depset(target_files), executable = target_files[0] if edge.get("source") and len(target_files) == 1 else None, default_runfiles = _runfiles(runtime), data_runfiles = _runfiles(runtime))
     return info
 
-def _edge_target(label, info, actions = None):
-    return forge_target(label, info, getattr(info[DefaultInfo], "files", depset()), info[DefaultInfo].files_to_run, actions)
+def _edge_target(label, info, actions = None, kind = ""):
+    return forge_target(label, info, getattr(info[DefaultInfo], "files", depset()), info[DefaultInfo].files_to_run, actions, kind)
 
 def _is_tool_configuration():
     return False
@@ -502,7 +514,7 @@ def apply_aspect(spec, nodes, providers, owners, previous, bindings, recorded, d
                 info = _edge_info(edge, providers, owners)
                 if name in node["propagate"]:
                     _merge_aspect_providers(info, results.get(edge["key"], {}), edge["key"])
-                targets.append(_edge_target(edge["label"], info))
+                targets.append(_edge_target(edge["label"], info, kind = edge.get("kind", "")))
             rule_files[name] = [f for target in targets for f in target[DefaultInfo].files.to_list()]
             kind = node["schema"].get(name)
             if kind == "label_keyed_string_dict":
@@ -593,9 +605,12 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
             trees = {}
             for edge in edges.get(k, []):
                 info = _edge_info(edge, providers, owners)
+                if k in getattr(impl, "plugin_flags", {}):
+                    plugin = impl.plugin_flags[k]
+                    info[plugin] = plugin(runtime_deps = [])
                 for results in aspects.get(k, []):
                     _merge_aspect_providers(info, results.get(edge["key"], {}), edge["key"])
-                targets.append(_edge_target(edge["label"], info))
+                targets.append(_edge_target(edge["label"], info, kind = edge.get("kind", "")))
                 for f in info[DefaultInfo].files.to_list():
                     if f.is_directory:
                         trees[f.path] = f
@@ -843,7 +858,7 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
                 return
             shared_links[output.path] = command
         commands.append(command)
-    actions = struct(declare_shareable_artifact = declare_shareable_artifact, declare_directory = declare_directory, declare_symlink = declare_symlink, template_dict = template_dict, run = run, run_shell = run_shell, write = write, args = make_args, declare_file = declare_file, expand_template = expand_template, symlink = symlink)
+    actions = struct(_forge_toolchain_types = bindings.get("types", {}).keys(), declare_shareable_artifact = declare_shareable_artifact, declare_directory = declare_directory, declare_symlink = declare_symlink, template_dict = template_dict, run = run, run_shell = run_shell, write = write, args = make_args, declare_file = declare_file, expand_template = expand_template, symlink = symlink)
     ctx = struct(
         label = target,
         build_file_path = build_file_path,
@@ -855,7 +870,7 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
         version_file = file("bazel-out/volatile-status.txt", ""),
         info_file = file("bazel-out/stable-status.txt", ""),
         configuration = struct(host_path_separator = ":", default_shell_env = {}, has_separate_genfiles_directory = lambda: False, coverage_enabled = False, is_tool_configuration = _is_tool_configuration, runfiles_enabled = lambda: True, is_sibling_repository_layout = lambda: False, stamp_binaries = lambda: False),
-        fragments = struct(cpp = _cpp_fragment(variables["COMPILATION_MODE"]), proto = struct(experimental_protoc_opts = [])),
+        fragments = struct(java = _java_fragment(), cpp = _cpp_fragment(variables["COMPILATION_MODE"]), proto = struct(experimental_protoc_opts = [])),
         tokenize = forge_tokenize,
         coverage_instrumented = lambda target = None: False,
         features = [f for f in attrs["features"] if not f.startswith("-")],
@@ -879,6 +894,7 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
     if aspect_target != None:
         ctx = struct(rule = aspect_rule, **{key: getattr(ctx, key) for key in dir(ctx)})
     forge_set_subrule_context(ctx)
+    impl = getattr(impl, "impl", impl)
     result = impl(aspect_target, ctx) if aspect_target != None else impl(ctx)
     forge_set_subrule_context(None)
     if aspect_target != None:

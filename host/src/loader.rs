@@ -490,10 +490,12 @@ fn bindings(builder: &mut GlobalsBuilder) {
         files: Value<'v>,
         files_to_run: Value<'v>,
         actions: Value<'v>,
+        kind: &'v str,
         heap: starlark::values::Heap<'v>,
     ) -> anyhow::Result<Value<'v>> {
         Ok(heap.alloc_complex_no_freeze(target::Target {
             label: label.to_owned(),
+            kind: kind.to_owned(),
             providers,
             files,
             files_to_run,

@@ -33,7 +33,9 @@ def provider(doc = None, fields = None, init = None, **kwargs):
     return construct, make
 
 PackageSpecificationInfo = provider()
-RunEnvironmentInfo = provider(fields = ["environment", "inherited_environment"])
+
+def RunEnvironmentInfo(environment = {}, inherited_environment = []):
+    return struct(_forge_provider = RunEnvironmentInfo, environment = environment, inherited_environment = inherited_environment)
 
 def subrule(implementation, attrs = {}, **kwargs):
     def invoke(*args, **kw):
@@ -201,6 +203,8 @@ def _exec(exec_group = None):
     return struct(exec_group = exec_group)
 
 def configuration_field(fragment, name):
+    if fragment == "java" and name in ["java_toolchain_bytecode_optimizer", "local_java_optimization_configuration"]:
+        return None
     if fragment == "cpp":
         if name == "zipper":
             return Label("@bazel_tools//tools/zip:zipper")
@@ -355,8 +359,120 @@ apple_common = struct(
 def _google_legacy_api_enabled():
     return False
 
+def _expand_java_opts(ctx, name, tokenize, exec_paths = False):
+    result = []
+    data = getattr(ctx.attr, "data", [])
+    for value in getattr(ctx.attr, name):
+        value = ctx.expand_location(value, targets = data, short_paths = not exec_paths)
+        value = ctx.expand_make_variables(name, value, {})
+        if tokenize:
+            result.extend(ctx.tokenize(value))
+        else:
+            result.append(value)
+    return result
+
+def _check_java_providers(items, name, expected):
+    for item in items:
+        if getattr(item, "_forge_provider", None) != expected:
+            fail("unexpected provider in " + name)
+
+def _java_compile(ctx, toolchain, output, manifest, plugins, classpath, direct, bootclasspath,
+                  jvm_flags, compile_deps, javac_opts, strict_deps, label, deps_proto,
+                  generated_classes, generated_sources, headers, sources, source_jars,
+                  resources, resource_jars, classpath_resources, sourcepath, injecting_kind,
+                  enable_jspecify, direct_classpath, processor_inputs, processor_outputs):
+    builder = toolchain._javabuilder
+    runtime = toolchain.java_runtime
+    if not builder or not runtime:
+        fail("Java compilation requires a JavaBuilder and a runtime")
+    if resources or resource_jars.to_list() or classpath_resources:
+        fail("Java compilation with embedded resources is unsupported")
+    if generated_classes or generated_sources or processor_inputs or processor_outputs or plugins.plugins.processor_classes.to_list():
+        fail("Java annotation processing is unsupported")
+    jar = builder.tool.executable
+    if jar.extension != "jar":
+        fail("expected a JavaBuilder deploy jar")
+    args = ctx.actions.args()
+    args.add_all(toolchain.jvm_opt)
+    args.add_all(builder.jvm_opts)
+    args.add_all(jvm_flags)
+    args.add("-jar", jar)
+    args.add("--output", output)
+    args.add("--output_manifest_proto", manifest)
+    args.add("--native_header_output", headers)
+    outputs = [output, manifest, headers]
+    if deps_proto:
+        args.add("--output_deps_proto", deps_proto)
+        outputs.append(deps_proto)
+    args.add("--target_label", str(label))
+    if injecting_kind:
+        args.add("--injecting_rule_kind", injecting_kind)
+    args.add("--strict_java_deps", strict_deps)
+    args.add_all("--direct_dependencies", direct)
+    args.add_all("--classpath", classpath)
+    args.add_all("--sources", sources)
+    args.add_all("--source_jars", source_jars)
+    args.add_all("--sourcepath", sourcepath)
+    boot = bootclasspath.bootclasspath if bootclasspath else toolchain.bootclasspath
+    args.add_all("--bootclasspath", boot)
+    args.add_all("--deps_artifacts", compile_deps)
+    args.add("--javacopts")
+    for group in javac_opts.to_list():
+        args.add_all(ctx.tokenize(group))
+    args.add("--")
+    ctx.actions.run(
+        mnemonic = "Javac",
+        executable = runtime.java_executable_exec_path,
+        arguments = [args],
+        inputs = depset(source_jars + sourcepath, transitive = [sources, classpath, direct, boot, compile_deps]),
+        tools = [runtime.files, builder.tool, builder.data],
+        outputs = outputs,
+    )
+
+def _java_archive_classpath(jars, excluded):
+    skip = {item.path: True for item in excluded.to_list()}
+    return depset([item for item in jars.to_list() if item.path not in skip], order = "preorder")
+
+def _java_native_dirs(libraries):
+    dirs = {}
+    for library in libraries.to_list():
+        if library.dynamic_library:
+            dirs[library.dynamic_library.dirname] = True
+    return dirs.keys()
+
+def _check_java_toolchain(actions):
+    if "@bazel_tools//tools/jdk:toolchain_type" not in actions._forge_toolchain_types:
+        fail("Java actions require a declared Java toolchain")
+
 def _java_internal():
-    return struct(google_legacy_api_enabled = _google_legacy_api_enabled)
+    return struct(
+        google_legacy_api_enabled = _google_legacy_api_enabled,
+        create_compilation_action = _java_compile,
+        target_kind = lambda target: target._forge_kind,
+        check_java_toolchain_is_declared_on_rule = _check_java_toolchain,
+        collect_native_deps_dirs = _java_native_dirs,
+        get_runtime_classpath_for_archive = _java_archive_classpath,
+        expand_java_opts = _expand_java_opts,
+        check_provider_instances = _check_java_providers,
+        incompatible_java_info_merge_runtime_module_flags = lambda: True,
+    )
+
+def _java_fragment():
+    return struct(
+        default_javac_flags_depset = depset(),
+        default_jvm_opts = [],
+        generate_java_deps = lambda: False,
+        reduce_java_classpath = lambda: "OFF",
+        use_header_compilation = lambda: False,
+        use_header_compilation_direct_deps = lambda: False,
+        use_ijars = lambda: True,
+        strict_java_deps = "ERROR",
+        enforce_explicit_java_test_deps = lambda: True,
+        one_version_enforcement_level = "OFF",
+        one_version_enforcement_on_java_tests = False,
+        run_android_lint = False,
+        multi_release_deploy_jars = False,
+    )
 
 java_common = struct(internal_DO_NOT_USE = _java_internal)
 
