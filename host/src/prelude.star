@@ -300,7 +300,9 @@ def Label(x):
     if type(x) == "Label":
         return x
     if x.startswith("@") and "//" not in x:
-        return struct(workspace_name = x[1:], workspace_root = "external/" + x[1:])
+        # A repository shorthand denotes its same-named root target.
+        # Expand before mapping the apparent repository to its canonical name.
+        x = x + "//:" + x.lstrip("@")
     return forge_label_value(forge_label(x, True))
 
 def package_relative_label(x):
@@ -813,6 +815,8 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
             result["tool_runfiles"] = trees
         return result
     def run(executable, arguments = [], outputs = [], mnemonic = "Run", env = {}, inputs = [], tools = [], **kwargs):
+        if executable == None:
+            fail("missing executable for " + mnemonic)
         argv, params = flatten(arguments, outputs)
         recorded = action_inputs(inputs, [executable] + list(_as_list(tools)), params)
         recorded.update(execution(kwargs))

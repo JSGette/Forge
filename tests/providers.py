@@ -313,6 +313,8 @@ def _impl(ctx):
     return []
 other = rule(implementation=_impl, cfg=shift)
 def emit(name):
+    if Label("@other_repo") != Label("@other_repo//:other_repo"):
+        fail("repository shorthand did not resolve to a Label")
     value = Label("@other_repo//pkg:setting")
     if type(value) != "Label" or type(value) == type("strip") or value.repo_name != "other_repo":
         fail("bad label")
