@@ -385,7 +385,7 @@ configure(name="check",sdk="@fixture//:header",src="@fixture//:input.h",out="res
     (src / "rules.bzl").write_text('''
 def _configure(ctx):
     header = ctx.bin_dir.path + "/external/" + ctx.attr.sdk.label.repo_name + "/header.h"
-    ctx.actions.run_shell(inputs=ctx.files.sdk + ctx.files.src, outputs=[ctx.outputs.out],
+    ctx.actions.run_shell(tools=[ctx.files.src[0], depset(ctx.files.sdk)], outputs=[ctx.outputs.out],
         arguments=[header,ctx.outputs.out.path,"external/" + ctx.attr.src.label.repo_name + "/input.h"],
         command='root="$PWD"; mkdir sub; cd sub; cat "$root/$1" "$root/$3" > "$root/$2"')
 configure = rule(implementation=_configure, attrs={"sdk":attr.label(), "src":attr.label(), "out":attr.output()})

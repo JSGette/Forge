@@ -750,6 +750,12 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
         paths = {path(item): True for item in _as_list(inputs)}
         trees = {}
         for tool in tools:
+            # A mixed tools list can contain a depset of toolchain files
+            # alongside executable FilesToRunProviders.
+            if type(tool) == "depset":
+                for item in tool.to_list():
+                    paths[item.path] = True
+                continue
             exe = tool_path(tool)
             paths[exe] = True
             provider = tool if hasattr(tool, "_runtime") else tool_providers.get(exe)
