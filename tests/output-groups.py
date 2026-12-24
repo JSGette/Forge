@@ -215,3 +215,32 @@ filegroup(name="original", srcs=[":splitter"], output_group="sources")
     assert build("symbols") == {"debug":"symbols"}
     assert build("splitter", "--output_groups=sources") == build("original") == {"input":"original","made":"generated\n"}
 print("Forwarded defaults with output groups passed")
+
+# A tree selected via an output group keeps its type across filegroups.
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work)
+    (src / "rules.bzl").write_text('''
+def _tree(ctx):
+    out = ctx.actions.declare_directory("tree")
+    ctx.actions.run_shell(outputs=[out], arguments=[out.path], command='mkdir -p "$1" && echo value > "$1/data"')
+    return [DefaultInfo(files=depset()), OutputGroupInfo(trees=depset([out]))]
+tree = rule(implementation=_tree)
+def _check(ctx):
+    if not ctx.files.src[0].is_directory or not ctx.attr.src.files.to_list()[0].is_directory:
+        fail("tree became a regular file")
+    out = ctx.actions.declare_file("result")
+    ctx.actions.run_shell(inputs=ctx.files.src, outputs=[out], arguments=[ctx.files.src[0].path, out.path], command='cat "$1/data" > "$2"')
+    return [DefaultInfo(files=depset([out]))]
+check = rule(implementation=_check, attrs={"src":attr.label()})
+''')
+    (src / "BUILD").write_text('''
+load(":rules.bzl", "tree", "check")
+tree(name="producer")
+filegroup(name="picked", srcs=[":producer"], output_group="trees")
+filegroup(name="forwarded", srcs=[":picked"])
+check(name="reader", src=":forwarded")
+''')
+    result = subprocess.check_output([forge, "build", "//:reader", "--adapters=none", "--offline",
+                                      "--src", src, "--cache", src / "cache"], text=True)
+    assert (Path(result.strip()) / "result").read_text() == "value\n"
+print("Forwarded tree artifact tests passed")

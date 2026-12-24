@@ -61,6 +61,7 @@ struct Mapping<'a> {
     multi: HashMap<String, Vec<String>>,
     defaults: HashMap<String, Vec<String>>,
     output_groups: HashMap<String, J>,
+    directories: HashSet<String>,
     runfiles: HashMap<String, Vec<String>>,
     shared_outputs: HashMap<String, J>,
 }
@@ -319,6 +320,7 @@ fn analyze_loaded(
         multi: HashMap::new(),
         defaults: HashMap::new(),
         output_groups: HashMap::new(),
+        directories: HashSet::new(),
         runfiles: HashMap::new(),
         shared_outputs: HashMap::new(),
     };

@@ -83,6 +83,18 @@ impl Mapping<'_> {
                 if let Some(runtime) = self.runfiles.get(provider) {
                     entry["runfiles"] = json!(runtime);
                 }
+                // Native filegroups forward paths without Starlark File
+                // objects, including files selected from output groups.
+                if !self.directories.is_empty() {
+                    let trees: Vec<_> = files
+                        .iter()
+                        .chain(self.runfiles.get(provider).into_iter().flatten())
+                        .filter(|path| self.directories.contains(*path))
+                        .collect();
+                    if !trees.is_empty() {
+                        entry["directories"] = json!(trees);
+                    }
+                }
                 entries.push(entry);
             }
             info[attr] = json!(entries);
@@ -183,6 +195,7 @@ impl Mapping<'_> {
                     );
                 }
             }
+            self.directories.extend(strings(&result["directories"]));
             action["directories"] = result["directories"].take();
         }
         let mut commands = result["commands"]

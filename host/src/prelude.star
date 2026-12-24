@@ -436,8 +436,9 @@ def _edge_info(edge, providers, owners):
     if "constraint" in edge:
         info[platform_common.ConstraintValueInfo] = platform_common.ConstraintValueInfo(label = forge_label_value(edge["constraint"]))
     if DefaultInfo not in info:
-        target_files = [file(p, owners.get(p, "")) for p in edge["files"]]
-        runtime = target_files + [file(p, owners.get(p, "")) for p in edge.get("runfiles", [])]
+        trees = edge.get("directories", [])
+        target_files = [file(p, owners.get(p, ""), p in trees) for p in edge["files"]]
+        runtime = target_files + [file(p, owners.get(p, ""), p in trees) for p in edge.get("runfiles", [])]
         info[DefaultInfo] = DefaultInfo(files = depset(target_files), executable = target_files[0] if edge.get("source") and len(target_files) == 1 else None, default_runfiles = _runfiles(runtime), data_runfiles = _runfiles(runtime))
     return info
 
@@ -487,7 +488,7 @@ def apply_aspect(spec, nodes, providers, owners, previous, bindings, recorded, d
     results = {}
     for node in nodes:
         label = node["label"]
-        base = _edge_info(dict(key = label, files = node["files"]), providers, owners)
+        base = _edge_info(dict(key = label, files = node["files"], directories = node["directories"] or []), providers, owners)
         if not _matches_providers(base, spec.required):
             continue
         if spec.previous:
