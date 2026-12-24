@@ -450,6 +450,12 @@ pub fn run_steps(a: &J) -> Result<()> {
         eprintln!("{} {}", s(&step["mnemonic"]), s(&a["label"]));
         for output in strings(&step["outputs"]) {
             ensure_parent(Path::new(&output))?;
+            // A declared tree is an output directory that the tool can
+            // populate directly. An empty tree is a valid result too.
+            if list(&a["directories"]).iter().any(|v| v == &output) {
+                fs::create_dir(&output)
+                    .with_context(|| format!("creating output tree {output}"))?;
+            }
         }
         if let Some(source) = step["link"].as_str() {
             let target = env::current_dir()?.join(source);

@@ -285,7 +285,7 @@ def _make(ctx):
     tree = ctx.actions.declare_directory("tree")
     if not tree.is_directory:
         fail("tree expected")
-    ctx.actions.run_shell(outputs=[tree], command="mkdir -p $1/nested && " + ctx.attr.command, arguments=[tree.path])
+    ctx.actions.run_shell(outputs=[tree], command="mkdir $1/nested && " + ctx.attr.command, arguments=[tree.path])
     return [DefaultInfo(files=depset([tree]))]
 produce = rule(implementation=_make, attrs={"command":attr.string()})
 def _read(ctx):
