@@ -78,7 +78,9 @@ pub fn execute() -> Result<()> {
         "REAPI currently supports native genrules only"
     );
     for name in strings(&a["sources"]) {
-        let path = if let Some((repo, file)) = bzlmod::external_path(&name) {
+        let path = if let Some((repo, file)) = bzlmod::external_input(&name)
+            && a["repository_roots"][repo].is_string()
+        {
             PathBuf::from(
                 a["repository_roots"][repo]
                     .as_str()

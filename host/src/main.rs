@@ -1129,7 +1129,7 @@ fn build_target(cfg: &mut Config) -> Result<()> {
                 // entire resolution into each action scales quadratically.
                 let mut roots = std::collections::BTreeMap::new();
                 for source in list(&a["sources"]) {
-                    if let Some((repo, _)) = bzlmod::external_path(s(source))
+                    if let Some((repo, _)) = bzlmod::external_input(s(source))
                         && let Some(root) = cfg.resolved.roots.get(repo)
                     {
                         roots.insert(repo, root);

@@ -194,6 +194,8 @@ def _check(ctx):
     f = ctx.file.src
     if not f.is_source or f.owner.package != "pkg" or not f.owner.workspace_name:
         fail("bad owner " + str(f.owner))
+    if f.path != f.owner.workspace_root + "/pkg/data" or f.root.path != "":
+        fail("bad source execution path " + f.path)
     expected = "../" + f.owner.workspace_name + "/pkg/data"
     if f.short_path != expected or ctx.expand_location("$(location @alias//pkg:data)", short_paths=True) != expected:
         fail("bad short path " + f.short_path)

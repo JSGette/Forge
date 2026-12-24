@@ -69,7 +69,7 @@ genrule(name="out",srcs=["@dep//:value","@local//:value","@renamed//:value","@di
     graph = tmp / "graph.json"
     overridden = subprocess.check_output([*command, "--dump", graph, "--override_repository=direct=" + str(replacement)], text=True)
     for action in json.loads(graph.read_text())["actions"].values():
-        repos = {p.split("/")[1] for p in action["sources"] if p.startswith("_forge_external/")}
+        repos = {p.split("/")[1] for p in action["sources"] if p.startswith("external/")}
         assert set(action.get("repository_roots", {})) == repos
     assert (Path(overridden.strip()) / "result").read_text() == "archive\narchive\nhello root\nhello root\n"
     ext = src / "ext.bzl"

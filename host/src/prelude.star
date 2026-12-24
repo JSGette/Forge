@@ -328,7 +328,7 @@ def _output_root(path):
 
 def _short_path(path):
     relative = path.removeprefix(_output_root(path) + "/")
-    if path.startswith("bazel-out/forge/bin/") and relative.startswith("external/"):
+    if relative.startswith("external/"):
         return "../" + relative.removeprefix("external/")
     if relative.startswith("_forge_external/"):
         return "../" + relative.removeprefix("_forge_external/")

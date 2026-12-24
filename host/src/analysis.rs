@@ -15,14 +15,18 @@ pub(crate) fn bin_for(rule: &Rule) -> std::borrow::Cow<'static, str> {
     BIN.into()
 }
 
-// Generated paths must agree with File.root + Label.workspace_root:
+// Source and generated paths must agree with File.root + Label.workspace_root:
 // compilers use that prefix to remove the execution root from import names.
-pub(crate) fn generated_path(bin: &str, relative: &str) -> String {
+pub(crate) fn exec_path(bin: &str, relative: &str) -> String {
     if let Some(external) = relative.strip_prefix("_forge_external/") {
         format!("{bin}external/{external}")
     } else {
         format!("{bin}{relative}")
     }
+}
+
+fn source_path(key: &str) -> String {
+    exec_path("", &filename(key))
 }
 
 pub(crate) fn runfile_name(path: &str) -> Result<String> {
@@ -38,9 +42,7 @@ pub(crate) fn runfile_name(path: &str) -> Result<String> {
         relative.split('/').all(|c| !matches!(c, "" | "." | "..")),
         "invalid runfile {path}"
     );
-    if path.starts_with(BIN)
-        && let Some(file) = relative.strip_prefix("external/")
-    {
+    if let Some(file) = relative.strip_prefix("external/") {
         Ok(file.to_owned())
     } else if let Some((repo, file)) = bzlmod::external_path(relative) {
         Ok(format!("{repo}/{file}"))
@@ -78,7 +80,7 @@ fn output(n: &Rule) -> Result<String> {
         }
         _ => base.to_owned(),
     };
-    Ok(generated_path(BIN, &filename(&label(pkg(&n.key), &out))))
+    Ok(exec_path(BIN, &filename(&label(pkg(&n.key), &out))))
 }
 fn id(r: &Rule) -> String {
     let stem: String = name(&r.key)
@@ -107,7 +109,7 @@ impl Mapping<'_> {
         }
         let n = &self.loader.nodes[k];
         match n.kind.as_str() {
-            "source" => vec![filename(k)],
+            "source" => vec![source_path(k)],
             "external" => external(self.loader, k)
                 .into_iter()
                 .map(|x| format!("external/{x}"))
@@ -145,7 +147,7 @@ impl Mapping<'_> {
             for (raw, dep) in refs.iter().zip(n.edge(&attr)) {
                 let key = self.loader.resolution.remap(pkg(&n.key), raw)?;
                 locations[raw] = if self.loader.outputs.contains_key(&key) {
-                    json!([generated_path(
+                    json!([exec_path(
                         &bin_for(&self.loader.nodes[dep]),
                         &filename(&key)
                     )])
@@ -199,7 +201,7 @@ impl Mapping<'_> {
                 if let Ok(label) = self.loader.resolution.remap(pkg(&r.key), raw)
                     && self.loader.outputs.contains_key(&label)
                 {
-                    return vec![generated_path(
+                    return vec![exec_path(
                         &bin_for(&self.loader.nodes[key]),
                         &filename(&label),
                     )];
@@ -347,9 +349,9 @@ fn analyze_loaded(
         let kind = r.kind.as_str();
         targets[k] = json!({"kind":r.kind,"edges":r.edges});
         if kind == "source" {
-            owners[filename(k)] = pkg(k).into();
+            owners[source_path(k)] = pkg(k).into();
             if r.attrs["_forge_implicit_input"] != true {
-                sources.push(filename(k));
+                sources.push(source_path(k));
             }
         }
     }
@@ -392,7 +394,7 @@ fn analyze_loaded(
                                 && output.split('/').all(|c| !matches!(c, "" | "." | "..")),
                             "invalid genrule output {output}"
                         );
-                        let path = generated_path(BIN, &filename(&label(pkg(&n.key), &output)));
+                        let path = exec_path(BIN, &filename(&label(pkg(&n.key), &output)));
                         owners[&path] = pkg(&n.key).into();
                         paths.push(path);
                     }
@@ -414,7 +416,7 @@ fn analyze_loaded(
             let mut srcs: Vec<_> = group
                 .iter()
                 .filter(|x| x.kind == "source")
-                .map(|x| filename(&x.key))
+                .map(|x| source_path(&x.key))
                 .collect();
             let mut ext: Vec<_> = group
                 .iter()
@@ -439,7 +441,7 @@ fn analyze_loaded(
                         map.runfiles.insert(member.key.clone(), files);
                     }
                 }
-                let directory = generated_path(&bin_for(n), pkg(&n.key));
+                let directory = exec_path(&bin_for(n), pkg(&n.key));
                 if module.heap().allocated_bytes() >= next_gc {
                     // Starlark collects at top-level statement boundaries,
                     // never inside eval_function. Provide a safe point between
@@ -475,14 +477,14 @@ fn analyze_loaded(
                     && l.outputs.contains_key(&actual)
                     && a["output_groups"].is_object()
                 {
-                    a["default_outputs"] = json!([generated_path(BIN, &filename(&actual))]);
+                    a["default_outputs"] = json!([exec_path(BIN, &filename(&actual))]);
                 }
             }
             match n.kind.as_str() {
                 _ if n.implementation.is_some() => {}
                 "filegroup" | "sh_library" | "source" | "test_suite" => {
                     let files = if n.kind == "source" {
-                        vec![filename(&n.key)]
+                        vec![source_path(&n.key)]
                     } else if n.kind == "test_suite" {
                         strings(&inputs["tests"])
                     } else {
@@ -537,7 +539,7 @@ fn analyze_loaded(
                     }
                     for file in strings(&n.attrs["outs"]) {
                         let key = label(pkg(&n.key), &file);
-                        loc[&key] = json!([generated_path(BIN, &filename(&key))]);
+                        loc[&key] = json!([exec_path(BIN, &filename(&key))]);
                     }
                     if resolved.adapters.bazel
                         && loc
@@ -578,7 +580,7 @@ fn analyze_loaded(
                 let implicit: Vec<_> = group
                     .iter()
                     .filter(|r| r.kind == "source" && r.attrs["_forge_implicit_input"] == true)
-                    .map(|r| filename(&r.key))
+                    .map(|r| source_path(&r.key))
                     .collect();
                 if !implicit.is_empty() {
                     a["implicit_inputs"] = json!(implicit);

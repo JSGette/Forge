@@ -69,7 +69,7 @@ impl Options {
 }
 impl Resolution {
     pub fn path(&self, src: &Path, p: &str) -> PathBuf {
-        if let Some((repo, rest)) = external_path(p)
+        if let Some((repo, rest)) = external_input(p)
             && let Some(base) = self.roots.get(repo)
         {
             return base.join(rest);
@@ -152,6 +152,11 @@ impl Resolution {
             &suffix[2..]
         ))
     }
+}
+// Internal labels and BUILD watches retain the reserved package prefix.
+// File paths exposed to Starlark and staged in an execroot use external/.
+pub fn external_input(p: &str) -> Option<(&str, &str)> {
+    external_path(p).or_else(|| p.strip_prefix("external/")?.split_once('/'))
 }
 pub fn external_path(p: &str) -> Option<(&str, &str)> {
     let p = p.strip_prefix("_forge_external/")?;

@@ -101,7 +101,9 @@ fn shell(script: &str) -> Command {
 }
 impl Action {
     pub fn source(&self, p: &str) -> Result<()> {
-        if let Some((repo, file)) = bzlmod::external_path(p) {
+        if let Some((repo, file)) = bzlmod::external_input(p)
+            && self.a["repository_roots"][repo].is_string()
+        {
             let root = self.a["repository_roots"][repo]
                 .as_str()
                 .context("missing repository root")?;
@@ -324,7 +326,7 @@ pub fn genrule_script(a: &J) -> Result<String> {
     let rule_dir = if pkg.is_empty() {
         PathBuf::from(bin)
     } else {
-        PathBuf::from(analysis::generated_path(analysis::BIN, pkg))
+        PathBuf::from(analysis::exec_path(analysis::BIN, pkg))
     };
     let mut expanded = String::new();
     let mut offset = 0;
