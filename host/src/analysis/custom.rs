@@ -279,6 +279,21 @@ impl Mapping<'_> {
                     continue;
                 }
                 let dep = &actions[id];
+                // Native genrules publish their artifacts directly on the action
+                // instead of recording a list of Starlark commands. A provider
+                // may forward any of those files through a metadata-only rule.
+                if dep["kind"] == "genrule" && dep["commands"].is_null() {
+                    let outputs = if dep["outputs"].is_array() {
+                        &dep["outputs"]
+                    } else {
+                        &dep["out"]
+                    };
+                    for path in dependency_paths(outputs) {
+                        if requested.remove(path) {
+                            available.insert(path.to_owned());
+                        }
+                    }
+                }
                 for item in list(&dep["sources"]).iter().chain(
                     list(&dep["commands"])
                         .iter()

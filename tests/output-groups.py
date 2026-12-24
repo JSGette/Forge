@@ -14,6 +14,9 @@ def _produce(ctx):
     ctx.actions.write(file, "private")
     return [Artifact(file=file), DefaultInfo(files=depset())]
 produce = rule(implementation=_produce)
+def _hide(ctx):
+    return [Artifact(file=ctx.file.src), DefaultInfo(files=depset())]
+hide = rule(implementation=_hide, attrs={"src":attr.label(allow_single_file=True)})
 def _export_file(ctx):
     return [DefaultInfo(files=depset([ctx.attr.src[Artifact].file]))]
 export_file = rule(implementation=_export_file, attrs={"src":attr.label()})
@@ -109,7 +112,14 @@ test ! -e bazel-out/forge/bin/primary
 cat "$@"
 """)
     (src / "BUILD").write_text('''
-load(":rules.bzl", "flags", "generate", "read", "consume", "copy", "bundle", "relay", "collect", "produce", "export_file")
+load(":rules.bzl", "flags", "generate", "read", "consume", "copy", "bundle", "relay", "collect", "produce", "export_file", "hide")
+genrule(name="header", outs=["include/header.h"], cmd="printf header > $@")
+genrule(name="headers", outs=["two.h","three.h"], cmd="for f in $(OUTS); do printf multi > $f; done")
+hide(name="private_header",src=":header")
+hide(name="private_multi",src=":three.h")
+export_file(name="public_header",src=":private_header")
+export_file(name="public_multi",src=":private_multi")
+genrule(name="read_header", srcs=[":public_header"], outs=["read.txt"], cmd="cat $< > $@")
 produce(name="private")
 export_file(name="public",src=":private")
 genrule(name="copied_file", srcs=[":public"], outs=["copy.txt"], cmd="cp $< $@")
@@ -147,6 +157,9 @@ collect(name="collect", src=":relay")
         return {str(p.relative_to(path)): p.read_text() for p in path.rglob("*") if p.is_file()}
 
     detail = "first,left,right,shared"
+    assert files("//:public_header") == {"include/header.h": "header"}
+    assert files("//:public_multi") == {"three.h": "multi"}
+    assert files("//:read_header") == {"read.txt": "header"}
     assert files("//:public") == {"private.txt": "private"}
     assert files("//:copied_file") == {"copy.txt": "private"}
     assert files("//:flags") == {}
