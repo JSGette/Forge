@@ -221,6 +221,7 @@ impl Settings {
 }
 #[derive(ProvidesStaticType, Default)]
 struct ContextData {
+    cc_runfiles: bool,
     module: Option<(String, String)>,
     next_closure: RefCell<usize>,
     metadata: RefCell<Vec<String>>,
@@ -277,6 +278,7 @@ pub(crate) fn is_package_dir(
 struct RuleMappings<'a>(
     &'a std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
     &'a str,
+    bool,
 );
 
 // Bazel sorts object keys recursively. Extensions compare encoded declarations
@@ -727,6 +729,14 @@ fn bindings(builder: &mut GlobalsBuilder) {
             }
             None => Some(&context(eval)?.aliases),
         };
+        if let Some(label) = bzlmod::legacy_runfiles(value)
+            && match analysis {
+                Some(m) => m.2,
+                None => context(eval)?.cc_runfiles,
+            }
+        {
+            return Ok(label.to_owned());
+        }
         if let Some((alias, path)) = value.strip_prefix('@').and_then(|v| v.split_once("//"))
             && !alias.is_empty()
             && !alias.starts_with('@')
@@ -1321,6 +1331,7 @@ impl Loader {
         }
         let owner = bzlmod::external_path(p).map_or("_main", |(repo, _)| repo);
         let mut cx = ContextData {
+            cc_runfiles: self.resolution.roots.contains_key(bzlmod::CC_RUNFILES),
             module: self
                 .resolution
                 .data
@@ -1778,7 +1789,11 @@ impl Loader {
         let run = self.base.get("record_commands")?;
         {
             let h = module.heap();
-            let mappings = RuleMappings(&self.resolution.maps, pkg(&r.key));
+            let mappings = RuleMappings(
+                &self.resolution.maps,
+                pkg(&r.key),
+                self.resolution.roots.contains_key(bzlmod::CC_RUNFILES),
+            );
             let variables = {
                 let mut variables = json!(self.resolution.settings.defines);
                 variables["TARGET_CPU"] = platform::TARGET_CPU.into();

@@ -67,6 +67,77 @@ impl Options {
         })
     }
 }
+// Older C++ tools use the legacy include and namespace. Forward them to
+// the workspace's actual rules_cc library, including its runtime behavior.
+pub(crate) const CC_RUNFILES: &str = "forge+cc_runfiles";
+pub(crate) fn legacy_runfiles(request: &str) -> Option<&'static str> {
+    match request.trim_start_matches('@') {
+        "bazel_tools//tools/cpp/runfiles" | "bazel_tools//tools/cpp/runfiles:runfiles"
+            if request.starts_with('@') =>
+        {
+            Some("@@forge+cc_runfiles//tools/cpp/runfiles:runfiles")
+        }
+        _ => None,
+    }
+}
+
+fn install_cc_runfiles(cfg: &Config, r: &mut Resolution) -> Result<()> {
+    let Some(cc) = r
+        .maps
+        .get("")
+        .and_then(|m| m.get("rules_cc"))
+        .cloned()
+        .or_else(|| {
+            r.roots
+                .contains_key("rules_cc+")
+                .then(|| "rules_cc+".to_owned())
+        })
+    else {
+        return Ok(());
+    };
+    if r.prepared || r.roots.contains_key("bazel_tools") {
+        return Ok(());
+    }
+    let build = r#"load("@rules_cc//cc:cc_library.bzl", "cc_library")
+cc_library(
+    name = "runfiles",
+    hdrs = ["runfiles.h"],
+    deps = ["@rules_cc//cc/runfiles:runfiles"],
+    visibility = ["//visibility:public"],
+)
+"#;
+    let header = r#"#pragma once
+#include "rules_cc/cc/runfiles/runfiles.h"
+namespace bazel { namespace tools { namespace cpp {
+namespace runfiles = ::rules_cc::cc::runfiles;
+}}}
+"#;
+    let dir = cfg
+        .cache
+        .join("bzlmod/builtins")
+        .join(sha(format!("{build}{header}")));
+    let package = dir.join("tools/cpp/runfiles");
+    fs::create_dir_all(&package)?;
+    for (name, contents) in [("BUILD.bazel", build), ("runfiles.h", header)] {
+        let path = package.join(name);
+        if fs::read_to_string(&path).as_deref().ok() != Some(contents) {
+            let mut tmp = tempfile::NamedTempFile::new_in(&package)?;
+            std::io::Write::write_all(&mut tmp, contents.as_bytes())?;
+            tmp.persist(&path)?;
+        }
+    }
+    ensure!(
+        !r.roots.contains_key(CC_RUNFILES),
+        "reserved repository {CC_RUNFILES}"
+    );
+    r.roots.insert(CC_RUNFILES.into(), dir);
+    r.maps.insert(
+        CC_RUNFILES.into(),
+        BTreeMap::from([("rules_cc".into(), cc)]),
+    );
+    Ok(())
+}
+
 impl Resolution {
     pub fn path(&self, src: &Path, p: &str) -> PathBuf {
         if let Some((repo, rest)) = external_input(p)
@@ -91,6 +162,11 @@ impl Resolution {
         (!self.adapters.bazel && self.maps.get(owner)?.get("rules_cc")? != owner).then_some(target)
     }
     pub fn remap(&self, from: &str, request: &str) -> Result<String> {
+        if self.roots.contains_key(CC_RUNFILES)
+            && let Some(alias) = legacy_runfiles(request)
+        {
+            return self.remap(from, alias);
+        }
         if self.adapters.bazel
             && let Some(local) = bazel::remap(request)
         {
@@ -366,6 +442,7 @@ pub fn resolve(cfg: &Config) -> Result<Resolution> {
         }
         result.roots.insert(canonical, path.clone());
     }
+    install_cc_runfiles(cfg, &mut result)?;
     result.key = sha(serde_json::to_vec(&(
         cfg.adapters,
         &inputs,

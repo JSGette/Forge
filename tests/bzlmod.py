@@ -132,4 +132,20 @@ genrule(name="out",outs=["data"],cmd="echo " + feature(ACTION_NAMES.cpp_link_exe
     result = subprocess.check_output([forge, "build", "//:out", "--offline", "--adapters=none",
         "--src", src, "--cache", Path(work) / "cache"], text=True)
     assert (Path(result.strip()) / "data").read_text() == "link-from-module\n"
+    write(cc / "cc/runfiles/BUILD", 'filegroup(name="runfiles", srcs=["runfiles.h"])')
+    write(cc / "cc/runfiles/runfiles.h", "runtime header")
+    write(cc / "cc/cc_library.bzl", '''
+def _forward(ctx):
+    if ctx.label != Label("@bazel_tools//tools/cpp/runfiles"):
+        fail("legacy header label mismatch")
+    return [DefaultInfo(files=depset(ctx.files.hdrs + ctx.files.deps))]
+cc_library = rule(implementation=_forward, attrs={"hdrs":attr.label_list(allow_files=True), "deps":attr.label_list()})
+''')
+    write(src / "BUILD", '''
+genrule(name="headers", srcs=["@bazel_tools//tools/cpp/runfiles"], outs=["collected"], cmd="cat $(SRCS) > $@")
+''')
+    result = subprocess.check_output([forge, "build", "//:headers", "--offline", "--adapters=none",
+        "--src", src, "--cache", Path(work) / "cache"], text=True)
+    headers = (Path(result.strip()) / "collected").read_text()
+    assert "rules_cc/cc/runfiles/runfiles.h" in headers and "runtime header" in headers
 print("C++ module forwarding passed")
