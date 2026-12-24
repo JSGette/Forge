@@ -78,6 +78,17 @@ def repository_rule(implementation, attrs = {}, **kwargs):
         files = {}
         ops = _file_ops(files)
         create, read, execute, path, watch = ops.create, ops.read, ops.execute, ops.path, ops.watch
+        def checkout(directory):
+            if values.get("branch") or values.get("tag"):
+                fail("git_repo requires a pinned commit, not a branch or tag")
+            spec = dict(
+                path = ops.local(directory),
+                remote = values["remote"],
+                commit = values["commit"],
+                submodules = values.get("init_submodules", False) or values.get("recursive_init_submodules", False),
+            )
+            files.update(json.decode(forge_repo("git", spec)))
+            return struct(commit = values["commit"])
         def extract_archive(archive, rename_files = {}, output = "", stripPrefix = "", strip_prefix = "", type = ""):
             if stripPrefix and strip_prefix:
                 fail("conflicting strip prefixes")
@@ -141,7 +152,7 @@ def repository_rule(implementation, attrs = {}, **kwargs):
                 files[ops.local(link_name)] = files[source]
             else:
                 create(link_name, read(target), executable = False)
-        ctx = struct(watch = watch, extract = extract_archive, delete = delete, patch = apply_patch, symlink = symlink, repo_metadata = metadata, which = which, getenv = getenv, os = os, report_progress = report_progress, path = path, attr = struct(**values), name = values["name"], original_name = name, file = create, read = read, template = template, download = download, download_and_extract = extract, execute = execute)
+        ctx = struct(_forge_checkout = checkout, watch = watch, extract = extract_archive, delete = delete, patch = apply_patch, symlink = symlink, repo_metadata = metadata, which = which, getenv = getenv, os = os, report_progress = report_progress, path = path, attr = struct(**values), name = values["name"], original_name = name, file = create, read = read, template = template, download = download, download_and_extract = extract, execute = execute)
         implementation(ctx)
         forge_emit_repository("generated", dict(name = name, files = files))
     def declare(name, **options):
@@ -314,7 +325,5 @@ def workspace_and_buildfile(ctx):
         elif key == "workspace_file":
             ctx.file(path, 'workspace(name = "{}")\n'.format(ctx.name), executable = False)
 
-# A module may export both archive and git rules. Reject the operation at
-# repository evaluation, so importing an unused git recipe needs no VCS.
 def git_repo(ctx, directory):
-    fail("git_worker.git_repo is unsupported for " + ctx.name)
+    return ctx._forge_checkout(directory)

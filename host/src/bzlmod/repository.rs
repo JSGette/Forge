@@ -109,6 +109,11 @@ fn path_methods(builder: &mut starlark::environment::MethodsBuilder) {
     }
 }
 
+fn staged_link_target(name: &str, target: &str) -> Result<PathBuf> {
+    let up = PathBuf::from("../".repeat(relative(name)?.components().count() - 1));
+    Ok(up.join(relative(target)?))
+}
+
 pub fn write(cfg: &Config, dir: &Path, files: &J) -> Result<()> {
     let mut links = vec![];
     for (name, file) in files.as_object().context("repository files")? {
@@ -117,8 +122,7 @@ pub fn write(cfg: &Config, dir: &Path, files: &J) -> Result<()> {
         if let Some(target) = file["link"].as_str() {
             // Every parent is created while the tree contains no symlinks.
             // Rebase from the repository root, even for absolute package links.
-            let up = PathBuf::from("../".repeat(relative(name)?.components().count() - 1));
-            links.push((path, up.join(relative(target)?)));
+            links.push((path, staged_link_target(name, target)?));
             continue;
         }
         let data = bytes(cfg, file)?;
@@ -170,26 +174,61 @@ fn read_content(data: Vec<u8>) -> String {
     String::from_utf8(data)
         .unwrap_or_else(|err| err.into_bytes().into_iter().map(char::from).collect())
 }
-fn snapshot(root: &Path, prefix: &str, archive: Option<&str>) -> Result<J> {
+#[derive(Clone, Copy)]
+enum Snapshot<'a> {
+    Archive(&'a str),
+    Checkout,
+    Staged(&'a J),
+}
+
+fn snapshot(root: &Path, prefix: &str, input: Snapshot<'_>) -> Result<J> {
+    let checkout = matches!(input, Snapshot::Checkout);
     let mut files = json!({});
     let prefix = if prefix.is_empty() {
         PathBuf::new()
     } else {
         relative(prefix)?
     };
-    for entry in walkdir::WalkDir::new(root).sort_by_file_name() {
+    for entry in walkdir::WalkDir::new(root)
+        .sort_by_file_name()
+        .into_iter()
+        .filter_entry(|e| !checkout || e.file_name() != ".git")
+    {
         let e = entry?;
         if e.file_type().is_dir() {
             continue;
         }
         let path = prefix.join(e.path().strip_prefix(root)?);
-        // SDK archives can alias executable files. Freeze only targets within
-        // this verified archive. Command outputs must still be regular files.
-        let source = if archive.is_some() && e.file_type().is_symlink() {
+        // A patch or tool may leave a staged directory alias intact. Never
+        // accept a new or redirected link from a repository command.
+        if let Snapshot::Staged(before) = input
+            && e.file_type().is_symlink()
+        {
+            let name = path.to_str().context("repository path")?;
+            let target = before[name]["link"]
+                .as_str()
+                .context("repository outputs must be regular files")?;
+            ensure!(
+                fs::read_link(e.path())? == staged_link_target(name, target)?,
+                "repository link changed: {name}"
+            );
+            files[name] = before[name].clone();
+            continue;
+        }
+        let source = if e.file_type().is_symlink() {
             let source = e
                 .path()
                 .canonicalize()
                 .with_context(|| format!("invalid archive symlink {}", path.display()))?;
+            if checkout {
+                let rel = source
+                    .strip_prefix(root)
+                    .context("git symlink outside checkout")?;
+                ensure!(
+                    !rel.starts_with(".git"),
+                    "git symlink to repository metadata"
+                );
+            }
             if source.is_dir() && source.starts_with(root) && !e.path().starts_with(&source) {
                 // Preserve internal directory aliases without traversing
                 // them. write() creates links only after all regular files.
@@ -214,9 +253,9 @@ fn snapshot(root: &Path, prefix: &str, archive: Option<&str>) -> Result<J> {
         let executable = source.metadata()?.permissions().mode() & 0o111 != 0;
         // The extracted archive is immutable in the resolver cache. Keep a
         // reference instead of sending SDK-sized byte strings through Starlark.
-        files[path.to_str().context("repository path")?] = match archive {
-            Some(id) => json!({"archive":id,"entry":entry,"executable":executable}),
-            None => json!({"base64":STANDARD.encode(fs::read(e.path())?),"executable":executable}),
+        files[path.to_str().context("repository path")?] = match input {
+            Snapshot::Archive(id) => json!({"archive":id,"entry":entry,"executable":executable}),
+            _ => json!({"base64":STANDARD.encode(fs::read(&source)?),"executable":executable}),
         };
     }
     Ok(files)
@@ -452,6 +491,14 @@ pub fn op(
             }
             Err(last)
         }
+        "git" => {
+            let pin = json!({"remote":spec["remote"],"commit":spec["commit"]});
+            let root = reg.git(&pin, inputs)?;
+            if spec["submodules"] == true && root.join(".gitmodules").exists() {
+                bail!("git_repo submodule initialization is unsupported");
+            }
+            snapshot(&root, path, Snapshot::Checkout)
+        }
         "download" => {
             let (urls, hash) = reg.download_inputs(spec)?;
             let mut last = anyhow!("no download URLs");
@@ -498,7 +545,15 @@ pub fn op(
         }
         "extract" => {
             let root = reg.archive(spec, "", inputs)?;
-            snapshot(&root, path, root.file_name().and_then(|v| v.to_str()))
+            snapshot(
+                &root,
+                path,
+                Snapshot::Archive(
+                    root.file_name()
+                        .and_then(|v| v.to_str())
+                        .context("archive root")?,
+                ),
+            )
         }
         "extract_archive"
             if s(&spec["type"]).is_empty()
@@ -606,7 +661,7 @@ pub fn op(
                 .args(["apply", "--whitespace=nowarn", "--ignore-space-change"])
                 .arg(format!("-p{strip}"))
                 .arg(patch.canonicalize()?))?;
-            snapshot(&repo, "", None)
+            snapshot(&repo, "", Snapshot::Staged(&spec["files"]))
         }
         "execute" => {
             // Use the same private path that module_ctx.path handed out.
@@ -717,7 +772,7 @@ pub fn op(
                 String::from_utf8_lossy(&result.stderr)
             );
             sent?;
-            let files = snapshot(&repo, "", None)?;
+            let files = snapshot(&repo, "", Snapshot::Staged(&spec["files"]))?;
             Ok(
                 json!({"files":files,"return_code":result.status.code().unwrap_or(-1),"stdout":String::from_utf8_lossy(&result.stdout),"stderr":String::from_utf8_lossy(&result.stderr)}),
             )

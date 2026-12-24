@@ -85,7 +85,10 @@ genrule(name="out",srcs=["@dep//:value","@local//:value","@renamed//:value","@di
         return subprocess.check_output(["git", "-C", dep, *args], text=True).strip()
 
     git("init", "-q")
-    git("add", "BUILD", "MODULE.bazel", "value")
+    (dep / "docs").mkdir()
+    (dep / "docs/example").write_text("ok")
+    (dep / "alias").symlink_to("docs")
+    git("add", "BUILD", "MODULE.bazel", "value", "docs", "alias")
     git("-c", "user.name=Forge tests", "-c", "user.email=tests@example.invalid",
         "-c", "commit.gpgsign=false", "commit", "-qm", "Fixture")
     revision = git("rev-parse", "HEAD")
@@ -98,6 +101,37 @@ git_override(module_name="dep", remote="{dep.as_uri()}", commit="{revision}")
     (src / "BUILD").write_text('genrule(name="out",srcs=["@dep//:value"],outs=["result"],cmd="cat $(SRCS) > $@")')
     assert result() == "archive\n"
     print("Git override test passed")
+    (src / "checkout.bzl").write_text('''
+load("@bazel_tools//tools/build_defs/repo:git_worker.bzl", "git_repo")
+def _checkout(ctx):
+    state = git_repo(ctx, ctx.path("."))
+    if state.commit != ctx.attr.commit or ctx.path(".git/config").exists:
+        fail("bad checkout")
+    for _ in range(2):
+        result = ctx.execute(["cat","alias/example"])
+        if result.return_code != 0 or result.stdout != "ok":
+            fail("lost checkout alias")
+    ctx.file("BUILD", 'exports_files(["value"])')
+checkout = repository_rule(implementation=_checkout, attrs={"remote":attr.string(), "commit":attr.string()})
+''')
+    module = f'''
+module(name="demo")
+checkout = use_repo_rule("//:checkout.bzl", "checkout")
+checkout(name="dep",remote="{dep.as_uri()}",commit="{revision}")
+'''
+    (src / "MODULE.bazel").write_text(module)
+    assert result() == "archive\n"
+    (src / "MODULE.bazel").write_text(module.replace(revision, "HEAD"))
+    invalid = subprocess.run(command, capture_output=True, text=True)
+    assert invalid.returncode and "full commit ID" in invalid.stderr, invalid
+    (dep / "metadata").symlink_to(".git/config")
+    git("add", "metadata")
+    git("-c", "user.name=Forge tests", "-c", "user.email=tests@example.invalid",
+        "-c", "commit.gpgsign=false", "commit", "-qm", "Metadata symlink")
+    (src / "MODULE.bazel").write_text(module.replace(revision, git("rev-parse", "HEAD")))
+    invalid = subprocess.run(command, capture_output=True, text=True)
+    assert invalid.returncode and "git symlink to repository metadata" in invalid.stderr, invalid
+    print("Pinned git_worker test passed")
 
 # Unused repository declarations must not trigger fetches or extension execution.
 with tempfile.TemporaryDirectory() as work:
