@@ -45,10 +45,9 @@ impl Mapping<'_> {
                 let (provider, files) = if self.loader.outputs.contains_key(&requested) {
                     (
                         requested.as_str(),
-                        vec![format!(
-                            "{}{}",
-                            bin_for(&self.loader.nodes[key]),
-                            filename(&requested)
+                        vec![generated_path(
+                            &bin_for(&self.loader.nodes[key]),
+                            &filename(&requested),
                         )],
                     )
                 } else {
@@ -345,7 +344,7 @@ impl Mapping<'_> {
             .flat_map(dependency_paths)
             .collect();
         let mut producers = HashMap::new();
-        let mut prefix = format!("{}{}", bin_for(n), pkg(&n.key));
+        let mut prefix = generated_path(&bin_for(n), pkg(&n.key));
         if !prefix.ends_with('/') {
             prefix.push('/');
         }

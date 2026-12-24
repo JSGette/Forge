@@ -198,9 +198,15 @@ def _check(ctx):
     if f.short_path != expected or ctx.expand_location("$(location @alias//pkg:data)", short_paths=True) != expected:
         fail("bad short path " + f.short_path)
     header = ctx.file.header
-    if header.is_source or header.path.removeprefix(header.root.path + "/") != "pkg/include/auto.h":
+    # External include paths are formed by joining the bin and workspace roots.
+    include_dir = header.root.path + "/" + header.owner.workspace_root + "/pkg/include"
+    if header.is_source or header.root.path != ctx.bin_dir.path or header.path != include_dir + "/auto.h":
         fail("bad generated artifact root " + header.root.path)
-    ctx.actions.write(ctx.outputs.out, "ok")
+    if header.short_path != "../" + f.owner.workspace_name + "/pkg/include/auto.h":
+        fail("bad generated short path " + header.short_path)
+    ctx.actions.run_shell(inputs=[header], outputs=[ctx.outputs.out],
+                          arguments=[include_dir, ctx.outputs.out],
+                          command='printf %s "$(cat "$1/auto.h")" > "$2"')
 check = rule(implementation=_check, attrs={"src":attr.label(), "header":attr.label(), "out":attr.output()})
 ''')
     out = Path(subprocess.check_output([forge, "build", "//:probe", "--src", src,

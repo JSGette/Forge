@@ -328,6 +328,8 @@ def _output_root(path):
 
 def _short_path(path):
     relative = path.removeprefix(_output_root(path) + "/")
+    if path.startswith("bazel-out/forge/bin/") and relative.startswith("external/"):
+        return "../" + relative.removeprefix("external/")
     if relative.startswith("_forge_external/"):
         return "../" + relative.removeprefix("_forge_external/")
     return relative
@@ -337,8 +339,6 @@ def file(p, owner, directory = False):
     short = _short_path(p)
     base = p.split("/")[-1]
     root = _output_root(p)
-    if root and p.startswith(root + "/_forge_external/"):
-        root += "/_forge_external/" + p.removeprefix(root + "/_forge_external/").partition("/")[0]
     return struct(
         _forge_file = True,
         root = struct(path = root),
@@ -349,7 +349,7 @@ def file(p, owner, directory = False):
         extension = base.rpartition(".")[2] if "." in base else "",
         is_source = not p.startswith("bazel-out/forge/bin/"),
         is_directory = directory,
-        owner = struct(package = package, workspace_name = repo, repo_name = repo, workspace_root = "_forge_external/" + repo if repo else ""),
+        owner = struct(package = package, workspace_name = repo, repo_name = repo, workspace_root = "external/" + repo if repo else ""),
     )
 
 def path(x):

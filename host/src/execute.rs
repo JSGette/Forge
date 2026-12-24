@@ -324,7 +324,7 @@ pub fn genrule_script(a: &J) -> Result<String> {
     let rule_dir = if pkg.is_empty() {
         PathBuf::from(bin)
     } else {
-        Path::new(bin).join(pkg)
+        PathBuf::from(analysis::generated_path(analysis::BIN, pkg))
     };
     let mut expanded = String::new();
     let mut offset = 0;

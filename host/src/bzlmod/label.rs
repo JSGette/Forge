@@ -52,12 +52,9 @@ impl<'v> StarlarkValue<'v> for TagLabel {
                 if repo.is_empty() {
                     ""
                 } else {
-                    let root = if owner.starts_with("@@") {
-                        "_forge_external"
-                    } else {
-                        "external"
-                    };
-                    return Some(heap.alloc(format!("{root}/{repo}")));
+                    // Starlark labels use the public execution-root spelling
+                    // for canonical and apparent repository names alike.
+                    return Some(heap.alloc(format!("external/{repo}")));
                 }
             }
             "name" => target,

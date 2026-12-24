@@ -15,6 +15,16 @@ pub(crate) fn bin_for(rule: &Rule) -> std::borrow::Cow<'static, str> {
     BIN.into()
 }
 
+// Generated paths must agree with File.root + Label.workspace_root:
+// compilers use that prefix to remove the execution root from import names.
+pub(crate) fn generated_path(bin: &str, relative: &str) -> String {
+    if let Some(external) = relative.strip_prefix("_forge_external/") {
+        format!("{bin}external/{external}")
+    } else {
+        format!("{bin}{relative}")
+    }
+}
+
 pub(crate) fn runfile_name(path: &str) -> Result<String> {
     let relative = path.strip_prefix(BIN).unwrap_or(path);
     let relative = relative
@@ -28,7 +38,11 @@ pub(crate) fn runfile_name(path: &str) -> Result<String> {
         relative.split('/').all(|c| !matches!(c, "" | "." | "..")),
         "invalid runfile {path}"
     );
-    if let Some((repo, file)) = bzlmod::external_path(relative) {
+    if path.starts_with(BIN)
+        && let Some(file) = relative.strip_prefix("external/")
+    {
+        Ok(file.to_owned())
+    } else if let Some((repo, file)) = bzlmod::external_path(relative) {
         Ok(format!("{repo}/{file}"))
     } else {
         Ok(format!("_main/{relative}"))
@@ -64,7 +78,7 @@ fn output(n: &Rule) -> Result<String> {
         }
         _ => base.to_owned(),
     };
-    Ok(format!("{BIN}{}", filename(&label(pkg(&n.key), &out))))
+    Ok(generated_path(BIN, &filename(&label(pkg(&n.key), &out))))
 }
 fn id(r: &Rule) -> String {
     let stem: String = name(&r.key)
@@ -131,10 +145,9 @@ impl Mapping<'_> {
             for (raw, dep) in refs.iter().zip(n.edge(&attr)) {
                 let key = self.loader.resolution.remap(pkg(&n.key), raw)?;
                 locations[raw] = if self.loader.outputs.contains_key(&key) {
-                    json!([format!(
-                        "{}{}",
-                        bin_for(&self.loader.nodes[dep]),
-                        filename(&key)
+                    json!([generated_path(
+                        &bin_for(&self.loader.nodes[dep]),
+                        &filename(&key)
                     )])
                 } else {
                     json!(self.files(dep))
@@ -186,10 +199,9 @@ impl Mapping<'_> {
                 if let Ok(label) = self.loader.resolution.remap(pkg(&r.key), raw)
                     && self.loader.outputs.contains_key(&label)
                 {
-                    return vec![format!(
-                        "{}{}",
-                        bin_for(&self.loader.nodes[key]),
-                        filename(&label)
+                    return vec![generated_path(
+                        &bin_for(&self.loader.nodes[key]),
+                        &filename(&label),
                     )];
                 }
                 let mut files = self.files(key);
@@ -380,7 +392,7 @@ fn analyze_loaded(
                                 && output.split('/').all(|c| !matches!(c, "" | "." | "..")),
                             "invalid genrule output {output}"
                         );
-                        let path = format!("{BIN}{}", filename(&label(pkg(&n.key), &output)));
+                        let path = generated_path(BIN, &filename(&label(pkg(&n.key), &output)));
                         owners[&path] = pkg(&n.key).into();
                         paths.push(path);
                     }
@@ -427,7 +439,7 @@ fn analyze_loaded(
                         map.runfiles.insert(member.key.clone(), files);
                     }
                 }
-                let directory = format!("{}{}", bin_for(n), pkg(&n.key));
+                let directory = generated_path(&bin_for(n), pkg(&n.key));
                 if module.heap().allocated_bytes() >= next_gc {
                     // Starlark collects at top-level statement boundaries,
                     // never inside eval_function. Provide a safe point between
@@ -463,7 +475,7 @@ fn analyze_loaded(
                     && l.outputs.contains_key(&actual)
                     && a["output_groups"].is_object()
                 {
-                    a["default_outputs"] = json!([format!("{BIN}{}", filename(&actual))]);
+                    a["default_outputs"] = json!([generated_path(BIN, &filename(&actual))]);
                 }
             }
             match n.kind.as_str() {
@@ -525,7 +537,7 @@ fn analyze_loaded(
                     }
                     for file in strings(&n.attrs["outs"]) {
                         let key = label(pkg(&n.key), &file);
-                        loc[&key] = json!([format!("{BIN}{}", filename(&key))]);
+                        loc[&key] = json!([generated_path(BIN, &filename(&key))]);
                     }
                     if resolved.adapters.bazel
                         && loc

@@ -118,9 +118,17 @@ local_path_override(module_name="fixture",path="dep")
     (dep / "owner.bzl").write_text("""
 Owner = provider(fields=["label"])
 def _owner(ctx):
-    if ctx.label.workspace_root != "_forge_external/" + ctx.label.repo_name:
+    if ctx.label.workspace_root != "external/" + ctx.label.repo_name:
         fail("bad canonical workspace root", ctx.label.workspace_root)
-    return [Owner(label=ctx.label)]
+    artifact = ctx.actions.declare_file("generated")
+    if artifact.root.path != ctx.bin_dir.path or artifact.owner.workspace_root != ctx.label.workspace_root:
+        fail("mismatched external file roots")
+    if artifact.path != ctx.bin_dir.path + "/" + ctx.label.workspace_root + "/generated":
+        fail("bad external execution path", artifact.path)
+    if not artifact.short_path.startswith(ctx.label.workspace_root.replace("external/", "../") + "/"):
+        fail("invalid external short path")
+    ctx.actions.write(artifact, "test")
+    return [Owner(label=ctx.label), DefaultInfo(files=depset())]
 owner = rule(implementation=_owner)
 """)
     (dep / "BUILD").write_text('''load(":owner.bzl", "owner")
