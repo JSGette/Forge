@@ -1257,6 +1257,15 @@ fn build_target(cfg: &mut Config) -> Result<()> {
         }
         return Ok(());
     }
+    // Large analyses can leave gigabytes of free pages in the allocator
+    // while compilers compete for the same memory limit.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if cfg.discard_intermediates {
+        // SAFETY: malloc_trim is thread-safe and takes only a padding size.
+        unsafe {
+            libc::malloc_trim(0);
+        }
+    }
     telemetry::phase("forge.execution");
     let system = if cfg!(target_os = "linux") && Path::new("/var/lib/dpkg/status").is_file() {
         index.digest(&[PathBuf::from("/var/lib/dpkg/status")], "")?
