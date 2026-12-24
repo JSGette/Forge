@@ -254,6 +254,15 @@ params = rule(implementation=_params)
     out = Path(subprocess.check_output([forge, "build", "//:p", *opts], text=True).strip())
     assert (out / "result").read_bytes() == b"--name\na b\n\nend\n"
     assert not list(out.rglob("*.params-*"))
+    rule = src / "params.bzl"
+    rule.write_text(rule.read_text().replace(
+        'args.set_param_file_format("multiline").add("--name", "a b").add_all(["", "end"])',
+        """args.add_all(["out/p+kg/file.crf", ".lib,.so", "foo=bar", "", "a b", "a'b", "$HOME"])""",
+    ))
+    out = Path(subprocess.check_output([forge, "build", "//:p", *opts], text=True).strip())
+    assert (out / "result").read_text().splitlines() == [
+        "out/p+kg/file.crf", ".lib,.so", "foo=bar", "''", "'a b'", r"'a'\''b'", "'$HOME'",
+    ]
 print("Parameter file tests passed")
 
 with tempfile.TemporaryDirectory() as work:

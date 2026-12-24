@@ -739,7 +739,7 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
             param = declare_file(outputs[0].basename + ".params-" + str(i), sibling = outputs[0])
             words = arg.items
             if opts["format"] == "shell":
-                words = ["'" + w.replace("'", "'\\''") + "'" for w in words]
+                words = [forge_shell_quote(w) for w in words]
             commands.append(dict(mnemonic = "Write", text = "".join([w + "\n" for w in words]), executable = False, outputs = [param.path]))
             params.append(param.path)
             argv.append(opts["pattern"] % param.path)

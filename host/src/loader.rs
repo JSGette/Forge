@@ -417,6 +417,17 @@ pub(crate) fn shared_bindings(builder: &mut GlobalsBuilder) {
     fn forge_hashable(value: Value) -> anyhow::Result<bool> {
         Ok(value.get_hashed().is_ok())
     }
+    fn forge_shell_quote(value: &str) -> anyhow::Result<String> {
+        // Response file readers can consume safe path arguments verbatim.
+        if !value.is_empty()
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"@%_+=:,./-".contains(&b))
+        {
+            return Ok(value.to_owned());
+        }
+        Ok(format!("'{}'", value.replace('\'', "'\\''")))
+    }
     fn forge_tokenize(value: &str) -> anyhow::Result<Vec<String>> {
         shlex::split(value).context("invalid token quoting")
     }
