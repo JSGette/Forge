@@ -14,7 +14,7 @@ pub(super) struct Target<'v> {
     pub kind: String,
     pub providers: Value<'v>,
     pub files: Value<'v>,
-    pub files_to_run: Value<'v>,
+    pub default_info: Value<'v>,
     pub actions: Value<'v>,
 }
 impl std::fmt::Display for Target<'_> {
@@ -43,7 +43,9 @@ impl<'v> StarlarkValue<'v> for Target<'v> {
         match name {
             "_forge_kind" => Some(heap.alloc(self.kind.as_str())),
             "files" => Some(self.files),
-            "files_to_run" => Some(self.files_to_run),
+            "files_to_run" | "default_runfiles" | "data_runfiles" => {
+                self.default_info.get_attr(name, heap).ok().flatten()
+            }
             "actions" if !self.actions.is_none() => Some(self.actions),
             "label" => {
                 Some(heap.alloc_simple(crate::bzlmod::label::TagLabel::from_target(&self.label)))
@@ -52,7 +54,13 @@ impl<'v> StarlarkValue<'v> for Target<'v> {
         }
     }
     fn dir_attr(&self) -> Vec<String> {
-        let mut names = vec!["files".into(), "files_to_run".into(), "label".into()];
+        let mut names = vec![
+            "data_runfiles".into(),
+            "default_runfiles".into(),
+            "files".into(),
+            "files_to_run".into(),
+            "label".into(),
+        ];
         if !self.actions.is_none() {
             names.push("actions".into());
         }

@@ -123,9 +123,13 @@ cat "$RUNFILES_DIR/_main/tool/alias"
     if runtime.empty_filenames.to_list() != ["lib/sub/__init__.py"]:
         fail("bad implicit Python packages")
     merged = ctx.runfiles(files=[ctx.file.src,alias]).merge_all([runtime])
-    return [DefaultInfo(files=depset([other, f]), executable=f, runfiles=merged)]
+    return [DefaultInfo(files=depset([other, f]), executable=f, default_runfiles=merged, data_runfiles=ctx.runfiles(files=[ctx.file.src]))]
 make_tool = rule(implementation=_tool, executable=True, attrs={"src":attr.label(allow_single_file=True), "dest":attr.string(), "modules":attr.label_list(allow_files=True, default=["lib/__init__.py","lib/sub/main.py"])})
 def _use(ctx):
+    default = ctx.attr.tool.default_runfiles.files.to_list()
+    data = ctx.attr.tool.data_runfiles.files.to_list()
+    if len(data) != 1 or len(default) <= len(data) or data[0] not in default:
+        fail("target must expose separate default and data runfiles")
     if ctx.attr.tool.files_to_run.executable.path != ctx.executable.tool.path:
         fail("missing executable on target")
     ctx.actions.run(executable=ctx.executable.tool, outputs=[ctx.outputs.out], arguments=[ctx.outputs.out])

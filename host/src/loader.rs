@@ -488,7 +488,7 @@ fn bindings(builder: &mut GlobalsBuilder) {
         label: &str,
         providers: Value<'v>,
         files: Value<'v>,
-        files_to_run: Value<'v>,
+        default_info: Value<'v>,
         actions: Value<'v>,
         kind: &'v str,
         heap: starlark::values::Heap<'v>,
@@ -498,7 +498,7 @@ fn bindings(builder: &mut GlobalsBuilder) {
             kind: kind.to_owned(),
             providers,
             files,
-            files_to_run,
+            default_info,
             actions,
         }))
     }

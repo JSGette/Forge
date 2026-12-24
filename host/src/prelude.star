@@ -470,7 +470,7 @@ def _edge_info(edge, providers, owners):
     return info
 
 def _edge_target(label, info, actions = None, kind = ""):
-    return forge_target(label, info, getattr(info[DefaultInfo], "files", depset()), info[DefaultInfo].files_to_run, actions, kind)
+    return forge_target(label, info, getattr(info[DefaultInfo], "files", depset()), info[DefaultInfo], actions, kind)
 
 def _is_tool_configuration():
     return False
