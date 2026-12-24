@@ -203,6 +203,9 @@ def _exec(exec_group = None):
     return struct(exec_group = exec_group)
 
 def configuration_field(fragment, name):
+    if (fragment, name) == ("coverage", "output_generator"):
+        # Non-instrumented builds have no LCOV merger.
+        return None
     if fragment == "java" and name in ["java_toolchain_bytecode_optimizer", "local_java_optimization_configuration"]:
         return None
     if fragment == "cpp":

@@ -13,6 +13,8 @@ with tempfile.TemporaryDirectory() as work:
     (pkg / "helper.sh").write_text("#!/bin/sh\ncat pkg/word\n")
     (pkg / "test.bzl").write_text('''
 def _check_impl(ctx):
+    if ctx.configuration.coverage_enabled or ctx.attr._lcov_merger:
+        fail("unexpected coverage tool")
     exe = ctx.actions.declare_file(ctx.label.name + ".sh")
     marker = ctx.actions.declare_file("extra/" + ctx.label.name)
     ctx.actions.write(marker, ctx.attr.name)
@@ -29,6 +31,7 @@ echo "$(cat "$1") $(cat pkg/generated) $(cat pkg/extra/$2) $MODE"
     return DefaultInfo(executable=exe, runfiles=files)
 
 check_test = rule(implementation=_check_impl, test=True, attrs={
+    "_lcov_merger":attr.label(default=configuration_field(fragment="coverage", name="output_generator"), executable=True, cfg="exec"),
     "word":attr.label(allow_single_file=True), "data":attr.label_list(allow_files=True)})
 def _invalid_impl(ctx):
     ctx.actions.write(ctx.outputs.out, "not a test")
