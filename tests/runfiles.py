@@ -126,6 +126,9 @@ cat "$RUNFILES_DIR/_main/tool/alias"
     return [DefaultInfo(files=depset([other, f]), executable=f, default_runfiles=merged, data_runfiles=ctx.runfiles(files=[ctx.file.src]))]
 make_tool = rule(implementation=_tool, executable=True, attrs={"src":attr.label(allow_single_file=True), "dest":attr.string(), "modules":attr.label_list(allow_files=True, default=["lib/__init__.py","lib/sub/main.py"])})
 def _use(ctx):
+    collected = ctx.runfiles(collect_default=True).files.to_list()
+    if [f.path for f in collected] != ["lib/__init__.py"]:
+        fail("expected only data files in the runtime: " + str(collected))
     default = ctx.attr.tool.default_runfiles.files.to_list()
     data = ctx.attr.tool.data_runfiles.files.to_list()
     if len(data) != 1 or len(default) <= len(data) or data[0] not in default:
@@ -133,7 +136,11 @@ def _use(ctx):
     if ctx.attr.tool.files_to_run.executable.path != ctx.executable.tool.path:
         fail("missing executable on target")
     ctx.actions.run(executable=ctx.executable.tool, outputs=[ctx.outputs.out], arguments=[ctx.outputs.out])
-use = rule(implementation=_use, attrs={"tool":attr.label(executable=True,cfg="exec"), "out":attr.output()})
+use = rule(implementation=_use, attrs={
+    "tool":attr.label(executable=True,cfg="exec"), "out":attr.output(),
+    "srcs":attr.label_list(allow_files=True, default=["lib/sub/main.py"]),
+    "data":attr.label_list(allow_files=True, default=["lib/__init__.py"]),
+})
 ''')
     (src / "BUILD").write_text('''load(":rules.bzl", "make_tool", "use")
 make_tool(name="tool",src="seed",dest="../seed")

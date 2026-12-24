@@ -755,7 +755,9 @@ def record_commands(impl, schema, values, inputs, directory, pkg, owners, bindin
                     if name == "data" or collect_data:
                         transitive.append(info.data_runfiles.files)
                         empty.append(info.data_runfiles.empty_filenames)
-                    if name != "data" and collect_default:
+                    # A raw source in srcs/deps is a build input. Collecting
+                    # it alongside the executable can shadow its runfile path.
+                    if name != "data" and collect_default and dep._forge_kind != "source":
                         transitive.append(info.default_runfiles.files)
                         empty.append(info.default_runfiles.empty_filenames)
         return _runfiles(files, depset(transitive = transitive), depset(transitive = empty))
