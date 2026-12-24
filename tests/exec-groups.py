@@ -82,6 +82,25 @@ empty(name="plain",out="simple",constraints=[":one",":two"])
     assert step["execution_platform"] == "//:second" and step["exec_group"] == "link"
     assert (run("plain") / "simple").read_text() == "False,False"
     assert (run("plain", None, "--platforms=//:second") / "simple").read_text() == "False,True"
+    # The same registration alias can match one configuration and miss another.
+    with (src / "defs.bzl").open("a") as out:
+        out.write('''
+def _set_flavor(settings, attr):
+    return {"//:flavor": attr.variant}
+_set = transition(implementation=_set_flavor, inputs=[], outputs=["//:flavor"])
+def _pick(ctx):
+    ctx.actions.write(ctx.outputs.out, ctx.toolchains["//:type"].text)
+pick = rule(implementation=_pick, cfg=_set, toolchains=["//:type"],
+            attrs={"variant":attr.string(), "out":attr.output()})
+''')
+    build.write_text('load(":defs.bzl","pick")\n' + declarations + '''
+pick(name="auto_pick",variant="auto",out="auto.txt")
+pick(name="other_pick",variant="other",out="other.txt")
+filegroup(name="picks",srcs=[":auto_pick",":other_pick"])
+''')
+    picks = run("picks")
+    assert (picks / "auto.txt").read_text() == "A"
+    assert (picks / "other.txt").read_text() == "B"
     # ConstraintValueInfo exposes canonical Starlark labels for external values.
     dep = src / "hardware"
     dep.mkdir()

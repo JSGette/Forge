@@ -190,20 +190,24 @@ fn matches(l: &mut Loader, r: &Rule, field: &str, values: &Constraints) -> Resul
 #[derive(Default)]
 struct SelectionCache {
     selections: HashMap<Vec<u8>, J>,
-    registrations: HashMap<String, Vec<(String, Rule)>>,
+    registrations: Registrations,
+    settings: HashMap<Vec<u8>, bool>,
 }
 
-impl SelectionCache {
-    fn registrations(&mut self, l: &mut Loader, pattern: &str) -> Result<&[(String, Rule)]> {
-        if !self.registrations.contains_key(pattern) {
+#[derive(Default)]
+struct Registrations(HashMap<String, Vec<(String, Rule)>>);
+
+impl Registrations {
+    fn expand(&mut self, l: &mut Loader, pattern: &str) -> Result<&[(String, Rule)]> {
+        if !self.0.contains_key(pattern) {
             let mut rules = Vec::new();
             for rule in expand(l, pattern, "toolchain")? {
                 let ty = toolchain_type(l, &rule.key, s(&rule.attrs["toolchain_type"]))?;
                 rules.push((ty, rule));
             }
-            self.registrations.insert(pattern.to_owned(), rules);
+            self.0.insert(pattern.to_owned(), rules);
         }
-        Ok(&self.registrations[pattern])
+        Ok(&self.0[pattern])
     }
 }
 
@@ -302,7 +306,7 @@ fn select_group(
                     || pattern.starts_with("//bazel/toolchains/llvm_bpf:")
                     || l.resolution.extra.contains(pattern)
                 {
-                    for (ty, rule) in cache.registrations(l, pattern)? {
+                    for (ty, rule) in cache.registrations.expand(l, pattern)? {
                         if !requested.iter().any(|(_, k)| k == ty)
                             || !matches(l, rule, "target_compatible_with", &constraints)?
                         {
@@ -311,16 +315,26 @@ fn select_group(
                         let mut compatible = true;
                         for setting in strings(&rule.attrs["target_settings"]) {
                             let setting = key(l, &rule.key, &setting)?;
-                            let config = get(l, &setting)?;
-                            ensure!(
-                                matches!(config.kind.as_str(), "config_setting" | "alias"),
-                                "unsupported target setting {setting}"
-                            );
-                            compatible &= l.matches_setting(
-                                from,
-                                config,
-                                constraints.values().cloned().collect(),
-                            )?;
+                            // A setting alias can force reevaluation of its entire
+                            // package. Its result depends on the configured flags
+                            // and target constraints, not the requesting package.
+                            let condition =
+                                serde_json::to_vec(&(&setting, l.flags_for(from), &constraints))?;
+                            compatible = match cache.settings.entry(condition) {
+                                std::collections::hash_map::Entry::Occupied(value) => *value.get(),
+                                std::collections::hash_map::Entry::Vacant(slot) => {
+                                    let config = get(l, &setting)?;
+                                    ensure!(
+                                        matches!(config.kind.as_str(), "config_setting" | "alias"),
+                                        "unsupported target setting {setting}"
+                                    );
+                                    *slot.insert(l.matches_setting(
+                                        from,
+                                        config,
+                                        constraints.values().cloned().collect(),
+                                    )?)
+                                }
+                            };
                             if !compatible {
                                 break;
                             }
