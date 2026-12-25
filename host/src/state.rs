@@ -25,39 +25,63 @@ fn checked_entry(p: impl AsRef<Path>) -> Option<Vec<u8>> {
 
 // save_graph writes the validation fields before the potentially multi-GB
 // payload. Stop deserializing on the first miss, including a changed driver.
-fn cached_graph(path: &Path, profile: &J, cfg: &Config) -> Option<J> {
+fn cached_graph(path: &Path, profile: &J, cfg: &mut Config) -> Option<J> {
     use serde::de::{Deserializer, Error, MapAccess, Visitor};
-    struct Snapshot<'a>(&'a J, &'a Config);
+    struct Snapshot<'a>(&'a J, &'a Config, &'a mut Option<bzlmod::Resolution>);
     impl<'de> Visitor<'de> for Snapshot<'_> {
         type Value = J;
         fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
             f.write_str("analysis snapshot")
         }
         fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<J, M::Error> {
-            let Self(profile, cfg) = self;
-            let path = |p: &str| cfg.resolved.path(&cfg.src, p);
-            for field in ["profile", "sources", "watches", "graph"] {
-                if map.next_key::<String>()?.as_deref() != Some(field) {
-                    return Err(M::Error::missing_field(field));
+            let Self(profile, cfg, restored) = self;
+            let mut field = |name| -> Result<J, M::Error> {
+                if map.next_key::<String>()?.as_deref() != Some(name) {
+                    return Err(M::Error::missing_field(name));
                 }
-                let value = map.next_value::<J>()?;
-                let valid = match field {
-                    "profile" => value == *profile,
-                    "sources" => value.as_array().is_some_and(|sources| {
-                        sources
-                            .iter()
-                            .all(|p| p.as_str().is_some_and(|p| path(p).is_file()))
-                    }),
-                    "watches" => value
-                        .as_object()
-                        .is_some_and(|w| w.iter().all(|(p, rec)| unchanged(&path(p), rec))),
-                    _ => return Ok(value),
-                };
-                if !valid {
-                    return Err(M::Error::custom("stale analysis snapshot"));
-                }
+                map.next_value()
+            };
+            let stale = || M::Error::custom("stale analysis snapshot");
+            let saved = field("profile")?;
+            let replay = saved != *profile;
+            if replay && (saved["initial"] != *profile || cfg.resolved.discovery.is_some()) {
+                return Err(stale());
             }
-            unreachable!()
+            let sources = field("sources")?;
+            let sources = sources.as_array().ok_or_else(stale)?;
+            let watches = field("watches")?;
+            let watches = watches.as_object().ok_or_else(stale)?;
+            // Reject edits in the workspace before requesting any repositories.
+            // External paths can only be checked after their roots are known.
+            let valid = |resolution: &bzlmod::Resolution, external: Option<bool>| {
+                let skip = |p: &str| {
+                    external.is_some_and(|want| bzlmod::external_input(p).is_some() != want)
+                };
+                sources.iter().all(|v| {
+                    v.as_str()
+                        .is_some_and(|p| skip(p) || resolution.path(&cfg.src, p).is_file())
+                }) && watches
+                    .iter()
+                    .all(|(p, rec)| skip(p) || unchanged(&resolution.path(&cfg.src, p), rec))
+            };
+            if !valid(&cfg.resolved, replay.then_some(false)) {
+                return Err(stale());
+            }
+            if replay {
+                let candidate = cfg
+                    .resolved
+                    .replay(
+                        cfg,
+                        saved["requests"].as_array().ok_or_else(stale)?,
+                        saved["resolved"].as_str().ok_or_else(stale)?,
+                    )
+                    .ok_or_else(stale)?;
+                if !valid(&candidate, Some(true)) {
+                    return Err(stale());
+                }
+                *restored = Some(candidate);
+            }
+            field("graph")
         }
     }
     let buf = checked_entry(path)?;
@@ -68,8 +92,14 @@ fn cached_graph(path: &Path, profile: &J, cfg: &Config) -> Option<J> {
         Box::new(body)
     };
     let mut de = serde_json::Deserializer::from_reader(std::io::BufReader::new(reader));
-    let graph = de.deserialize_map(Snapshot(profile, cfg)).ok()?;
+    let mut restored = None;
+    let graph = de
+        .deserialize_map(Snapshot(profile, cfg, &mut restored))
+        .ok()?;
     de.end().ok()?;
+    if let Some(resolution) = restored {
+        cfg.resolved = resolution;
+    }
     Some(graph)
 }
 
@@ -402,7 +432,12 @@ pub fn graph(cfg: &mut Config) -> Result<J> {
         return Ok(graph);
     }
     let (g, watches, sources) = analysis::analyze(cfg, &version)?;
-    profile[0] = json!(cfg.resolved.key);
+    if let Some((initial, requests)) = &cfg.resolved.discovery {
+        profile[0] = json!(initial);
+        profile = json!({"initial":profile, "requests":requests, "resolved":cfg.resolved.key});
+    } else {
+        profile[0] = json!(cfg.resolved.key);
+    }
     let mut watch = json!({});
     for k in watches {
         watch[&k] = snapshot(&cfg.resolved.path(&cfg.src, &k))?
@@ -503,7 +538,7 @@ mod tests {
     fn graph_validates_metadata_before_loading_actions() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("graph");
-        let cfg = Config {
+        let mut cfg = Config {
             src: dir.path().to_owned(),
             ..Default::default()
         };
@@ -512,12 +547,18 @@ mod tests {
         let record = json!({"profile":profile, "sources":["input"], "watches":{}, "graph":graph});
         fs::write(dir.path().join("input"), "")?;
         publish(&path, &record)?;
-        assert_eq!(cached_graph(&path, &profile, &cfg).as_ref(), Some(&graph));
+        assert_eq!(
+            cached_graph(&path, &profile, &mut cfg).as_ref(),
+            Some(&graph)
+        );
         save_graph(&path, &record)?;
-        assert_eq!(cached_graph(&path, &profile, &cfg).as_ref(), Some(&graph));
-        assert!(cached_graph(&path, &json!(["other"]), &cfg).is_none());
+        assert_eq!(
+            cached_graph(&path, &profile, &mut cfg).as_ref(),
+            Some(&graph)
+        );
+        assert!(cached_graph(&path, &json!(["other"]), &mut cfg).is_none());
         fs::remove_file(dir.path().join("input"))?;
-        assert!(cached_graph(&path, &profile, &cfg).is_none());
+        assert!(cached_graph(&path, &profile, &mut cfg).is_none());
         Ok(())
     }
 

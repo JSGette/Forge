@@ -45,6 +45,8 @@ pub type RepoMapping = std::sync::Arc<BTreeMap<String, String>>;
 #[derive(Default, Clone)]
 pub struct Resolution {
     pub(crate) pending: BTreeMap<String, std::sync::Arc<extension::Recipe>>,
+    // The initial digest and ordered top-level requests for lazy resolution.
+    pub(crate) discovery: Option<(String, Vec<String>)>,
     pub settings: loader::Settings,
     pub adapters: Adapters,
     pub rust: Option<std::sync::Arc<J>>,

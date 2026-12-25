@@ -153,6 +153,11 @@ pub fn repository() -> Result<()> {
         .parse::<u32>()?;
     let mut cmd = Command::new(args.next().context("missing program")?);
     cmd.current_dir(cwd);
+    // Linux repository commands have a private tmpfs. Keep incidental
+    // writes (e.g. tool telemetry) outside the published repository tree.
+    // Explicit environment settings below still take precedence.
+    #[cfg(target_os = "linux")]
+    cmd.env("HOME", "/tmp").env("TMPDIR", "/tmp");
     // The alarm survives exec and only applies to this isolated process.
     unsafe {
         libc::alarm(timeout);

@@ -13,7 +13,13 @@ Bazel records design decisions in [design documents](https://github.com/bazelbui
 
 For [Agent](modules.md#native-agent-resolution), the BUILD loader defers references to known Go repositories that are absent locally. The resolver fetches those repositories in parallel, generates BUILD files and resumes traversal at the deferred labels. This repeats until all reachable packages are available. Bootstrap tools and generated repositories live outside the action cache. The action graph only contains work for the requested target.
 
-Analysis snapshots are keyed by workspace and target. Changes to loader inputs invalidate analysis. During a single analysis, rules and aspects share immutable input File values keyed by execution path, owner package and directory flag. Aspect batches account for the number of input files as well as the number of targets so that the interpreter can collect temporary values between large dependencies. Recursive traversal and linear scans were adequate for the original small action graph. Changes to BUILD or .bzl files during execution can go unnoticed. Keep the checkout stable during builds.
+Analysis snapshots are keyed by workspace and target. Changes to loader inputs invalidate analysis. For repositories discovered during analysis, the snapshot records the initial resolution digest, the ordered repository requests and the final digest. On a repeat build Forge checks local inputs, runs the requests against the current repository definitions, then verifies the resulting digest and external inputs before loading the graph. A failed replay falls back to fresh analysis.
+
+A repository rule can embed its working path in a generated BUILD file. Forge derives the staging directory name from the rule and its arguments so that repeated invocations produce the same path. If the directory already exists, Forge uses a fresh temporary directory. On Linux, repository commands default to the sandbox's private `/tmp` for `HOME` and `TMPDIR` to keep tool scratch files out of the repository.
+
+During a single analysis, rules and aspects share immutable input File values keyed by execution path, owner package and directory flag. Aspect batches account for the number of input files as well as the number of targets so that the interpreter can collect temporary values between large dependencies.
+
+Recursive traversal and linear scans were adequate for the original small action graph. Changes to BUILD or .bzl files during execution can go unnoticed. Keep the checkout stable during builds.
 
 ## ADR 2. Separate action identity from result contents
 

@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tarfile
 import tempfile
 
@@ -63,6 +64,23 @@ genrule(name="out",srcs=["@dep//:value","@local//:value","@renamed//:value","@di
         return (path / "result").read_text()
 
     assert result() == "archive\narchive\nhello root\ndirect\n"
+    # Recreate lazy roots and aliases on a graph hit, including for --dump.
+    cached_dump = tmp / "cached.json"
+    cached = subprocess.run([*command, "--dump", cached_dump], text=True, capture_output=True)
+    assert cached.returncode == 0 and "analysis: hit" in cached.stderr, cached
+    replayed = json.loads(cached_dump.read_text())
+    assert replayed["bzlmod"]["repositories"]
+    for action in replayed["actions"].values():
+        repos = {p.split("/")[1] for p in action["sources"] if p.startswith("external/")}
+        assert set(action.get("repository_roots", {})) == repos
+    assert (Path(cached.stdout.strip()) / "result").read_text() == "archive\narchive\nhello root\ndirect\n"
+    # A changed recipe must invalidate the hit even if no BUILD file changed.
+    ext = src / "ext.bzl"
+    original = ext.read_text()
+    ext.write_text(original.replace('tag.text + " "', 'tag.text + " changed "'))
+    assert "hello changed root" in result()
+    ext.write_text(original)
+    assert "hello root" in result()
     replacement = tmp / "replacement"
     replacement.mkdir()
     (replacement / "BUILD").write_text('genrule(name="copy", srcs=["@renamed//:value"], outs=["value"], cmd="cat $< > $@")')
@@ -179,6 +197,9 @@ test_suite(name="suite", tests=[":check"])
     success = build("out")
     assert success.returncode == 0, success
     assert (Path(success.stdout.strip()) / "result").read_bytes() == data.read_bytes()
+    repeated = build("out")
+    assert repeated.returncode == 0 and "analysis: hit" in repeated.stderr, repeated
+    assert repeated.stdout == success.stdout
     for target, msg in [("bad", "broken extension selected"), ("fetch", "offline")]:
         result = build(target)
         assert result.returncode and msg in result.stderr, result
@@ -470,3 +491,39 @@ multi = module_extension(implementation=_ext)
     assert not result.returncode, result.stderr
     assert (Path(result.stdout.strip()) / "data").read_text() == "B"
 print("Deferred sibling repository tests passed")
+
+# Repository path strings can be embedded in generated BUILD files. Incidental
+# writes to the command's private home must not become repository outputs.
+if sys.platform == "linux":
+    with tempfile.TemporaryDirectory() as work:
+        tmp = Path(work)
+        src = tmp / "src"
+        src.mkdir()
+        (src / "MODULE.bazel").write_text("""
+module(name="example")
+tool = use_repo_rule("//:tool.bzl", "tool")
+tool(name="local_tool")
+""")
+        (src / "tool.bzl").write_text("""
+def _tool(ctx):
+    result = ctx.execute(["/bin/sh", "-ec", 'echo $$ > "$HOME/telemetry"; echo $$ > "$TMPDIR/scratch"'])
+    if result.return_code:
+        fail(result.stderr)
+    ctx.file("BUILD.bazel", 'exports_files(["value"])')
+    ctx.file("value", str(ctx.path("absent")))
+tool = repository_rule(implementation=_tool)
+""")
+        (src / "BUILD").write_text("""
+genrule(name="out", srcs=["@local_tool//:value"], outs=["data"], cmd="cat $< > $@")
+""")
+        dump = tmp / "graph.json"
+        command = [forge, "build", "//:out", "--src", src, "--cache", tmp / "cache",
+                   "--dump", dump, "--offline", "--adapters=none"]
+        first = subprocess.run(command, capture_output=True, text=True, check=True)
+        roots = json.loads(dump.read_text())["bzlmod"]["repositories"]
+        repo = next(Path(v) for k, v in roots.items() if k.endswith("local_tool"))
+        assert not (repo / "telemetry").exists() and not (repo / "scratch").exists()
+        second = subprocess.run(command, capture_output=True, text=True, check=True)
+        assert "analysis: hit" in second.stderr and first.stdout == second.stdout
+        assert repo in map(Path, json.loads(dump.read_text())["bzlmod"]["repositories"].values())
+    print("Repository staging path and scratch file tests passed")

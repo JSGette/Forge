@@ -336,7 +336,20 @@ impl Runtime<'_> {
         let callable = self.load(path)?.get(symbol)?;
         let base = self.load("<extension>")?.get("forge_call_extension")?;
         let mut emitted = Emissions::default();
-        let dir = tempfile::tempdir_in(&self.cfg.cache)?;
+        // ctx.path() can appear verbatim in generated BUILD files. Give
+        // repeated invocations the same path, but never share an existing
+        // directory with a concurrent invocation or a previous crash.
+        let id = sha(serde_json::to_vec(&(path, symbol, args))?);
+        let dir = match tempfile::Builder::new()
+            .prefix(&format!(".repo-{id}"))
+            .rand_bytes(0)
+            .tempdir_in(&self.cfg.cache)
+        {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                tempfile::tempdir_in(&self.cfg.cache)?
+            }
+            result => result?,
+        };
         emitted.work = dir.path().join("repo");
         emitted.defer = defer;
         if caller.is_none() {
@@ -918,6 +931,10 @@ impl Resolution {
             lock: &J::Null,
         };
         provide(&reg, &mut inputs, self, name)?;
+        self.discovery
+            .get_or_insert_with(|| (self.key.clone(), Vec::new()))
+            .1
+            .push(name.to_owned());
         self.key = sha(serde_json::to_vec(&(
             &self.key,
             name,
@@ -929,6 +946,20 @@ impl Resolution {
             self.data["inputs"][path.to_string_lossy().as_ref()] = json!(hash);
         }
         Ok(())
+    }
+
+    // Replay requests against current recipes on a private copy. Never
+    // accept a cached path or mapping as a substitute for resolution.
+    pub(crate) fn replay(&self, cfg: &Config, requests: &[J], expected: &str) -> Option<Self> {
+        let mut candidate = self.clone();
+        for name in requests {
+            candidate.provide_next(cfg, name.as_str()?).ok()?;
+        }
+        if candidate.key != expected {
+            return None;
+        }
+        candidate.refresh_repositories();
+        Some(candidate)
     }
 
     // Labels on the ordinary load and dependency paths can be resolved
