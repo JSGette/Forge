@@ -1,6 +1,7 @@
 """Small workspaces that use no Forge project adapters or network access."""
 from pathlib import Path
 import tempfile
+import json
 import subprocess
 import sys
 
@@ -42,6 +43,9 @@ genrule(name="fail", srcs=[":shared"], outs=["oops"], cmd="exit 1")
         result = Path(cli("build", "//:result", "--discard_intermediates", jobs))
         assert (result / "joined").read_text() == "seed\nseed\n"
         assert set(cache.glob("*/digest")) == before | {result.parent / "digest"}
+        index = json.loads((cache / "file-index").read_bytes().split(b"\n", 1)[1])
+        assert str(result / "joined") in index
+        assert not any(key.startswith(str(cache / ".tmp")) for key in index)
     cli("build", "//:fail", "--discard_intermediates", "--keep_going", ok=False)
     assert (base / "seed").read_text() == "seed\n"
     assert not list(cache.glob(".tmp*"))

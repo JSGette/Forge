@@ -13,7 +13,7 @@ Bazel records design decisions in [design documents](https://github.com/bazelbui
 
 For [Agent](modules.md#native-agent-resolution), the BUILD loader defers references to known Go repositories that are absent locally. The resolver fetches those repositories in parallel, generates BUILD files and resumes traversal at the deferred labels. This repeats until all reachable packages are available. Bootstrap tools and generated repositories live outside the action cache. The action graph only contains work for the requested target.
 
-Analysis snapshots are keyed by workspace and target. Changes to loader inputs invalidate analysis. Recursive traversal and linear scans were adequate for the original small action graph. Changes to BUILD or .bzl files during execution can go unnoticed. Keep the checkout stable during builds.
+Analysis snapshots are keyed by workspace and target. Changes to loader inputs invalidate analysis. During a single analysis, rules and aspects share immutable input File values keyed by execution path, owner package and directory flag. Aspect batches account for the number of input files as well as the number of targets so that the interpreter can collect temporary values between large dependencies. Recursive traversal and linear scans were adequate for the original small action graph. Changes to BUILD or .bzl files during execution can go unnoticed. Keep the checkout stable during builds.
 
 ## ADR 2. Separate action identity from result contents
 
@@ -21,7 +21,7 @@ Skyframe's change pruning can stop invalidation when a recomputed value matches 
 
 An action key covers the serialized action, host and executor code, inputs, tools, relevant Debian package state and dependency names paired with output digests. BUILD and .bzl changes affect keys through analysis. Forge checks stored result hashes against recomputed values. If an action reproduces the same bytes and executable permissions, consumers can reuse cached outputs. The [scheduler test](../tests/engine.sh) exercises this case. [Go compilation](datadog.md) can depend on a package's export data alone.
 
-[Bazel issue 27226](https://github.com/bazelbuild/bazel/issues/27226) describes redundant hashing. The [file index](../host/src/state.rs) reuses a digest when device, inode, mode, size, mtime and ctime match at nanosecond precision. Forge checksums the index and graph and replaces them atomically under a build lock. Corruption triggers recomputation. Use `--verify` to bypass metadata reuse.
+[Bazel issue 27226](https://github.com/bazelbuild/bazel/issues/27226) describes redundant hashing. The [file index](../host/src/state.rs) reuses a digest when device, inode, mode, size, mtime and ctime match at nanosecond precision. Forge loads each index on the first file lookup. Staged outputs enter the execution index under their published paths. Entries for private work directories and disposable intermediates are omitted when writing the index. Forge checksums the index and graph and replaces them atomically under a build lock. Corruption triggers recomputation. Use `--verify` to bypass metadata reuse.
 
 ## ADR 3. Publish complete results atomically
 

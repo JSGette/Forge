@@ -1044,7 +1044,7 @@ impl Store<'_> {
             self.shared
                 .share(&out, &entry.join("out"), &tmp.join("shared-file"))?;
         }
-        let result = if self.index.watches.is_some() || self.intermediates.contains_key(name) {
+        let result = if reuse.is_none() {
             self.index.output(&out, &entry)?
         } else {
             self.index.digest(&[out], "")?

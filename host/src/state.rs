@@ -100,17 +100,28 @@ fn write_entry(path: &Path, data: &[u8]) -> Result<()> {
     temp.persist(path)?;
     Ok(())
 }
+// Keep the on-disk tuple representation compatible with existing indexes.
+// Native fields avoid allocating a JSON array on every file lookup.
+#[derive(PartialEq, serde::Serialize, serde::Deserialize)]
+struct FileStamp(u64, u64, u32, u64, i64, i64, i64, i64);
+
+impl From<&fs::Metadata> for FileStamp {
+    fn from(m: &fs::Metadata) -> Self {
+        Self(
+            m.dev(),
+            m.ino(),
+            m.mode(),
+            m.size(),
+            m.mtime(),
+            m.mtime_nsec(),
+            m.ctime(),
+            m.ctime_nsec(),
+        )
+    }
+}
+
 fn stamp(m: &fs::Metadata) -> J {
-    json!([
-        m.dev(),
-        m.ino(),
-        m.mode(),
-        m.size(),
-        m.mtime(),
-        m.mtime_nsec(),
-        m.ctime(),
-        m.ctime_nsec()
-    ])
+    json!(FileStamp::from(m))
 }
 fn entries(p: &Path) -> Result<Vec<PathBuf>> {
     let mut files = fs::read_dir(p)?
@@ -202,48 +213,77 @@ fn identical(a: &Path, b: &Path) -> std::io::Result<bool> {
     }
 }
 
+fn temporary_output(cache: &Path, path: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(cache) else {
+        return false;
+    };
+    let mut parts = relative.iter();
+    parts
+        .next()
+        .is_some_and(|dir| dir.as_encoded_bytes().starts_with(b".tmp"))
+        && parts
+            .next()
+            .is_some_and(|dir| dir == "stage" || dir == "entry")
+        && parts.next().is_some_and(|dir| dir == "out")
+}
+
+type FileIndex = IndexMap<String, (FileStamp, String)>;
+
 pub struct Index {
     path: PathBuf,
-    entries: J,
+    entries: Option<FileIndex>,
     reads: usize,
     verify: bool,
     pub watches: Option<watches::Watches>,
 }
 impl Index {
     pub fn new(cache: &Path, verify: bool) -> Self {
-        let path = cache.join("file-index");
-        let entries = if verify { J::Null } else { read(&path) };
         Self {
-            path,
-            entries,
+            path: cache.join("file-index"),
+            entries: None,
             reads: 0,
             verify,
             watches: None,
         }
     }
-    pub fn save(&self) -> Result<()> {
+    pub fn save(&mut self) -> Result<()> {
         if self.reads > 0 || self.verify {
-            publish(&self.path, &self.entries)?
+            let entries = self.entries.get_or_insert_with(FileIndex::new);
+            // Private work and intermediate directories have fresh names
+            // on each invocation. Also prune old entries written for them.
+            let cache = self.path.parent().unwrap();
+            entries.retain(|key, _| !temporary_output(cache, Path::new(key)));
+            save(&self.path, entries)?;
         }
         telemetry::report("cache", format_args!("index: hashed {} files", self.reads));
         Ok(())
     }
     fn file(&mut self, path: &Path, indexed: &Path, meta: &fs::Metadata) -> Result<String> {
         let key = indexed.to_str().context("non-UTF8 input")?;
-        let st = stamp(meta);
-        let prev = &self.entries[key];
-        if prev[0] == st && prev[1].is_string() {
-            return Ok(s(&prev[1]).into());
+        // Pure graph and query operations need no execution index. For a
+        // build, defer loading it until after the analysis heap is gone.
+        let entries = self.entries.get_or_insert_with(|| {
+            if self.verify {
+                FileIndex::new()
+            } else {
+                load(&self.path).unwrap_or_default()
+            }
+        });
+        let st = FileStamp::from(meta);
+        if let Some((prev, hash)) = entries.get(key)
+            && *prev == st
+        {
+            return Ok(hash.clone());
         }
         let mut file = fs::File::open(path)?;
         let mut h = Sha256::new();
         std::io::copy(&mut file, &mut h)?;
         ensure!(
-            st == stamp(&file.metadata()?) && st == stamp(&path.metadata()?),
+            st == FileStamp::from(&file.metadata()?) && st == FileStamp::from(&path.metadata()?),
             "input changed while hashing {key}"
         );
         let hash = format!("{:x}", h.finalize());
-        self.entries[key] = json!([st, hash]);
+        entries.insert(key.to_owned(), (st, hash.clone()));
         self.reads += 1;
         Ok(hash)
     }
@@ -412,6 +452,50 @@ mod tests {
         assert_eq!(pool.saved, 2 * 65536);
         fs::remove_dir_all(&published)?;
         assert_eq!(fs::read(stage.join("copy"))?, data);
+        Ok(())
+    }
+
+    #[test]
+    fn file_index_is_lazy_and_preserves_legacy_stamps() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let cache = dir.path();
+        let path = cache.join("file-index");
+        let source = cache.join("src/.tmpkeep/stage/out/src");
+        fs::create_dir_all(source.parent().unwrap())?;
+        fs::write(&source, "a")?;
+        let mut index = Index::new(cache, false);
+        assert!(index.entries.is_none());
+        let meta = source.metadata()?;
+        let old = json!([
+            [
+                meta.dev(),
+                meta.ino(),
+                meta.mode(),
+                meta.size(),
+                meta.mtime(),
+                meta.mtime_nsec(),
+                meta.ctime(),
+                meta.ctime_nsec()
+            ],
+            sha("a")
+        ]);
+        let mut entries = json!({});
+        for key in [
+            &source,
+            &cache.join(".tmpold/stage/out/a"),
+            &cache.join(".tmpold/entry/out/b"),
+        ] {
+            entries[key.to_str().unwrap()] = old.clone();
+        }
+        publish(&path, &entries)?;
+        assert_eq!(index.file(&source, &source, &meta)?, sha("a"));
+        assert_eq!(index.reads, 0);
+        let fresh = cache.join(".tmpnew/entry/out/c");
+        index.file(&source, &fresh, &meta)?;
+        index.save()?;
+        let saved = read(&path);
+        assert_eq!(saved.as_object().unwrap().len(), 1);
+        assert_eq!(saved[source.to_str().unwrap()], old);
         Ok(())
     }
 

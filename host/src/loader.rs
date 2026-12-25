@@ -1866,6 +1866,11 @@ impl Loader {
                 variables["GENDIR"] = variables["BINDIR"].clone();
                 variables
             };
+            // Root shared input Files on the module. Collection may move
+            // them between aspect batches, so fetch the cache after each checkpoint.
+            if module.get("input_files").is_none() {
+                module.set("input_files", h.alloc(json!({})));
+            }
             module.set("aspect_actions", h.alloc(json!([])));
             module.set("aspect_imports", h.alloc(json!({})));
             module.set("aspect_results", h.alloc(json!({})));
@@ -1916,6 +1921,7 @@ impl Loader {
                                 h.access_owned_frozen_value(&aspect),
                                 h.alloc(nodes),
                                 module.get("providers").context("analysis providers")?,
+                                module.get("input_files").context("analysis input files")?,
                                 module.get("aspect_results").context("aspect results")?,
                                 h.alloc(field.as_str()),
                                 h.alloc(index as i32),
@@ -1950,6 +1956,7 @@ impl Loader {
                 h.alloc(edges),
                 h.alloc(&r.key),
                 module.get("providers").context("analysis providers")?,
+                module.get("input_files").context("analysis input files")?,
                 h.alloc(&variables),
                 module.get("aspect_results").context("aspect results")?,
                 Value::new_bool(!self.resolution.maps.is_empty()),

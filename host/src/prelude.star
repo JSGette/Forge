@@ -439,7 +439,18 @@ def _package_contains(groups, label):
             return True
     return False
 
-def _edge_info(edge, providers):
+# File structs contain only immutable values. Keep different owners and
+# directory artifacts separate even if their execution paths coincide.
+def _input_file(cache, p, directory = False):
+    owner = forge_file_owner(p)
+    key = (p, owner, directory)
+    result = cache.get(key)
+    if result == None:
+        result = file(p, owner, directory)
+        cache[key] = result
+    return result
+
+def _edge_info(edge, providers, input_files):
     info = dict(providers.get(edge["key"], {}))
     # With stamping disabled the workspace contributes no build properties.
     if edge["key"] == "@bazel_tools//tools/build_defs/build_info:java_build_info":
@@ -464,13 +475,14 @@ def _edge_info(edge, providers):
         info[platform_common.ConstraintValueInfo] = platform_common.ConstraintValueInfo(label = forge_label_value(edge["constraint"]))
     if DefaultInfo not in info:
         trees = edge.get("directories", [])
-        target_files = [file(p, forge_file_owner(p), p in trees) for p in edge["files"]]
-        runtime = target_files + [file(p, forge_file_owner(p), p in trees) for p in edge.get("runfiles", [])]
-        info[DefaultInfo] = DefaultInfo(files = depset(target_files), executable = target_files[0] if edge.get("source") and len(target_files) == 1 else None, default_runfiles = _runfiles(runtime), data_runfiles = _runfiles(runtime))
+        target_files = [_input_file(input_files, p, p in trees) for p in edge["files"]]
+        runtime = target_files + [_input_file(input_files, p, p in trees) for p in edge.get("runfiles", [])]
+        runfiles = _runfiles(runtime)
+        info[DefaultInfo] = DefaultInfo(files = depset(target_files), executable = target_files[0] if edge.get("source") and len(target_files) == 1 else None, default_runfiles = runfiles, data_runfiles = runfiles)
     return info
 
 def _edge_target(label, info, actions = None, kind = ""):
-    return forge_target(label, info, getattr(info[DefaultInfo], "files", depset()), info[DefaultInfo], actions, kind)
+    return forge_target(label, info, info[DefaultInfo].files if hasattr(info[DefaultInfo], "files") else depset(), info[DefaultInfo], actions, kind)
 
 def _is_tool_configuration():
     return False
@@ -511,7 +523,7 @@ def _merge_aspect_providers(info, extra, label):
             fail("duplicate aspect provider " + str(key) + " on " + label)
         info[key] = value
 
-def apply_aspect(spec, nodes, providers, by_field, field, index, bindings, recorded, directory, variables, bzlmod_enabled, parameters, cache, imports, scope, consumer):
+def apply_aspect(spec, nodes, providers, input_files, by_field, field, index, bindings, recorded, directory, variables, bzlmod_enabled, parameters, cache, imports, scope, consumer):
     previous = by_field.setdefault(field, [])
     if len(previous) == index:
         previous.append({})
@@ -525,7 +537,7 @@ def apply_aspect(spec, nodes, providers, by_field, field, index, bindings, recor
             if owner != consumer:
                 imports.setdefault(owner, {}).update({path: True for path in outputs})
             continue
-        base = _edge_info(dict(key = label, files = node["files"], directories = node["directories"] or []), providers)
+        base = _edge_info(dict(key = label, files = node["files"], directories = node["directories"] or []), providers, input_files)
         if not _matches_providers(base, spec.required):
             continue
         if spec.previous:
@@ -540,7 +552,7 @@ def apply_aspect(spec, nodes, providers, by_field, field, index, bindings, recor
         for name, edges in node["edges"].items():
             targets = []
             for edge in edges:
-                info = _edge_info(edge, providers)
+                info = _edge_info(edge, providers, input_files)
                 if name in node["propagate"]:
                     _merge_aspect_providers(info, results.get(edge["key"], {}), edge["key"])
                 targets.append(_edge_target(edge["label"], info, kind = edge.get("kind", "")))
@@ -556,7 +568,7 @@ def apply_aspect(spec, nodes, providers, by_field, field, index, bindings, recor
                 attrs[name] = targets
         toolchains = {}
         for ty, key in node["tools"].items():
-            info = _edge_info(dict(key = key, files = []), providers)
+            info = _edge_info(dict(key = key, files = []), providers, input_files)
             _merge_aspect_providers(info, results.get(key, {}), key)
             toolchains[ty] = _edge_target(key, info)
         attrs["name"] = label.rsplit(":", 1)[1]
@@ -571,7 +583,7 @@ def apply_aspect(spec, nodes, providers, by_field, field, index, bindings, recor
         result = record_commands(
             spec.impl, parameters["schema"], parameters["values"], parameters["files"],
             directory + "/" + str(len(recorded)), node["package"],
-            bindings, parameters["edges"], label, providers, dict(variables), {}, bzlmod_enabled, node["kind"], recorded, node["build_file"] or "",
+            bindings, parameters["edges"], label, providers, input_files, dict(variables), {}, bzlmod_enabled, node["kind"], recorded, node["build_file"] or "",
             aspect_target = _edge_target(label, base, actions), aspect_rule = rule,
         )
         provided = {}
@@ -593,7 +605,7 @@ def _provider_list(result):
         return [result]
     return result or []
 
-def record_commands(impl, schema, values, inputs, directory, pkg, bindings, edges, label, providers, variables, aspects, bzlmod_enabled, rule_class, recorded, build_file_path, aspect_target = None, aspect_rule = None):
+def record_commands(impl, schema, values, inputs, directory, pkg, bindings, edges, label, providers, input_files, variables, aspects, bzlmod_enabled, rule_class, recorded, build_file_path, aspect_target = None, aspect_rule = None):
     files = {}
     single = {}
     executables = {}
@@ -634,11 +646,11 @@ def record_commands(impl, schema, values, inputs, directory, pkg, bindings, edge
         if k.startswith("_forge_aspect_input_"):
             continue
         if kind in ["label", "label_list", "label_keyed_string_dict", "string_keyed_label_dict"]:
-            files[k] = [file(p, forge_file_owner(p)) for p in inputs.get(k, [])]
+            files[k] = [_input_file(input_files, p) for p in inputs.get(k, [])]
             targets = []
             trees = {}
             for edge in edges.get(k, []):
-                info = _edge_info(edge, providers)
+                info = _edge_info(edge, providers, input_files)
                 if k in getattr(impl, "plugin_flags", {}):
                     plugin = impl.plugin_flags[k]
                     info[plugin] = plugin(runtime_deps = [])

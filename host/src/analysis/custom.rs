@@ -133,6 +133,7 @@ impl Mapping<'_> {
             .collect();
         let mut seen = HashSet::new();
         let mut result = vec![];
+        let mut batch_files = 0;
         while let Some((key, done)) = roots.pop() {
             let rule = &self.loader.nodes[key];
             if matches!(rule.kind.as_str(), "source" | "external") {
@@ -173,13 +174,23 @@ impl Mapping<'_> {
                     .iter()
                     .map(|step| json!({"mnemonic":step["mnemonic"],"outputs":step["outputs"]}))
                     .collect();
-                result.push(
-                    json!({"actions":steps,"directories":action["directories"],"label":key,"package":pkg(key),"build_file":self.loader.packages.get(pkg(key)),"kind":rule.kind,"attrs":rule.attrs,"schema":rule.schema,
-                    "files":self.files(key),"edges":self.target_inputs(rule)?,"propagate":attrs,"tools":tools}),
-                );
-                // Emit in dependency order. A whole-repository aspect can
-                // visit many thousands of rules, each with a large file set.
-                if result.len() >= 64 {
+                let files = self.files(key);
+                let edges = self.target_inputs(rule)?;
+                // A single toolchain or filegroup can contribute tens of
+                // thousands of inputs. Bound the work between GC checkpoints
+                // by both node and path counts, without splitting any node.
+                batch_files += files.len();
+                for entries in edges.as_object().unwrap().values() {
+                    for edge in list(entries) {
+                        batch_files += list(&edge["files"]).len() + list(&edge["runfiles"]).len();
+                    }
+                }
+                let mut node = json!({"actions":steps,"directories":action["directories"],"label":key,"package":pkg(key),"build_file":self.loader.packages.get(pkg(key)),"kind":rule.kind,"attrs":rule.attrs,"schema":rule.schema,
+                    "files":files,"edges":null,"propagate":attrs,"tools":tools});
+                node["edges"] = edges;
+                result.push(node);
+                if result.len() >= 64 || batch_files >= 16_384 {
+                    batch_files = 0;
                     emit(J::Array(std::mem::take(&mut result)))?;
                 }
             }
